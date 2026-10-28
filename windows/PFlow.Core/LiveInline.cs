@@ -133,11 +133,13 @@ public sealed class LiveInlineOwnership
         refused = !state.Trusted ? LiveStop.Permission : state.Secure ? LiveStop.Secure : null;
         detail = !state.Trusted ? "app above pFlow or gone" : state.Secure ? "password field" : "ok";
         if (refused != null) return null;
-        detail = !writable ? "no range write (read-only, disabled, unknown selection or above pFlow)"
-            : state.Element != LiveFieldState.Target ? "focus is not the captured field"
-            : state.Value is not string text ? "field text unreadable"
+        // A caret that cannot be read now comes first: it can pass (LiveStartRetry), unlike a field that takes no range write.
+        detail = state.Selection is null ? LiveStartRetry.CaretUnreadable + " (or its units disagree)"
+            : !writable ? "no range write (read-only, disabled or above pFlow)"
+            : state.Element != LiveFieldState.Target ? LiveStartRetry.Settling + ": focus is not the captured field"
+            : state.Value is not string text ? LiveStartRetry.TextUnreadable
             : text.Length > MaxFieldLength ? "field longer than " + MaxFieldLength
-            : state.Selection is not TextSpan span ? "selection unreadable or units disagree"
+            : state.Selection is not TextSpan span ? LiveStartRetry.CaretUnreadable + " (or its units disagree)"
             : span.Start < 0 || span.Length < 0 || span.End > text.Length ? "selection outside the text"
             : SplitsCharacter(text, span.Start) || SplitsCharacter(text, span.End) ? "selection splits a character" : "ok";
         if (detail != "ok") { refused = LiveStop.Unsupported; return null; }
@@ -253,6 +255,19 @@ public sealed class LiveInlineOwnership
     /// The same words as the finished text: nothing to replace.
     public bool Finished(string text) => string.Equals(Owned, Spaced(text), StringComparison.Ordinal);
 
+    /// W9: the field, read now, already shows the finished text where pFlow typed (the one read-back rule,
+    /// ReadBack.Shows), whatever the caret or an earlier stop says: the take is done and no card is due.
+    public bool Holds(string text, LiveFieldState state) =>
+        pending == null && state.Trusted && state.App == app && state.Element == LiveFieldState.Target && !state.Secure
+        && state.Value is string value && ReadBack.Shows(value, before + Spaced(text) + after) != null;
+
+    /// W9: pFlow's typed words, as last read back, show the finished text, and nothing since could have
+    /// changed them unseen: no write is pending or failed and no change to the text was seen (a stop for
+    /// another app, field or cursor, or a revised word, leaves the words as they were read back).
+    public bool TypedFinished(string text) =>
+        pending == null && Touched && (Stopped is null or LiveStop.App or LiveStop.Focus or LiveStop.Caret or LiveStop.Revised)
+        && ReadBack.Shows(Owned, Spaced(text)) != null;
+
     /// (W027, unused since W028's end-of-take replace) The finished text goes in only as an addition right after
     /// exactly what pFlow typed, in a field still exactly as pFlow left it, and never with a line break.
     /// Anything else keeps what is there (Stopped). A take stopped only because a word was revised may
@@ -340,11 +355,14 @@ public sealed class LiveInlineSession
 
     LiveInlineSession(string id, ILiveTextField field, LiveInlineOwnership ownership) { Id = id; this.field = field; this.ownership = ownership; }
 
-    public static LiveInlineSession? Begin(string id, ILiveTextField field, out LiveStop? refused)
+    public static LiveInlineSession? Begin(string id, ILiveTextField field, out LiveStop? refused) => Begin(id, field, out refused, out _);
+
+    /// As above; `detail` names the first check that refused, or "ok" (LiveStartRetry.CanPass reads it).
+    public static LiveInlineSession? Begin(string id, ILiveTextField field, out LiveStop? refused, out string detail)
     {
         var state = field.State();
         bool writable = state.Selection != null && field.CanWriteRanges();
-        var ownership = LiveInlineOwnership.Begin(state, writable, out refused, out string detail);
+        var ownership = LiveInlineOwnership.Begin(state, writable, out refused, out detail);
         Recorder.Event("typing.begin", new DiagField("result", refused?.ToString() ?? "started"), new DiagField("why", detail), new DiagField("method", field.Method),
             new DiagField("textRead", state.Value != null), new DiagField("textLength", state.Value?.Length ?? -1), new DiagField("selection", state.Selection is TextSpan s ? s.Start + "+" + s.Length : "-"),
             new DiagField("sameField", state.Element == LiveFieldState.Target), new DiagField("trusted", state.Trusted), new DiagField("password", state.Secure));
@@ -353,13 +371,20 @@ public sealed class LiveInlineSession
 
     public LiveStop? Stopped => ownership.Stopped;
     public bool Touched => ownership.Touched;
+    /// W10: the last update was held back because a key is held (nothing written, typing goes on).
+    public bool HeldBack { get; private set; }
 
     /// Applies the newest transcript. Returns the reason when typing stops now.
     public LiveStop? Update(string transcript)
     {
         // Once typing has stopped for the take, the field is not read again.
         if (ownership.Stopped != null) return null;
-        if (!field.ReadyToWrite) { Recorder.Detail("typing.wait", new DiagField("why", "a key is held"), new DiagField("words", DiagnosticRecorder.Words(transcript))); return null; }
+        if (!field.ReadyToWrite) {
+            if (!HeldBack) Recorder.Event("typing.wait", new DiagField("why", "a key is held"));
+            HeldBack = true;
+            Recorder.Detail("typing.wait", new DiagField("why", "a key is held"), new DiagField("words", DiagnosticRecorder.Words(transcript))); return null;
+        }
+        HeldBack = false;
         var state = field.State();
         var step = ownership.Update(LineBreaks(transcript), state);
         if (step is LiveStep.Nothing) Recorder.Detail("typing.none", new DiagField("words", DiagnosticRecorder.Words(transcript)));
@@ -376,6 +401,7 @@ public sealed class LiveInlineSession
             if (!ownership.Touched) return (LiveFinal.NotTyped, null);
             var now = field.State();
             if (ownership.OwnSpan(now) is not TextSpan span) {
+                if (AlreadyFinished(text, now) is string done) return Done(done);
                 var reason = ownership.Stopped is LiveStop s && s != LiveStop.Revised ? s : ownership.Check(now) ?? LiveStop.Uncertain;
                 Recorder.Event("typing.final", new DiagField("result", "left"), new DiagField("stop", reason.ToString()), new DiagField("mode", "replace own words"));
                 return (LiveFinal.Left, reason);
@@ -384,6 +410,7 @@ public sealed class LiveInlineSession
             // pFlow's own words, selected without a key and read back; the caller types or pastes the finished text over them.
             if (!field.Select(span)) {
                 field.Collapse();
+                if (AlreadyFinished(text, field.State()) is string done) return Done(done);
                 Recorder.Event("typing.final", new DiagField("result", "left"), new DiagField("stop", "selection not confirmed"), new DiagField("mode", "replace own words"));
                 return (LiveFinal.Left, LiveStop.Uncertain);
             }
@@ -400,6 +427,19 @@ public sealed class LiveInlineSession
         var result = Perform(ownership.Finalize(LineBreaks(text), state), state, "final") is LiveStop failed ? (LiveFinal.Kept, failed) : (LiveFinal.Applied, (LiveStop?)null);
         Recorder.Event("typing.final", new DiagField("result", result.Item1.ToString()), new DiagField("stop", result.Item2?.ToString()), new DiagField("chars", text.Length));
         return result;
+    }
+
+    /// W9: words pFlow can no longer replace that already are the finished text end the take as done, so
+    /// no card offers words the field already shows: the field read now shows it, or (when the field
+    /// cannot be read now, say the person switched windows) pFlow's own words as last read back do.
+    string? AlreadyFinished(string text, LiveFieldState now) =>
+        ownership.Holds(text, now) ? "the field shows the finished text"
+        : now.Value == null && ownership.TypedFinished(text) ? "typed words are the finished text; the field cannot be read now" : null;
+
+    (LiveFinal, LiveStop?) Done(string why)
+    {
+        Recorder.Event("typing.final", new DiagField("result", "Applied"), new DiagField("mode", why));
+        return (LiveFinal.Applied, null);
     }
 
     bool selected;
@@ -458,13 +498,19 @@ public sealed class LiveInlineSlot
     public bool Typed(string session) => current is { } live && live.Id == session && live.Touched;
 
     /// Returns null when typing starts, or the reason the take uses Preview.
-    public LiveStop? Begin(string id, ILiveTextField? field)
+    public LiveStop? Begin(string id, ILiveTextField? field) => Begin(id, field, out _);
+
+    /// As above; `detail` names the check that refused ("ok" when typing starts, "no field" without one).
+    public LiveStop? Begin(string id, ILiveTextField? field, out string detail)
     {
-        current = null;
+        current = null; detail = "no field";
         if (field == null) return LiveStop.Unsupported;
-        current = LiveInlineSession.Begin(id, field, out var refused);
+        current = LiveInlineSession.Begin(id, field, out var refused, out detail);
         return refused;
     }
+
+    /// W10: the current take's typing waits because a key is held.
+    public bool HeldBack(string session) => current is { } live && live.Id == session && live.HeldBack;
 
     public LiveStop? Reconcile(string session, string transcript) =>
         current is { } live && live.Id == session ? live.Update(transcript) : null;
@@ -547,4 +593,6 @@ public static class LiveInlineText
     public const string LiveLeft = "Your live words are still in the field; the finished text could not replace them safely. Copy it from the card.";
     public const string Left = "Canceled. The words pFlow already typed are still in your app, because the field changed.";
     public const string KeptTyped = "Kept in History. Recognition stopped before it finished; the words already typed stay in your app.";
+    /// W10: the preview's note while a held key keeps the words out of the app (the Mac's "held back" note).
+    public const string HeldBackNote = "Words show here while a key is held";
 }

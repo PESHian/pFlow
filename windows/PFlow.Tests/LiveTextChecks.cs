@@ -104,8 +104,11 @@ internal static class LiveTextChecks
             File.WriteAllText(settings, File.ReadAllText(settings).Replace("\"liveTextMode\": \"type\"", "\"liveTextMode\": \"sideways\""));
             Check("an unknown saved Live text value loads as Off", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Off);
             Check("Type in the current app runs live words; Off and unknown values do not", LiveTextModes.ShowsPreview(LiveTextModes.TypeInApp) && !LiveTextModes.ShowsPreview(LiveTextModes.Off) && !LiveTextModes.ShowsPreview("sideways"));
-            Check("the recording control is all a take shows, whether or not typing works", !LiveTextModes.ShowsCard(LiveTextModes.TypeInApp, typingLive: true) && !LiveTextModes.ShowsCard(LiveTextModes.TypeInApp, typingLive: false)
-                && !LiveTextModes.ShowsCard("preview", false) && !LiveTextModes.ShowsCard(LiveTextModes.Off, false) && !LiveTextModes.ShowsCard("sideways", false) && LiveTextModes.All.Count == 2);
+            // W029 W10: the card shows whenever typing is not going on (0.1.28 never showed it: the owner saw live words nowhere).
+            Check("while typing works the recording control is all a take shows; when it cannot type the card shows; Off and unknown values never show it",
+                !LiveTextModes.ShowsCard(LiveTextModes.TypeInApp, LiveTypingState.Writing, 0, false) && LiveTextModes.ShowsCard(LiveTextModes.TypeInApp, LiveTypingState.NotStarted, 0, false)
+                && LiveTextModes.ShowsCard("preview", LiveTypingState.NotStarted, 0, false) && !LiveTextModes.ShowsCard(LiveTextModes.Off, LiveTypingState.NotStarted, 0, false)
+                && !LiveTextModes.ShowsCard("sideways", LiveTypingState.NotStarted, 0, false) && LiveTextModes.All.Count == 2);
         } finally { Directory.Delete(directory, true); }
     }
 

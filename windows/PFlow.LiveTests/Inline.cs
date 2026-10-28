@@ -39,7 +39,9 @@ internal static partial class Program
         var fixer = Box("Fictional autocorrect", false);
         // An app that changes what was written: it capitalises the first letter.
         fixer.TextChanged += (_, _) => { if (fixer.Text.Length > 0 && char.IsLower(fixer.Text[0])) { int at = fixer.SelectionStart; fixer.Text = char.ToUpperInvariant(fixer.Text[0]) + fixer.Text[1..]; fixer.SelectionStart = at; } };
-        foreach (var control in new Forms.Control[] { plain, rich, secret, fixer }) { control.Name = control.AccessibleName!.Replace(" ", ""); layout.Controls.Add(control); }
+        // W029: a place pFlow cannot type into (a dialog's button).
+        var button = new Forms.Button { AccessibleName = "Fictional button", Text = "Fictional OK", Width = 160, Height = 32 };
+        foreach (var control in new Forms.Control[] { plain, rich, secret, fixer, button }) { control.Name = control.AccessibleName!.Replace(" ", ""); layout.Controls.Add(control); }
         form.Controls.Add(layout);
         int handled = 0;
         var timer = new Forms.Timer { Interval = 50 };

@@ -36,7 +36,9 @@ public sealed class WaveMotion
     }
 }
 
-public readonly record struct WorkArea(double X, double Y, double Width, double Height);
+/// A display's work area in physical pixels; `Scale` is its display scale (1 = 100%), used where a size in
+/// the window's own units is placed on it (LivePreviewPlacement).
+public readonly record struct WorkArea(double X, double Y, double Width, double Height, double Scale = 1);
 public static class CapsulePlacement
 {
     public static (double X, double Y) Place(IReadOnlyList<WorkArea> areas, int preferred, double width, double height, double? x, double? y)

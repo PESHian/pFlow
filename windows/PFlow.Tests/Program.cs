@@ -5,7 +5,8 @@ using System.Text.RegularExpressions;
 if (args.Contains("--updates-network-only")) { await UpdateChecks.Network(); return; }
 if (args.Contains("--capture-only")) { KeyCaptureChecks.Run(); return; }
 if (args.Contains("--learn-keys-only")) { HotkeyChecks.Run(); KeyCaptureChecks.Run(); return; }
-if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); LiveInlineChecks.Run(); SpeechChecks.Run(); InstalledChecks.Run(); return; }
+if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); LiveInlineChecks.Run(); await WordsShownChecks.Run(); SpeechChecks.Run(); InstalledChecks.Run(); return; }
+if (args.Contains("--words-shown-only")) { await WordsShownChecks.Run(); return; }
 if (args.Contains("--installed-only")) { InstalledChecks.Run(); InsertionRuleChecks.Run(); return; }
 if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideChecks.Run(); return; }
 UpdateChecks.Run();
@@ -16,6 +17,7 @@ KeyCaptureChecks.Run();
 if (args.Contains("--hotkeys-only")) return;
 await LiveTextChecks.Run();
 LiveInlineChecks.Run();
+await WordsShownChecks.Run();
 SpeechChecks.Run();
 ScrollGlideChecks.Run();
 DiagnosticChecks.Run();

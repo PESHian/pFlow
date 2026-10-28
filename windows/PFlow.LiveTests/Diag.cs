@@ -26,6 +26,8 @@ internal static partial class Program
         public int Writes, Matched; public double FirstWriteMs = -1;
         public List<LiveStop> Stops = []; public string Status = "", Final = "", FieldWhy = "", Section = "";
         public string? Refused; public bool Typed, LateBegin; public TakeReport Report = new();
+        // W029: a W4b look started typing; the card showed words (or its plain line) by the one rule, first at; its note; the Copy card.
+        public bool LookBegin, Card; public double CardWordsMs = -1; public string CardNote = "";
     }
 
     /// One Type-mode take as Program runs it: BeginTake, capture, typing begins before any pFlow window
@@ -46,36 +48,80 @@ internal static partial class Program
         }
         InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + (target.CanInsert ? " insertable" : " not insertable: " + target.Refusal) + " live=" + LiveTextModes.TypeInApp);
         var slot = new LiveInlineSlot(); string session = name; bool typing = false;
+        // W029 W10: where Program would show this take's live words (the one rule, LiveWordsPlace).
+        var place = new LiveWordsPlace(); place.Begin(0); bool lookFor = false; int startLook = 0; var first = target; string lastText = "";
         if (mode == LiveTextModes.TypeInApp) {
             var field = target.LiveField(out string why); result.FieldWhy = why;
             if (field == null) recorder.Event("typing.field", new DiagField("result", "none"), new DiagField("why", why));
-            var refused = slot.Begin(session, field);
+            var refused = slot.Begin(session, field, out string detail);
             typing = refused == null; result.Refused = refused?.ToString();
-            if (refused != null) InsertionLog.Record("live typing not started: " + refused);
+            if (refused != null) {
+                lookFor = !NoLooks && !target.Placeholder && LiveStartRetry.CanPass(field == null ? why : detail);
+                InsertionLog.Record("live typing not started: " + refused + (lookFor ? "; looking again at 300 and 800 ms" : ""));
+                place.Refused(refused.Value, lookFor || target.Placeholder);
+            }
         }
         recorder.Event("capture.detail", DiagnosticEnvironment.Take(target));
         var clock = Stopwatch.StartNew(); int look = 0; int[] looks = [300, 1000, 2500, 5500];
+        void Shown(LiveRecognizer? live)
+        {
+            if (mode != LiveTextModes.TypeInApp) return;
+            long now = clock.ElapsedMilliseconds;
+            if (result.Report.FailedAtMs >= 0 && place.LiveStopNote == null) place.RecognitionStopped("Live words stopped");
+            if (result.Report.TooSlowAtMs >= 0 && place.LiveStopNote == null) place.RecognitionStopped(LiveTake.TooSlowNote);
+            if (result.CardWordsMs < 0 && place.Shows(mode, true, typing, now) && (lastText.Trim().Length > 0 || place.LiveStopNote != null)) { result.CardWordsMs = now; result.CardNote = place.Note(true, typing); }
+        }
         async Task During(TakeReport report, LiveRecognizer? live)
         {
             await Task.CompletedTask;
+            result.Report = report; Shown(live);
+            // W4b: two more looks at the same spot, as Program.RetryTyping.
+            if (lookFor && !typing && startLook < LiveStartRetry.LooksMs.Length && clock.ElapsedMilliseconds >= LiveStartRetry.LooksMs[startLook]) {
+                int at = LiveStartRetry.LooksMs[startLook++];
+                string? why;
+                try {
+                    var spot = InsertionTarget.Capture();
+                    if (!first.SameSpot(spot)) { InsertionLog.Record($"live typing look at {at} ms: not the same spot"); lookFor = false; place.LooksOver(); return; }
+                    if (spot.CanInsert) target = spot;
+                    var field = spot.LiveField(out why);
+                    var refusedAgain = slot.Begin(session, field, out string detail);
+                    if (refusedAgain == null) {
+                        typing = true; result.LookBegin = true; lookFor = false; place.LooksOver();
+                        InsertionLog.Record($"live typing look at {at} ms: typing started");
+                        if (lastText.Length > 0 && slot.Reconcile(session, lastText) is LiveStop stop) { result.Stops.Add(stop); place.TypingStopped(stop); }
+                        return;
+                    }
+                    why = field == null ? why : detail;
+                } catch (Exception error) when (error is ElementNotAvailableException or System.Runtime.InteropServices.COMException) { why = LiveStartRetry.WentAway; }
+                catch (InvalidOperationException error) { why = error.Message; }
+                InsertionLog.Record($"live typing look at {at} ms: not started ({why})");
+                if (!LiveStartRetry.CanPass(why) || startLook >= LiveStartRetry.LooksMs.Length) { lookFor = false; place.LooksOver(); }
+                return;
+            }
             if (!target.Placeholder || look >= looks.Length || clock.ElapsedMilliseconds < looks[look]) return;
             int wait = looks[look++];
             InsertionTarget again;
             try { again = InsertionTarget.Capture(); }
-            catch (InvalidOperationException error) { InsertionLog.Record("take: capture again refused: " + InsertionLog.Reason(error)); look = looks.Length; return; }
-            if (!target.SameWindow(again)) { InsertionLog.Record("take: focus left the window; placeholder kept"); look = looks.Length; return; }
+            catch (InvalidOperationException error) { InsertionLog.Record("take: capture again refused: " + InsertionLog.Reason(error)); look = looks.Length; place.LooksOver(); return; }
+            if (!target.SameWindow(again)) { InsertionLog.Record("take: focus left the window; placeholder kept"); look = looks.Length; place.LooksOver(); return; }
             if (again.CanInsert && !again.Placeholder) {
                 target = again; InsertionLog.Record("take: field readable after " + wait + " ms: " + again.Kind); look = looks.Length;
                 if (typing || mode != LiveTextModes.TypeInApp) return;
                 var late = again.LiveField(out string lateWhy);
-                if (late == null) { recorder.Event("typing.field", new DiagField("result", "none"), new DiagField("stage", "field readable during the take"), new DiagField("why", lateWhy)); return; }
+                if (late == null) { recorder.Event("typing.field", new DiagField("result", "none"), new DiagField("stage", "field readable during the take"), new DiagField("why", lateWhy)); place.LooksOver(); return; }
                 var lateRefused = slot.Begin(session, late);
-                if (lateRefused != null) { InsertionLog.Record("live typing not started: " + lateRefused); return; }
-                typing = true; result.LateBegin = true;
+                if (lateRefused != null) { InsertionLog.Record("live typing not started: " + lateRefused); place.LooksOver(); return; }
+                typing = true; result.LateBegin = true; place.LooksOver();
             } else InsertionLog.Record("take: still the placeholder after " + wait + " ms");
+            if (look >= looks.Length) place.LooksOver();
         }
         result.Report = await FeedTake(name, audio, mode, false, whisper, store, preview, capsule, During,
-            typed: text => { if (typing && slot.Reconcile(session, text) is LiveStop stop) { result.Stops.Add(stop); InsertionLog.Record("live: " + LiveInlineText.StoppedNote(stop)); } });
+            typed: text => {
+                lastText = text;
+                if (typing && slot.Reconcile(session, text) is LiveStop stop) { result.Stops.Add(stop); place.TypingStopped(stop); InsertionLog.Record("live: " + LiveInlineText.StoppedNote(stop)); }
+                else if (typing) place.Held(slot.HeldBack(session), clock.ElapsedMilliseconds);
+                Shown(null);
+            });
         result.Typed = typing && slot.Typed(session);
         InsertionLog.Record("live: windows=" + result.Report.Windows + " typed=" + result.Typed);
         string wav = Path.Combine(directory, name + ".wav"); File.Copy(Path.Combine(root, audio), wav, true);
@@ -95,7 +141,7 @@ internal static partial class Program
             return result;
         }
         result.Report.FinalMs = final.Elapsed.TotalMilliseconds;
-        result.Status = run.Status; result.Final = store.History.Count > 0 ? store.History[0].Text : "";
+        result.Status = run.Status; result.Final = store.History.Count > 0 ? store.History[0].Text : ""; result.Card = run.Prompt != null;
         InsertionLog.Record("take done: " + (result.Report.AudioMs / 1000).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, status=" + run.Status);
         recorder.EndTake([new DiagField("result", run.Status), .. timing.Select(t => new DiagField(t.Key, t.Value))]);
         // The take's own lines in the recorder: live writes, how many read back right, the first one's time.
@@ -119,6 +165,11 @@ internal static partial class Program
             "password" => "<input id=b type=password aria-label='Fictional secret'>",
             "textarea" => "<textarea id=b aria-label='Fictional area' rows=6 cols=60>" + prefix + "</textarea>",
             "input" => "<input id=b type=text aria-label='Fictional line' size=80 value='" + prefix + "'>",
+            // W029: an app that shows every write 1.5 s after it was made (each input is held back, then replayed in order).
+            "late" => "<div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional body'>" + prefix + "</div>"
+                + "<script>var replaying=false;document.getElementById('b').addEventListener('beforeinput',function(e){if(replaying)return;e.preventDefault();"
+                + "var t=e.inputType==='insertParagraph'||e.inputType==='insertLineBreak'?'\\n':(e.data!=null?e.data:(e.dataTransfer?e.dataTransfer.getData('text/plain'):''));"
+                + "setTimeout(function(){replaying=true;var b=document.getElementById('b');b.focus();document.execCommand('insertText',false,t);replaying=false;b.dispatchEvent(new Event('input'));},1500);});</script>",
             "guard" or "slow" => "<div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional body'>" + prefix + "</div><input id=p type=password aria-label='Fictional secret'>"
                 + (variant == "slow" ? "<script>var n=0;document.getElementById('b').addEventListener('beforeinput',function(){if(++n>20){var t=Date.now();while(Date.now()-t<400){}}});</script>" : ""),
             _ => "<div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional body'>" + prefix + "</div>"

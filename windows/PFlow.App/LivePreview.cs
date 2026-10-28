@@ -19,6 +19,8 @@ namespace PFlow.Windows;
 internal sealed class LivePreview : Window
 {
     const int ExStyle = -20, NoActivate = 0x08000000, ToolWindow = 0x80, Transparent = 0x20, MouseActivate = 0x21, PointerActivate = 0x24B, NoActivateReply = 3;
+    const uint SwpNoSize = 0x1, SwpNoMove = 0x2, SwpNoActivate = 0x10;
+    static readonly IntPtr TopMost = new(-1);
     const double BaseWidth = 380, Gap = 4, ShadowMargin = 12, BoxLines = 4;
     readonly StateStore store;
     readonly Border card, dot, rule;
@@ -82,8 +84,14 @@ internal sealed class LivePreview : Window
                 return IntPtr.Zero;
             });
         };
+        // The app's own card refuses a close from outside (a WM_CLOSE another program sends): closed, it could
+        // never show again. pFlow quitting closes it all the same (WPF ignores the refusal at shutdown).
+        Closing += (_, e) => { if (KeepOpen) e.Cancel = true; };
         ApplyTheme(); ApplyTextSize();
     }
+
+    /// Set by the app for its one card; test copies close as usual.
+    internal bool KeepOpen { get; set; }
 
     /// Windows "Text size" (Accessibility) applies to the preview, up to 225%.
     internal static double TextScale()
@@ -110,19 +118,33 @@ internal sealed class LivePreview : Window
     /// A new take: clear everything from the previous one.
     internal void Begin() { note = null; Updates = 0; words.Text = ""; caption.Text = "Listening"; Pulse(true); }
 
-    internal void ShowText(string text) { Updates++; words.Text = LivePreviewText.Tail(text); }
+    internal void ShowText(string text) { Updates++; words.Text = LivePreviewText.Tail(text); if (IsVisible) Raise(); }
 
     internal void SetNote(string value) { note = value; caption.Text = value; }
 
     internal void Finishing() { caption.Text = "Finishing…"; Pulse(false); }
 
+    /// W10: shown near the recording control, on a screen, in front of every always-on-top window, never
+    /// minimized, without taking focus. A card that cannot show says so in the log; the take goes on.
     internal void Reveal(IntPtr control)
     {
-        if (!IsVisible) Show();
-        Place(control);
+        try {
+            if (!IsVisible) Show();
+            if (IsIconic(Handle)) ShowWindow(Handle, SwShowNoActivate);
+            Place(control);
+        } catch (Exception error) when (error is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception) {
+            InsertionLog.Record("live: the preview could not show: " + InsertionLog.Reason(error));
+        }
     }
 
+    /// Hidden for now, its words and note kept: the take's words are going into the app again.
+    internal void Conceal() => Hide();
+
     internal void Clear() { Hide(); Pulse(false); Begin(); }
+
+    /// Back in front of every always-on-top window, without moving, resizing or activating: a window shown
+    /// after another always-on-top one (another app's, a full-screen one) would otherwise stay under it.
+    void Raise() { if (Handle != IntPtr.Zero) Native.SetWindowPos(Handle, TopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate); }
 
     /// The recording dot breathes while pFlow listens; still when Windows
     /// animations are off.
@@ -133,20 +155,36 @@ internal sealed class LivePreview : Window
         } else { dot.BeginAnimation(OpacityProperty, null); dot.Opacity = 1; }
     }
 
+    /// Above the recording control on the display that holds most of it (the nearest display when it is on
+    /// none), sized for that display's scale: a card measured on a 100% display and moved to a 200% one
+    /// doubles there (per-monitor DPI), so it is measured in its own units and placed with the target's scale.
     void Place(IntPtr control)
     {
-        if (Handle == IntPtr.Zero || control == IntPtr.Zero || !Native.GetWindowRect(control, out var anchor)) return;
-        var screens = System.Windows.Forms.Screen.AllScreens;
-        var display = System.Windows.Forms.Screen.FromHandle(control).WorkingArea;
-        var dpi = VisualTreeHelper.GetDpi(this);
+        if (Handle == IntPtr.Zero || control == IntPtr.Zero || !Native.GetWindowRect(control, out var anchor)) { Raise(); return; }
+        var areas = System.Windows.Forms.Screen.AllScreens.Select(screen => new WorkArea(screen.WorkingArea.X, screen.WorkingArea.Y, screen.WorkingArea.Width, screen.WorkingArea.Height, Scale(screen.Bounds))).ToArray();
+        var at = new WorkArea(anchor.Left, anchor.Top, anchor.Right - anchor.Left, anchor.Bottom - anchor.Top);
         // Small displays: never wider than the work area, with a margin.
-        double room = display.Width / dpi.DpiScaleX - 2 * Gap;
+        double room = LivePreviewPlacement.Room(LivePreviewPlacement.Display(areas, at), Gap);
         if (Width > room) Width = Math.Max(160 + 2 * ShadowMargin, room);
         UpdateLayout();
-        if (!Native.GetWindowRect(Handle, out var bounds)) return;
-        var point = LivePreviewPlacement.Place(screens.Select(screen => new WorkArea(screen.WorkingArea.X, screen.WorkingArea.Y, screen.WorkingArea.Width, screen.WorkingArea.Height)).ToArray(),
-            new WorkArea(anchor.Left, anchor.Top, anchor.Right - anchor.Left, anchor.Bottom - anchor.Top), bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, Gap * dpi.DpiScaleY);
-        // Move in physical pixels without activating, resizing or changing z-order.
-        Native.SetWindowPos(Handle, IntPtr.Zero, (int)Math.Round(point.X), (int)Math.Round(point.Y), 0, 0, 0x15);
+        var point = LivePreviewPlacement.Place(areas, at, Width, ActualHeight, Gap);
+        // Move in physical pixels without activating or resizing, in front of every always-on-top window.
+        Native.SetWindowPos(Handle, TopMost, (int)Math.Round(point.X), (int)Math.Round(point.Y), 0, 0, SwpNoSize | SwpNoActivate);
     }
+
+    /// A display's scale (1 = 100%) from its effective DPI; 1 when Windows cannot say.
+    static double Scale(System.Drawing.Rectangle bounds)
+    {
+        try {
+            var rect = new Native.WindowBounds { Left = bounds.Left, Top = bounds.Top, Right = bounds.Right, Bottom = bounds.Bottom };
+            IntPtr monitor = MonitorFromRect(ref rect, 2);
+            return monitor != IntPtr.Zero && GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 && dpi > 0 ? dpi / 96.0 : 1;
+        } catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException) { return 1; }
+    }
+
+    const int SwShowNoActivate = 4;
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref Native.WindowBounds rect, uint flags);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);
 }
