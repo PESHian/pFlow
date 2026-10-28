@@ -19,6 +19,9 @@ internal sealed class KeyboardHook : IDisposable
     public void SelectActivationKey(string id) { if (!CanRebind) throw new InvalidOperationException("Release the keys and finish key selection first."); router.Select(id); }
     /// A keyboard layout on this PC types with Right Alt (AltGr): Right Alt is then neither offered nor learned (ActivationKeys.Refusal).
     public bool LayoutHasAltGr => altGr();
+    /// Test seam: input a program sends with this extra-info tag counts as the person's (the live checks cannot make
+    /// input Windows does not mark as injected). 0, the default, counts no injected input at all.
+    internal static nuint PersonTag { get; set; }
     public event Action<uint, uint>? PhysicalKey;
     public event Action<KeyCapture, ActivationKey?, string?>? KeyCaptured;
     public KeyboardHook(Action<TriggerAction> action, string? activationKey = ActivationKeys.DefaultId,
@@ -58,7 +61,7 @@ internal sealed class KeyboardHook : IDisposable
     };
     internal bool ProcessKey(Native.HookKey key, bool down, long time)
     {
-        bool injected = (key.Flags & 0x10) != 0, extended = (key.Flags & 1) != 0;
+        bool injected = (key.Flags & 0x10) != 0 && !(PersonTag != 0 && key.Extra == PersonTag), extended = (key.Flags & 1) != 0;
         uint code = Normalize(key), scan = key.Scan & 255;
         long stamp = key.Time == 0 ? time : key.Time;
         bool altGr = code == 0xA5 && down && lastDown == 0xA2 && lastControlTime == stamp;
