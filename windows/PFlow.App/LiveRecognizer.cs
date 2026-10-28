@@ -63,7 +63,14 @@ internal sealed class LiveRecognizer
                 }
             }
         } catch (OperationCanceledException) { }
-        catch (Exception) { session.Fail(); }
+        catch (Exception error) {
+            // W10: live words that stop for any reason say so (the card's plain line), never silently.
+            session.Fail();
+            if (!stopping.IsCancellationRequested) {
+                Diagnostics.Recorder.Event("live.failed", new DiagField("stage", "live loop"), new DiagField("reason", PrivateLog.Reason(error)));
+                onFailure();
+            }
+        }
     }
 
     /// One line per live window for the diagnostic report: how long it waited for the worker and took,

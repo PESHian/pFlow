@@ -72,7 +72,7 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
             store.Add(new Transcript(Guid.NewGuid(), kept, DateTimeOffset.Now, seconds, "Windows default microphone", TextProcessing.WordCount(kept),
                 originalTarget.ApplicationName, originalTarget.ApplicationId, status));
             state(Phase.Failed, status);
-            return new Result(status, status + " " + error.Message, InsertionPrompt.Offer(kept, status, typed));
+            return new Result(status, status + " " + error.Message, Card(kept, status, typed));
         }
         return await Deliver(prepared, seconds, originalTarget, owner, state, cancel, typing);
     }
@@ -130,7 +130,14 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
         state(inserted ? Phase.Inserted : kept || unconfirmed || result is InsertionTarget.SavedToHistory or InsertionTarget.Unreachable ? Phase.Saved : Phase.Failed, result);
         // Anything short of a done take is said every time; words that never went in are shown in the card to copy.
         string? notice = !inserted ? unconfirmed ? null : result : unavailable ? "Dictation inserted. AI report formatting did not finish; your words were kept." : null;
-        return new Result(result, notice, unconfirmed ? null : InsertionPrompt.Offer(text, result, kept));
+        return new Result(result, notice, unconfirmed ? null : Card(text, result, kept));
+    }
+    /// The Copy card for a take, or null (one rule: InsertionPrompt.Offer); when it shows, the log says why (no words).
+    static (string Text, string Reason)? Card(string text, string status, bool typedLive)
+    {
+        var offer = InsertionPrompt.Offer(text, status, typedLive);
+        if (offer != null) InsertionLog.Record("card shown: " + InsertionPrompt.Reason(status));
+        return offer;
     }
 }
 

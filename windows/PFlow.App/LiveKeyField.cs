@@ -42,6 +42,7 @@ internal sealed class LiveKeyField : ILiveTextField
             var current = element.Current; IntPtr control = LiveTextField.FocusedControl(window);
             why = current.FrameworkId != "Chrome" ? "not a Chromium field (" + current.FrameworkId + ")"
                 : !Browsers.Contains(program, StringComparer.OrdinalIgnoreCase) ? "Chromium app other than Chrome or Edge"
+                : control == IntPtr.Zero ? LiveStartRetry.Settling + " (no focused window control)"
                 : !Hosts.Contains(LiveTextField.ClassName(control)) ? "focus is not in a browser window"
                 : current.IsPassword ? "password field"
                 : current.ControlType != ControlType.Edit ? "not a text field (" + current.ControlType.ProgrammaticName.Replace("ControlType.", "") + ")"
@@ -50,9 +51,10 @@ internal sealed class LiveKeyField : ILiveTextField
                 : !element.TryGetCurrentPattern(TextPattern.Pattern, out _) ? "no text pattern" : "ok";
             if (why != "ok") return null;
             var field = new LiveKeyField(element, window, control, LiveTextField.TargetAboveUs(process));
-            if (field.Selection() is not { Length: 0 }) { why = "text is selected or the caret is unreadable"; return null; }
+            var caret = field.Selection();
+            if (caret is not { Length: 0 }) { why = caret == null ? LiveStartRetry.CaretUnreadable : "text is selected"; return null; }
             return field;
-        } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { why = "field went away (" + error.GetType().Name + ")"; return null; }
+        } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { why = LiveStartRetry.WentAway + " (" + error.GetType().Name + ")"; return null; }
     }
 
     /// A web page's fields sit under its document; the browser's own controls (address bar, find bar) do not.
