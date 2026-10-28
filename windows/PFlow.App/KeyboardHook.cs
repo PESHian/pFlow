@@ -12,7 +12,15 @@ internal sealed class KeyboardHook : IDisposable
     KeyCapture? capture;
     long lastControlTime = long.MinValue;
     uint lastDown;
-    public bool Enabled { get => router.Enabled; set { if (value != router.Enabled) CancelKeyCapture(); Post(router.SetEnabled(value)); } }
+    // Left Ctrl chosen: what its press started, held back until the next key event (at most 20 ms), see ProcessKey.
+    TriggerAction heldBack;
+    System.Windows.Threading.DispatcherTimer? heldBackTimer;
+    public bool Enabled { get => router.Enabled; set {
+        if (value != router.Enabled) CancelKeyCapture();
+        // A start still held back was never posted, so neither is its cancel.
+        bool unseen = heldBack != TriggerAction.None; DropHeldBack();
+        var action = router.SetEnabled(value); if (!(unseen && action == TriggerAction.Cancel)) Post(action);
+    } }
     public string ActivationKey => router.Selected.Id;
     public bool Capturing => capture != null && !capture.Drained;
     public bool CanRebind => router.CanRebind && (capture == null || capture.Drained);
@@ -75,16 +83,30 @@ internal sealed class KeyboardHook : IDisposable
         if (!injected && down && (code == 0x5B || router.Selected.Matches(code,scan,extended) || ActivationKeys.Choices.Any(choice => choice.VirtualKey == code)))
             Application.Current.Dispatcher.BeginInvoke(() => PhysicalKey?.Invoke(code,scan));
         bool Held(uint modifier) => !(altGr && router.Selected.VirtualKey == 0xA5 && modifier == 0xA2) && held(modifier);
-        var route = router.Process(code,down,injected,time,Held,scan,extended);
+        // AltGr sends the layout's Left Ctrl first. Windows marks it (scan 0x21D) and the router lets it pass untouched.
+        // Where the mark is missing, a Left Ctrl press that starts a take is held back until this next event: a Right Alt
+        // with that Ctrl's timestamp makes it AltGr's after all, so neither the start nor the cancel it brings is posted
+        // (the router's replay gives Windows the Ctrl back, so the character still types).
+        var waited = heldBack; DropHeldBack();
+        bool altGrAfterAll = waited != TriggerAction.None && altGr && !injected;
+        if (!altGrAfterAll) Post(waited);
+        var route = router.Process(code,down,injected,time,Held,key.Scan,extended);
         if (route.Replay is { } selected) {
             // Replay the original physical scan for learned keys, retaining layout/numpad identity.
             try { replay([selected.ScanCode == 0 ? Native.Key((ushort)selected.VirtualKey,extended:selected.Extended) : Native.ScanKey((ushort)selected.ScanCode,selected.Extended)]); }
             catch (InvalidOperationException) { router.ReplayFailed(); Post(TriggerAction.Cancel); return true; }
         }
+        if (altGrAfterAll && route.Action == TriggerAction.Cancel) return route.Consume;
+        if (route.Action is TriggerAction.Start or TriggerAction.Continuous && code == 0xA2 && down && !injected && router.Selected.VirtualKey == 0xA2) {
+            heldBack = route.Action;
+            (heldBackTimer ??= new(TimeSpan.FromMilliseconds(20), System.Windows.Threading.DispatcherPriority.Send, (_, _) => { var action = heldBack; DropHeldBack(); Post(action); }, Application.Current.Dispatcher)).Start();
+            return route.Consume;
+        }
         Post(route.Action); return route.Consume;
     }
+    void DropHeldBack() { heldBack = TriggerAction.None; heldBackTimer?.Stop(); }
     /// The selected activation key, as a low-level hook sees it (InputWatch, on its own thread: reads the selection only).
     internal bool IsActivationKey(Native.HookKey key) => router.Selected.Matches(Normalize(key), key.Scan & 255, (key.Flags & 1) != 0);
-    public void Reset() => router.Reset();
-    public void Dispose() { if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook); hook = IntPtr.Zero; capture = null; }
+    public void Reset() { DropHeldBack(); router.Reset(); }
+    public void Dispose() { DropHeldBack(); if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook); hook = IntPtr.Zero; capture = null; }
 }

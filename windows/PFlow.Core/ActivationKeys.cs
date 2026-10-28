@@ -51,6 +51,9 @@ public static class ActivationKeys
         0x5F => "That key puts the PC to sleep. Press another key.",
         _ => null
     };
+    /// The layout's Left Ctrl that AltGr sends just before Right Alt. In the keyboard hook Windows gives it scan code
+    /// 0x21D, which no keyboard sends: it is part of AltGr, never a key of the person's own.
+    public static bool AltGrControl(uint key, uint rawScan) => key == 0xA2 && rawScan == 0x21D;
     /// The line Settings shows once after pFlow moved a saved key (Preferences.FitActivationKey); null for any other value.
     public static string? MovedNote(string? from) => from == "rightAlt"
         ? "A keyboard layout on this PC uses Right Alt as AltGr to type symbols like @ and \u20AC, so your activation key is now Right Windows." : null;
@@ -117,9 +120,12 @@ public sealed class ActivationRouter
     {
         passUntilUp = false; blockedUntilUp = true; trigger.Reset();
     }
+    /// `scan` is the hook's raw scan code: AltGr's own Left Ctrl (ActivationKeys.AltGrControl) is neither the activation
+    /// key nor another key, so it passes untouched: no take starts, nothing is cancelled or replayed.
     public KeyRoute Process(uint key, bool down, bool injected, long time, Func<uint, bool> held, uint scan = 0, bool? extended = null)
     {
-        if (injected) return default;
+        if (injected || ActivationKeys.AltGrControl(key, scan)) return default;
+        scan &= 255;
         bool selectedKey = Selected.Matches(key, scan, extended);
         if (selectedKey) {
             if (blockedUntilUp) { if (!down) blockedUntilUp = false; return new(Consume: true); }

@@ -100,6 +100,20 @@ internal static partial class Program
             actions.Clear();Alt(0xA2,0x1D,true,4300,0x10);Alt(0x12,0x38,true,4300,1);Alt(0x12,0x38,false,4400,1);Alt(0xA2,0x1D,false,4400,0x10);
             Check("injected AltGr companion still permits a real Right Alt hold",actions.SequenceEqual(new[]{TriggerAction.Start,TriggerAction.Stop}));
         }
+        using(var leftCtrl=new KeyboardHook(actions.Add,"leftControl",inputs=>replay.AddRange(inputs),_=>false,()=>true)) {
+            // AltGr sends the layout's Left Ctrl first: Windows marks it with scan 0x21D; where it does not, the start waits one event.
+            actions.Clear();replay.Clear();
+            bool L(uint vk,uint scan,bool down,uint stamp,uint flags=0){bool value=leftCtrl.ProcessKey(new Native.HookKey{Vk=vk,Scan=scan,Time=stamp,Flags=flags},down,stamp);Drain();return value;}
+            void Settle(){long until=Environment.TickCount64+80;while(Environment.TickCount64<until)Drain();}
+            bool passed=!L(0xA2,0x21D,true,8000)&&!L(0xA5,0x38,true,8000,1)&&!L(0xA5,0x38,false,8100,1)&&!L(0xA2,0x21D,false,8100);Settle();
+            Check("Left Ctrl chosen: AltGr's marked Ctrl and its Right Alt pass untouched; nothing starts, cancels or replays",passed&&actions.Count==0&&replay.Count==0&&leftCtrl.CanRebind);
+            bool consumed=leftCtrl.ProcessKey(new Native.HookKey{Vk=0xA2,Scan=0x1D,Time=8200},true,8200),altPassed=!leftCtrl.ProcessKey(new Native.HookKey{Vk=0xA5,Scan=0x38,Flags=1,Time=8200},true,8200);Settle();
+            Check("AltGr whose Ctrl Windows left unmarked: nothing starts or cancels, and Windows gets the Ctrl back",consumed&&altPassed&&actions.Count==0&&replay.Count==1&&replay[0].Data.Keyboard.Vk==0xA2);
+            Check("that AltGr's releases pass",!L(0xA5,0x38,false,8300,1)&&!L(0xA2,0x1D,false,8300)&&leftCtrl.CanRebind);
+            bool started=L(0xA2,0x1D,true,8400);Settle();
+            Check("a real Left Ctrl alone still starts a take",started&&actions.SequenceEqual(new[]{TriggerAction.Start}));
+            Check("and its release stops it",L(0xA2,0x1D,false,8800)&&actions.SequenceEqual(new[]{TriggerAction.Start,TriggerAction.Stop}));
+        }
         actions.Clear();string root=Path.Combine(Path.GetTempPath(),"pflow-learn-ui-fictional-"+Guid.NewGuid().ToString("N"));
         bool heldEnter=true;
         using(var waiting=new KeyboardHook(actions.Add,"rightControl",_=>{},key=>key==0x0D&&heldEnter)) {

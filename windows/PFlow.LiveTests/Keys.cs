@@ -11,7 +11,8 @@ using TriggerAction = PFlow.Core.TriggerAction;
 // key state. The target is a fictional box of the harness's own, in front.
 // --keys  W2: hold, double-tap, continuous and Escape with Right Windows, Right Ctrl, F8 and a learned F13; Ctrl+F8
 //         passes through as a shortcut; Press a key refuses a chord and A; with a German layout loaded, Right Alt is
-//         refused and a saved Right Alt is fitted to Right Windows. The layout is unloaded again if the harness loaded it.
+//         refused, AltGr+Q types @ with Left Ctrl chosen and starts nothing, Left Ctrl still dictates, and a saved Right
+//         Alt is fitted to Right Windows. The layout is unloaded again if the harness loaded it.
 // --held  W8: after arrows, F keys, volume keys, AltGr on the German layout and the chosen key used as a shortcut, how
 //         long each of pFlow's held-key reads stays true after the last release (want < 100 ms). Win+L and unlock:
 //         NOT RUN (the lock screen takes no input from SSH). One line each: HELD <scenario> ready= typing= router= ms.
@@ -113,6 +114,12 @@ internal static partial class Program
                 keys.BeginKeyCapture();
                 Native.Send(Person(0xA5, false, true, 0x38, byScan: true)); await Task.Delay(80); Native.Send(Person(0xA5, true, true, 0x38, byScan: true)); await Task.Delay(200);
                 Check("Press a key refuses Right Alt (AltGr) with its reason", issues.LastOrDefault() == ActivationKeys.Refusal(0xA5, true) && !keys.Capturing);
+                keys.SelectActivationKey("leftControl"); actions.Clear(); string typed = box.Text;
+                Native.Send(Person(0xA5, false, true, 0x38, byScan: true)); await Task.Delay(40);
+                Native.Send(Person(0x51, false, false, 0x10, byScan: true)); Native.Send(Person(0x51, true, false, 0x10, byScan: true)); await Task.Delay(40);
+                Native.Send(Person(0xA5, true, true, 0x38, byScan: true)); await Task.Delay(150);
+                Check("Left Ctrl chosen: AltGr+Q types @ and starts nothing", actions.Count == 0 && box.Text == typed + "@");
+                await Takes("Left Ctrl (German layout)", 0xA2, false);
                 var saved = new Preferences { ActivationKey = "rightAlt" };
                 Check("a saved Right Alt is fitted to Right Windows with its note", saved.FitActivationKey(KeyboardLayouts.HasAltGr()) && saved.ActivationKey == ActivationKeys.DefaultId && ActivationKeys.MovedNote(saved.MovedActivationKey) != null);
             } finally { Restore(layout); }
