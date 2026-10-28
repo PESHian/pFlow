@@ -14,12 +14,17 @@ using PFlow.Windows;
 //               and a button pFlow cannot type into. Pass: live words visible somewhere (typed into the app, or in
 //               the card by the one rule, LiveWordsPlace) before the key is released, in every take.
 // Both: --cpus N is the slow computer (the harness, the fixtures and the speech worker on the first N cores,
-// with N busy threads beside them). PFLOW_TAKES sets the takes per target (20 for --cards, 5 for --live-shown).
-// PFLOW_NO_LOOKS=1 runs --live-shown without the W4b looks: the 0.1.28 start rate on the same fixtures.
+// with N busy threads beside them). --takes N (or PFLOW_TAKES) sets the takes per target (20 for --cards, 5 for
+// --live-shown). --no-looks (or PFLOW_NO_LOOKS=1) runs --live-shown without the W4b looks: the 0.1.28 start rate.
 internal static partial class Program
 {
     static bool cardsOnly, liveShownOnly;
-    static int Takes(int fallback) => int.TryParse(Environment.GetEnvironmentVariable("PFLOW_TAKES"), out int n) && n > 0 ? n : fallback;
+    static int Takes(int fallback)
+    {
+        int at = Array.IndexOf(harnessArgs, "--takes");
+        string? value = at >= 0 && at + 1 < harnessArgs.Length ? harnessArgs[at + 1] : Environment.GetEnvironmentVariable("PFLOW_TAKES");
+        return int.TryParse(value, out int n) && n > 0 ? n : fallback;
+    }
 
     /// The slow computer: everything that matters on the first `cpus` cores, and as many busy threads beside it.
     sealed class SlowComputer : IDisposable
@@ -167,5 +172,5 @@ internal static partial class Program
         }
     }
 
-    static bool NoLooks => Environment.GetEnvironmentVariable("PFLOW_NO_LOOKS") == "1";
+    static bool NoLooks => harnessArgs.Contains("--no-looks") || Environment.GetEnvironmentVariable("PFLOW_NO_LOOKS") == "1";
 }
