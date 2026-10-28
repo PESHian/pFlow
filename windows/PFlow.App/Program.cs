@@ -80,6 +80,9 @@ internal sealed partial class Program : Application
             prompt = new PromptCard(store); prompt.SecondaryPressed += OpenSettings;
             foreach (var floating in new Window[] { capsule, preview, prompt }) floating.SourceInitialized += (sender, _) => InsertionTarget.RefusedWindows.Add(new System.Windows.Interop.WindowInteropHelper((Window)sender!).Handle);
             _ = new DispatcherTimer(TimeSpan.FromMilliseconds(200), DispatcherPriority.Background, (_, _) => ClipboardLease.RestorePending(), Dispatcher);
+            // A saved Right Alt where a keyboard layout on this PC has AltGr becomes Right Windows; Settings says so once.
+            if (store.Preferences.FitActivationKey(KeyboardLayouts.HasAltGr()))
+                try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             keyboard = new KeyboardHook(OnTrigger, store.Preferences.ActivationKey) { Enabled = store.Preferences.Enabled };
             // The activation key never counts as the person acting after pFlow selected its live words (InputWatch).
             InputWatch.ActivationKey = keyboard.IsActivationKey;

@@ -50,6 +50,10 @@ public sealed class Preferences
 {
     public bool Enabled { get; set; } = true;
     public string ActivationKey { get; set; } = ActivationKeys.DefaultId;
+    /// The saved key pFlow moved to Right Windows on this PC (FitActivationKey), until Settings has said so once;
+    /// written to the file only while that note is pending.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? MovedActivationKey { get; set; }
     public bool CopyDictationToClipboard { get; set; }
     public bool Sounds { get; set; } = true;
     public bool Paragraphs { get; set; } = true;
@@ -76,6 +80,14 @@ public sealed class Preferences
     public List<DictationTemplate> Templates { get; set; } = [];
     public int TemplateCatalogVersion { get; set; }
     public Guid? ActiveTemplateId { get; set; }
+    /// The saved key on this PC, by the one rule (ActivationKeys.Refusal): a Right Alt where a keyboard layout has AltGr
+    /// becomes Right Windows, remembered in MovedActivationKey for the one line Settings shows once. True when it changed.
+    public bool FitActivationKey(bool altGr)
+    {
+        string fitted = ActivationKeys.Resolve(ActivationKey, altGr).Id;
+        if (fitted == ActivationKey) return false;
+        MovedActivationKey = ActivationKey; ActivationKey = fitted; return true;
+    }
     public void Validate()
     {
         ActivationKey = ActivationKeys.Resolve(ActivationKey).Id;
