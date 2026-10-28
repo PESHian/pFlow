@@ -7,6 +7,7 @@ internal sealed class KeyboardHook : IDisposable
     readonly ActivationRouter router;
     readonly Action<Native.Input[]> replay;
     readonly Func<uint, bool> held;
+    readonly Func<bool> altGr;
     IntPtr hook;
     KeyCapture? capture;
     long lastControlTime = long.MinValue;
@@ -16,20 +17,22 @@ internal sealed class KeyboardHook : IDisposable
     public bool Capturing => capture != null && !capture.Drained;
     public bool CanRebind => router.CanRebind && (capture == null || capture.Drained);
     public void SelectActivationKey(string id) { if (!CanRebind) throw new InvalidOperationException("Release the keys and finish key selection first."); router.Select(id); }
+    /// A keyboard layout on this PC types with Right Alt (AltGr): Right Alt is then neither offered nor learned (ActivationKeys.Refusal).
+    public bool LayoutHasAltGr => altGr();
     public event Action<uint, uint>? PhysicalKey;
     public event Action<KeyCapture, ActivationKey?, string?>? KeyCaptured;
     public KeyboardHook(Action<TriggerAction> action, string? activationKey = ActivationKeys.DefaultId,
-        Action<Native.Input[]>? replay = null, Func<uint, bool>? held = null)
+        Action<Native.Input[]>? replay = null, Func<uint, bool>? held = null, Func<bool>? altGr = null)
     {
         this.action = action; callback = OnKey; router = new(activationKey);
-        this.replay = replay ?? Native.Send; this.held = held ?? (key => Native.GetAsyncKeyState((int)key) < 0);
+        this.replay = replay ?? Native.Send; this.held = held ?? (key => Native.GetAsyncKeyState((int)key) < 0); this.altGr = altGr ?? KeyboardLayouts.HasAltGr;
         hook = Native.SetWindowsHookEx(13, callback, Native.GetModuleHandle(null), 0);
         if (hook == IntPtr.Zero) throw new InvalidOperationException("Windows could not start the dictation key listener.");
     }
     public KeyCapture BeginKeyCapture()
     {
         if (!CanRebind) throw new InvalidOperationException("Finish or cancel dictation and release its key first.");
-        capture = new KeyCapture(Enumerable.Range(8,248).Select(x => (uint)x).Where(key => ActivationKeys.Usable(key) && held(key)));
+        capture = new KeyCapture(Enumerable.Range(8,248).Select(x => (uint)x).Where(key => ActivationKeys.IsKey(key) && held(key)), altGr());
         return capture;
     }
     public void CancelKeyCapture()

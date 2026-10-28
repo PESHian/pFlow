@@ -128,14 +128,19 @@ internal sealed partial class SettingsWindow : Window
         Navigate(root, "View history", "Browse and copy past transcripts.", History, cache: false);
         Navigate(root, "Dictionary", "Teach pFlow names and words it often gets wrong.", Dictionary);
         p = Section(root, "Shortcut"); p.Children.Add(Text("Activation key"));
-        var activation = new ComboBox { ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey), DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = store.Preferences.ActivationKey, Margin = new Thickness(0, 0, 0, 8) };
+        var activation = new ComboBox { ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey, keyboard.LayoutHasAltGr), DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = store.Preferences.ActivationKey, Margin = new Thickness(0, 0, 0, 8) };
         var optionStyle = new Style(typeof(ComboBoxItem), (Style)FindResource(typeof(ComboBoxItem)));
         optionStyle.Setters.Add(new Setter(System.Windows.Automation.AutomationProperties.NameProperty, new System.Windows.Data.Binding("Name")));
         activation.ItemContainerStyle = optionStyle;
         System.Windows.Automation.AutomationProperties.SetName(activation, "Activation key"); p.Children.Add(activation);
         KeyCapture? learning = null; bool updatingPicker = false;
         var shortcutHelp = Text(ShortcutHelp()); p.Children.Add(shortcutHelp);
-        var shortcutNotice = Text("Choose a common key above, or press a key to set your own. Used alone, your chosen key records instead of its usual action. Shortcuts still work."); p.Children.Add(shortcutNotice);
+        // A saved key pFlow had to change on this PC (Preferences.FitActivationKey) is said once, here.
+        var shortcutNotice = Text(ActivationKeys.MovedNote(store.Preferences.MovedActivationKey) ?? "Choose a common key above, or press a key to set your own. Used alone, your chosen key records instead of its usual action. Shortcuts still work."); p.Children.Add(shortcutNotice);
+        if (store.Preferences.MovedActivationKey != null) {
+            store.Preferences.MovedActivationKey = null;
+            try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
         Button learn = null!, cancelKey = null!;
         System.Windows.Threading.DispatcherTimer timeout = null!;
         learn = Button("Press a key", BeginSelection); cancelKey = Button("Cancel key selection", () => CancelSelection()); cancelKey.Visibility = Visibility.Collapsed;
@@ -145,7 +150,7 @@ internal sealed partial class SettingsWindow : Window
         string ShortcutHelp() => $"Hold {KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))} to dictate. Release to insert. Double-tap within 300 ms for continuous recording; tap again to finish. Escape cancels. You can also click the waveform to start and stop; drag it to move.";
         void RefreshPicker() {
             updatingPicker = true;
-            try { activation.ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey); activation.SelectedValue = store.Preferences.ActivationKey; }
+            try { activation.ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey, keyboard.LayoutHasAltGr); activation.SelectedValue = store.Preferences.ActivationKey; }
             finally { updatingPicker = false; }
             shortcutHelp.Text = ShortcutHelp();
         }

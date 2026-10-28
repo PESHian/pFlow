@@ -10,24 +10,80 @@ using System.Windows.Automation.Provider;
 
 internal static partial class Program
 {
+    /// W2 (0.1.29): Settings offers Right Alt only where no keyboard layout has AltGr (the probe is injected here), and
+    /// a saved Right Alt fitted to a PC with one shows its note once. PFLOW_SHOTS=<folder>: the key area with the note
+    /// at 420 px wide, light and dark. Fictional settings in temporary folders.
+    static void NativeKeyRule()
+    {
+        _ = Application.Current ?? new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        string root = Path.Combine(Path.GetTempPath(), "pflow-key-rule-ui-fictional-" + Guid.NewGuid().ToString("N"));
+        string note = ActivationKeys.MovedNote("rightAlt")!;
+        SettingsWindow Open(StateStore data, KeyboardHook keys) { var view = new SettingsWindow(data, new Whisper(data.DirectoryPath), new LocalTextModel(data.DirectoryPath), keys, () => { }, () => false); view.Show(); view.UpdateLayout(); Drain(); return view; }
+        bool Shows(Window view, string text) => Descendants<TextBlock>(view).Any(x => x.Text == text);
+        try {
+            foreach (bool altGr in new[] { false, true }) {
+                var store = new StateStore(Path.Combine(root, altGr ? "altgr" : "plain"));
+                using var keys = new KeyboardHook(_ => { }, store.Preferences.ActivationKey, _ => { }, _ => false, () => altGr) { Enabled = false };
+                var window = Open(store, keys);
+                try {
+                    var items = Descendants<ComboBox>(window).Single(x => AutomationProperties.GetName(x) == "Activation key").Items.Cast<ActivationKey>().ToList();
+                    Check(altGr ? "Settings does not offer Right Alt where a keyboard layout has AltGr" : "Settings offers Right Alt where no keyboard layout has AltGr",
+                        items.Any(x => x.Id == "rightAlt") == !altGr && items.Count == ActivationKeys.Offered(altGr).Count && !Shows(window, note));
+                    var press = Descendants<Button>(window).Single(x => x.Content as string == "Press a key"); press.BringIntoView();
+                    ((IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(press).GetPattern(PatternInterface.Invoke)).Invoke(); Drain();
+                    keys.ProcessKey(new Native.HookKey { Vk = 0xA5, Scan = 0x38, Flags = 1, Time = 100 }, true, 100); keys.ProcessKey(new Native.HookKey { Vk = 0xA5, Scan = 0x38, Flags = 1, Time = 200 }, false, 200); Drain();
+                    Check(altGr ? "Press a key refuses Right Alt where a keyboard layout has AltGr, and says why" : "Press a key learns Right Alt where no keyboard layout has AltGr",
+                        !keys.Capturing && (altGr ? Shows(window, ActivationKeys.Refusal(0xA5, true)!) && keys.ActivationKey == ActivationKeys.DefaultId
+                            : keys.ActivationKey == "rightAlt" && new StateStore(store.DirectoryPath).Preferences.ActivationKey == "rightAlt"));
+                } finally { window.Close(); }
+            }
+            string moved = Path.Combine(root, "moved");
+            var first = new StateStore(moved); first.Preferences.ActivationKey = "rightAlt"; first.SavePreferences();
+            first = new StateStore(moved);
+            Check("a saved Right Alt is fitted to a PC with an AltGr layout", first.Preferences.FitActivationKey(true)); first.SavePreferences();
+            using (var keys = new KeyboardHook(_ => { }, first.Preferences.ActivationKey, _ => { }, _ => false, () => true) { Enabled = false }) {
+                var window = Open(first, keys);
+                try { Check("Settings shows the plain note and the new key", Shows(window, note) && keys.ActivationKey == ActivationKeys.DefaultId && new StateStore(moved).Preferences.MovedActivationKey == null); }
+                finally { window.Close(); }
+                window = Open(new StateStore(moved), keys);
+                try { Check("the note shows only once", !Shows(window, note)); } finally { window.Close(); }
+                if (Environment.GetEnvironmentVariable("PFLOW_SHOTS") is { } shots)
+                    foreach (string theme in new[] { "light", "dark" }) {
+                        var themed = new StateStore(moved); themed.Preferences.Theme = theme; themed.Preferences.MovedActivationKey = "rightAlt"; themed.SavePreferences();
+                        window = Open(new StateStore(moved), keys);
+                        try {
+                            window.Width = 420; window.UpdateLayout(); Drain();
+                            Descendants<TextBlock>(window).First(x => x.Text == note).BringIntoView(); window.UpdateLayout(); Drain();
+                            Shoot(window, Path.Combine(shots, $"key-area-420-{theme}.png"), theme == "light");
+                        } finally { window.Close(); }
+                    }
+            }
+        } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
     static void NativeKeyCapture()
     {
         var actions=new List<TriggerAction>();var replay=new List<Native.Input>();
-        using var hook=new KeyboardHook(actions.Add,"rightControl",inputs=>replay.AddRange(inputs),_=>false);
-        var learned=new List<ActivationKey>();hook.KeyCaptured+=(_,key,_)=>{if(key!=null)learned.Add(key);};
+        using var hook=new KeyboardHook(actions.Add,"rightControl",inputs=>replay.AddRange(inputs),_=>false,()=>false);
+        var learned=new List<ActivationKey>();var issues=new List<string>();hook.KeyCaptured+=(_,key,issue)=>{if(key!=null)learned.Add(key);if(issue!=null)issues.Add(issue);};
         bool Event(uint vk,uint scan,bool down,long time,uint flags=0) { bool result=hook.ProcessKey(new Native.HookKey{Vk=vk,Scan=scan,Flags=flags,Time=(uint)time},down,time);Drain();return result; }
-        foreach(var (vk,scan,flags) in new (uint,uint,uint)[]{(0x12,0x38,1),(0x11,0x1D,0),(0x5D,0x5D,1),(0xB6,0x6B,1),(0xE8,0x65,0),(0x41,0x1E,0),(0x10,0x36,0)}) {
+        foreach(var (vk,scan,flags) in new (uint,uint,uint)[]{(0x12,0x38,1),(0x11,0x1D,0),(0x5D,0x5D,1),(0xB6,0x6B,1),(0xE8,0x65,0),(0x13,0x45,0),(0x91,0x46,0)}) {
             hook.BeginKeyCapture();int count=learned.Count;
             Check("native learning suppresses press and repeat",Event(vk,scan,true,1000,flags)&&Event(vk,scan,true,1100,flags)&&learned.Count==count&&actions.Count==0);
             Check("native learning completes only after release",Event(vk,scan,false,1300,flags)&&learned.Count==count+1&&!hook.Capturing&&actions.Count==0);
             hook.SelectActivationKey(learned.Last().Id);
         }
-        hook.SelectActivationKey(ActivationKeys.FromEvent(0x41,0x1E).Id);
-        Event(0x41,0x1E,true,2000);Event(0x43,0x2E,true,2100);Event(0x41,0x1E,false,2200);
-        Check("learned chord replays its scan before forwarding the next key",replay.Count==1&&replay[0].Data.Keyboard.Vk==0&&replay[0].Data.Keyboard.Scan==0x1E&&replay[0].Data.Keyboard.Flags==8&&actions.Last()==TriggerAction.Cancel);
+        foreach(var (vk,scan,flags) in new (uint,uint,uint)[]{(0x41,0x1E,0),(0x10,0x36,0),(0x0D,0x1C,1),(0x5B,0x5B,1),(0x26,0x48,1),(0xAF,0x30,1),(0x2C,0x37,1)}) {
+            hook.BeginKeyCapture();int count=learned.Count,said=issues.Count;
+            Check("native learning refuses a key that types or that Windows uses, with its plain reason, at the press",Event(vk,scan,true,1500,flags)&&learned.Count==count&&issues.Count==said+1&&issues.Last()==ActivationKeys.Refusal(KeyboardHook.Normalize(new Native.HookKey{Vk=vk,Scan=scan,Flags=flags}),false)&&!hook.Capturing);
+            Check("the refused key's release stays out of the app too",Event(vk,scan,false,1600,flags)&&!hook.Capturing&&hook.CanRebind&&actions.Count==0);
+        }
+        hook.SelectActivationKey(ActivationKeys.FromEvent(0x7C,0x64).Id);
+        Event(0x7C,0x64,true,2000);Event(0x43,0x2E,true,2100);Event(0x7C,0x64,false,2200);
+        Check("learned chord replays its scan before forwarding the next key",replay.Count==1&&replay[0].Data.Keyboard.Vk==0&&replay[0].Data.Keyboard.Scan==0x64&&replay[0].Data.Keyboard.Flags==8&&actions.Last()==TriggerAction.Cancel);
         actions.Clear();hook.Enabled=false;
-        hook.BeginKeyCapture();Event(0x41,0x1E,true,3000);hook.CancelKeyCapture();
-        Check("closed picker still suppresses its owned release",Event(0x41,0x1E,false,3100)&&!hook.Capturing&&actions.Count==0);
+        hook.BeginKeyCapture();Event(0x7D,0x65,true,3000);hook.CancelKeyCapture();
+        Check("closed picker still suppresses its owned release",Event(0x7D,0x65,false,3100)&&!hook.Capturing&&actions.Count==0);
         var product=(PFlow.Windows.Program)Application.Current;
         const System.Reflection.BindingFlags members=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
         typeof(PFlow.Windows.Program).GetField("keyboard",members)!.SetValue(product,hook);
@@ -54,7 +110,7 @@ internal static partial class Program
             Check("both Enter keys held refuse capture without changing the shortcut",rejected&&!waiting.Capturing&&waiting.CanRebind&&waiting.ActivationKey=="rightControl");
             Check("refused capture forwards original releases and remaining repeat",!Waiting(false,1,4600)&&!Waiting(true,0,4700)&&!Waiting(false,0,4800)&&results.Count==0&&actions.Count==0);
             heldEnter=false;waiting.BeginKeyCapture();Waiting(true,1,4810);Waiting(false,1,4820);
-            Check("released keys permit a fresh native selection",results.Count==1&&results[0].key?.VirtualKey==0x0D&&!waiting.Capturing);
+            Check("released keys permit a fresh native selection (numpad Enter types, so it is refused)",results.Count==1&&results[0].key==null&&results[0].issue==ActivationKeys.Refusal(0x0D,false)&&!waiting.Capturing);
         }
         try {
             var store=new StateStore(root);hook.SelectActivationKey(store.Preferences.ActivationKey);bool busy=false;
@@ -85,17 +141,17 @@ internal static partial class Program
                 Check("Escape restores the previous key and picker",!hook.Capturing&&Picker().IsEnabled&&new StateStore(root).Preferences.ActivationKey==custom);
                 Click("Press a key");Click("Dictionary");
                 Check("navigation cancels hidden key picker and preserves typed letters",!hook.Capturing&&!Event(0x41,0x1E,true,5310)&&!Event(0x41,0x1E,false,5320)&&new StateStore(root).Preferences.ActivationKey==custom);
-                Click("Back");Click("Press a key");Event(0x41,0x1E,true,5330);Click("Dictionary");
-                Check("cached navigation drains an owned release without saving",Event(0x41,0x1E,false,5340)&&!hook.Capturing&&new StateStore(root).Preferences.ActivationKey==custom);
+                Click("Back");Click("Press a key");Event(0x7D,0x65,true,5330);Click("Dictionary");
+                Check("cached navigation drains an owned release without saving",Event(0x7D,0x65,false,5340)&&!hook.Capturing&&new StateStore(root).Preferences.ActivationKey==custom);
                 Click("Back");
                 Directory.CreateDirectory(Path.Combine(root,"settings.json.new"));Click("Press a key");Event(0x5D,0x5D,true,5400,1);Event(0x5D,0x5D,false,5500,1);
                 Check("learned save failure restores saved and active key",hook.ActivationKey==custom&&Picker().SelectedValue as string==custom&&new StateStore(root).Preferences.ActivationKey==custom);
                 Directory.Delete(Path.Combine(root,"settings.json.new"));
-                Click("Press a key");Event(0x41,0x1E,true,5600);window.Close();
-                Check("Settings close drains held key without changing the shortcut",Event(0x41,0x1E,false,5700)&&!hook.Capturing&&hook.ActivationKey==custom);
+                Click("Press a key");Event(0x7D,0x65,true,5600);window.Close();
+                Check("Settings close drains held key without changing the shortcut",Event(0x7D,0x65,false,5700)&&!hook.Capturing&&hook.ActivationKey==custom);
                 window=Make(new StateStore(root));window.Show();window.UpdateLayout();Drain();
                 Check("relaunch restores custom picker item",Picker().SelectedValue as string==custom&&Picker().Items.Cast<ActivationKey>().Any(x=>x.Id==custom));
-                Click("Press a key");Event(0x41,0x1E,true,5800);window.WindowState=WindowState.Minimized;Drain();Event(0x41,0x1E,false,5900);
+                Click("Press a key");Event(0x7D,0x65,true,5800);window.WindowState=WindowState.Minimized;Drain();Event(0x7D,0x65,false,5900);
                 Check("minimizing cancels capture and drains release",!hook.Capturing&&hook.ActivationKey==custom);
             } finally {window.Close();}
         } finally {Directory.Delete(root,true);}
