@@ -7,7 +7,7 @@ if (args.Contains("--capture-only")) { KeyCaptureChecks.Run(); ActivationKeyRule
 if (args.Contains("--learn-keys-only")) { HotkeyChecks.Run(); KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
 if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); LiveInlineChecks.Run(); await WordsShownChecks.Run(); SpeechChecks.Run(); InstalledChecks.Run(); return; }
 if (args.Contains("--words-shown-only")) { await WordsShownChecks.Run(); return; }
-if (args.Contains("--clipboard-only")) { ClipboardHoldChecks.Run(); return; }
+if (args.Contains("--clipboard-only")) { ClipboardHoldChecks.Run(); ClipboardFormatChecks.Run(); return; }
 if (args.Contains("--installed-only")) { InstalledChecks.Run(); InsertionRuleChecks.Run(); return; }
 if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideChecks.Run(); return; }
 if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); return; }
@@ -23,6 +23,7 @@ await LiveTextChecks.Run();
 LiveInlineChecks.Run();
 await WordsShownChecks.Run();
 ClipboardHoldChecks.Run();
+ClipboardFormatChecks.Run();
 SpeechChecks.Run();
 ScrollGlideChecks.Run();
 DiagnosticChecks.Run();

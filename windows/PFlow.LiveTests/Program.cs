@@ -66,10 +66,10 @@ internal static partial class Program
         SpeedArguments(args);
         scrollFramesOnly = args.Contains("--scroll-frames"); ownerStateOnly = args.Contains("--owner-state");
         diagTakesOnly = args.Contains("--diag-takes"); writerOnly = args.Contains("--writer"); imePasteOnly = args.Contains("--ime-paste"); terminalsOnly = args.Contains("--terminals"); historyCopyOnly = args.Contains("--history-copy"); chromeReplaceOnly = args.Contains("--chrome-replace"); troubleshootingOnly = args.Contains("--troubleshooting"); placeholdersOnly = args.Contains("--placeholders"); chromeGuardOnly = args.Contains("--chrome-live-guard"); chromeLiveOnly = args.Contains("--chrome-live"); slowLiveOnly = args.Contains("--slow-live");
-        cardsOnly = args.Contains("--cards"); liveShownOnly = args.Contains("--live-shown"); keysOnly = args.Contains("--keys"); heldOnly = args.Contains("--held"); harnessArgs = args;
+        cardsOnly = args.Contains("--cards"); clipboardImageOnly = args.Contains("--clipboard-image"); liveShownOnly = args.Contains("--live-shown"); keysOnly = args.Contains("--keys"); heldOnly = args.Contains("--held"); harnessArgs = args;
         liveTextOnly = args.Contains("--live-text-only"); liveFocusOnly = args.Contains("--live-focus-only"); inlineOnly = args.Contains("--inline-only"); inlineElevatedOnly = args.Contains("--inline-elevated");
         workerSafetyOnly = args.Contains("--worker-safety-only"); extendedLatencyOnly = args.Contains("--extended-latency-only"); insertionLatencyOnly = args.Contains("--insertion-latency-only"); warmLatencyOnly = args.Contains("--warm-latency-only"); speechOnly = args.Contains("--speech-only");
-        if (keysOnly || heldOnly || cardsOnly || liveShownOnly || writerOnly || imePasteOnly || chromeReplaceOnly || chromeGuardOnly || troubleshootingOnly || placeholdersOnly || diagTakesOnly || chromeLiveOnly || slowLiveOnly || scrollFramesOnly || ownerStateOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        if (keysOnly || heldOnly || cardsOnly || clipboardImageOnly || liveShownOnly || writerOnly || imePasteOnly || chromeReplaceOnly || chromeGuardOnly || troubleshootingOnly || placeholdersOnly || diagTakesOnly || chromeLiveOnly || slowLiveOnly || scrollFramesOnly || ownerStateOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         if (waveformsOnly) {
             var application = Application.Current;
@@ -162,6 +162,7 @@ internal static partial class Program
         if (keysOnly) { await Keys(); return; }
         if (heldOnly) { await Held(); return; }
         if (cardsOnly) { await Cards(); return; }
+        if (clipboardImageOnly) { await ClipboardImage(); return; }
         if (liveShownOnly) { await LiveShown(); return; }
         if (speedOnly) { await Speed(); return; }
         if (werOnly) { await Wer(); return; }
