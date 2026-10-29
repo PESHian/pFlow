@@ -93,7 +93,11 @@ public sealed class Preferences
     }
     public void Validate()
     {
+        // A saved key the rule now refuses (one 0.1.28 learned, like Caps Lock) becomes Right Windows; Settings says
+        // so once, naming it (ActivationKeys.MovedNote). A value that names no key changes without a note.
+        string saved = ActivationKey;
         ActivationKey = ActivationKeys.Resolve(ActivationKey).Id;
+        if (ActivationKey != saved && MovedActivationKey == null && ActivationKeys.MovedNote(saved) != null) MovedActivationKey = saved;
         if (Theme is not ("dark" or "light" or "system")) Theme = "dark";
         if (Palette is not ("pesh" or "aurora" or "solar" or "custom")) Palette = "pesh";
         if (Waveform is not ("wave" or "lines")) Waveform = "wave";

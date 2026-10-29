@@ -65,17 +65,24 @@ public sealed class LiveWordsPlace
     public string? LiveStopNote { get; private set; }
     public string? StartNote { get; private set; }
 
-    public void Begin(long now) { started = now; heldSince = null; Looking = false; Stopped = null; LiveStopNote = StartNote = null; }
+    public void Begin(long now) { started = now; heldSince = null; KeyUp = Looking = false; Stopped = null; LiveStopNote = StartNote = null; }
     /// Typing did not start; `looking` when the field gets more looks before the card takes over.
     public void Refused(LiveStop stop, bool looking) { StartNote = LiveInlineText.PreviewNote(stop); Looking = looking; }
     public void LooksOver() => Looking = false;
-    /// A key holds the words back (or no longer does). True when that changed.
+    /// A key holds the words back (or no longer does), as a transcript update found. True when that changed.
     public bool Held(bool held, long now)
     {
+        KeyUp = false;
         if (held == (heldSince != null)) return false;
         heldSince = held ? now : null; return true;
     }
-    public void TypingStopped(LiveStop stop) { Stopped = stop; heldSince = null; }
+    /// Fix round 1: the held key was let go between updates (in silence no update comes). The words stay in the card
+    /// until the next update types them, but the note no longer says a key is held.
+    public bool KeyUp { get; private set; }
+    public void Released() { if (heldSince != null) KeyUp = true; }
+    /// A key holds the words back right now, as far as pFlow knows: worth re-checking on a short timer.
+    public bool HeldDown => heldSince != null && !KeyUp;
+    public void TypingStopped(LiveStop stop) { Stopped = stop; heldSince = null; KeyUp = false; }
     public void RecognitionStopped(string note) => LiveStopNote = note;
 
     /// Once the take stops recording nothing waits any more: the finished words go in now.
@@ -86,9 +93,11 @@ public sealed class LiveWordsPlace
     public long Waited(long now) => now - (heldSince ?? started);
     public bool Shows(string? mode, bool recording, bool typing, long now) => LiveTextModes.ShowsCard(mode, State(recording, typing), Waited(now), LiveStopNote != null);
 
-    /// The card's note while the person speaks.
-    public string Note(bool recording, bool typing) => LiveStopNote ?? (Stopped is LiveStop stop ? LiveInlineText.StoppedNote(stop)
-        : State(recording, typing) == LiveTypingState.Waiting && typing ? LiveInlineText.HeldBackNote : StartNote ?? LiveInlineText.PreviewNote(LiveStop.Unsupported));
+    /// The card's note while the person speaks; null for the app's own "Typing in …" note (the key was let go and
+    /// the next words go into the app).
+    public string? Note(bool recording, bool typing) => LiveStopNote ?? (Stopped is LiveStop stop ? LiveInlineText.StoppedNote(stop)
+        : State(recording, typing) == LiveTypingState.Waiting && typing ? KeyUp ? null : LiveInlineText.HeldBackNote
+        : StartNote ?? LiveInlineText.PreviewNote(LiveStop.Unsupported));
 
     /// Why the words show in the card, for the log (no words).
     public string Why(bool recording, bool typing) => LiveStopNote != null ? "live words stopped" : State(recording, typing) switch {
@@ -112,6 +121,15 @@ public static class LiveStartRetry
     static readonly string[] Passing = [WentAway, CaretUnreadable, Settling, TextUnreadable];
     /// Whether a refusal (one check's reason, or several joined) names a reason that can pass.
     public static bool CanPass(string? why) => why != null && Passing.Any(reason => why.Contains(reason, StringComparison.Ordinal));
+    /// Fix round 1: the looks are held to the very element focused at key down (its UI Automation runtime id; in
+    /// Chromium every field shares one window, so the window and control alone cannot tell two fields apart). No
+    /// element id at key down: no looks, the preview at once.
+    public static bool Looks(string? why, int[]? atKeyDown) => CanPass(why) && atKeyDown is { Length: > 0 };
+    /// The same element as at key down: equal, non-empty runtime ids.
+    public static bool SameElement(int[]? atKeyDown, int[]? now) => atKeyDown is { Length: > 0 } && now != null && now.AsSpan().SequenceEqual(atKeyDown);
+    /// A look may start typing only at the same spot (InsertionTarget.SameSpot: same window, process and element,
+    /// same text and caret when they were read) and only if the person has not clicked or typed since key down.
+    public static bool Adopts(bool sameSpot, bool personActed) => sameSpot && !personActed;
 }
 
 /// One step of a take's transcript. `Text` is the whole transcript so far,

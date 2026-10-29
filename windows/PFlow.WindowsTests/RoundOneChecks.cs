@@ -35,6 +35,35 @@ internal static partial class Program
         } finally { Native.CloseClipboard(); }
     }
 
+    /// W029 fix round 1: a paste into an app that did not answer keeps pFlow's words only while the app may still
+    /// read them. The person's copy comes back once the app has answered again for a second, never before, never
+    /// over a newer copy, and it is never dropped (0.1.29 S1 kept the words and freed the person's copy).
+    static void NativeDeferredClipboard(IntPtr owner)
+    {
+        void Pump(int ms) { var clock = Stopwatch.StartNew(); while (clock.ElapsedMilliseconds < ms) { ClipboardLease.RestorePending(); Thread.Sleep(50); } }
+        Clipboard.SetText("Fictional person's own copy");
+        bool answers = false;
+        using (var lease = new ClipboardLease(owner, true)) { lease.Put("Fictional dictated words."); lease.Defer(() => answers); }
+        Check("a busy app's paste: the lease waits for its moment instead of dropping the person's copy", ClipboardLease.Pending.Count == 1 && Clipboard.GetText() == "Fictional dictated words.");
+        Pump(1500);
+        Check("while the app does not answer, pFlow's words stay on the clipboard", ClipboardLease.Pending.Count == 1 && Clipboard.GetText() == "Fictional dictated words.");
+        answers = true; Pump(600);
+        Check("an app that only just answered may still be pasting: the words stay a moment longer", ClipboardLease.Pending.Count == 1 && Clipboard.GetText() == "Fictional dictated words.");
+        Pump(1200);
+        Check("once the app has answered for a second, the person's copy comes back", ClipboardLease.Pending.Count == 0 && Clipboard.GetText() == "Fictional person's own copy");
+        answers = false;
+        using (var lease = new ClipboardLease(owner, true)) { lease.Put("Fictional dictated words."); lease.Defer(() => answers); }
+        Clipboard.SetText("Fictional newer copy");
+        answers = true; Pump(2000);
+        Check("a newer copy made meanwhile is never overwritten, and the wait ends", ClipboardLease.Pending.Count == 0 && Clipboard.GetText() == "Fictional newer copy");
+        Clipboard.SetText("Fictional person's own copy"); answers = false;
+        using (var lease = new ClipboardLease(owner, true)) { lease.Put("Fictional dictated words."); lease.Defer(() => answers); }
+        using (var next = new ClipboardLease(owner, true)) {
+            next.Put("Fictional second take.");
+            Check("a take during the wait takes over the person's copy (never backs up pFlow's words) and gives it back", ClipboardLease.Pending.Count == 0 && next.Restore() && Clipboard.GetText() == "Fictional person's own copy");
+        }
+    }
+
     static void NativeClipboardPrivacy(IntPtr owner)
     {
         Clipboard.SetText("Fictional person's own copy");

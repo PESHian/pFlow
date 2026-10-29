@@ -12,7 +12,7 @@ internal static class WordsShownChecks
     public static async Task<int> Run()
     {
         passed = 0;
-        await ReadBackWait(); ReadBackRule(); TypedEnd(); WhereWordsShow(); TakeSequence(); StartLooks(); HeldKey(); Placement();
+        await ReadBackWait(); ReadBackRule(); ClipboardBack(); TypedEnd(); WhereWordsShow(); TakeSequence(); StartLooks(); HeldKey(); Placement();
         Console.WriteLine($"{passed} card and live-words checks passed.");
         return passed;
     }
@@ -54,6 +54,31 @@ internal static class WordsShownChecks
         var slow = await Simulate(before, expected, ReadBack.PasteMs, int.MaxValue, readCost: 400);
         Check($"slow reads stretch the wait by one read at most ({slow.Ms} ms)", slow.Ms < ReadBack.PasteMs + 400 + 2 * ReadBack.LookMs);
         Check("typed text gets at least the paste's wait, longer text longer", ReadBack.TypedMs(0) == ReadBack.PasteMs && ReadBack.TypedMs(2000) > ReadBack.PasteMs);
+    }
+
+    /// Fix round 1, finding 1: after a paste into an app that did not answer, the person's clipboard is deferred,
+    /// never dropped, and comes back once the app has answered again for a second (or after 30 s).
+    static void ClipboardBack()
+    {
+        Check("fix 1: a busy app may still read the clipboard: the person's copy comes back when it answers again, never dropped",
+            ClipboardReturn.After(keepCopy: false, appMayStillRead: true) == ClipboardReturn.Plan.WhenAppAnswers);
+        Check("'Copy dictation to clipboard' keeps pFlow's words, busy or not; otherwise the person's copy comes back at once",
+            ClipboardReturn.After(true, true) == ClipboardReturn.Plan.KeepWords && ClipboardReturn.After(true, false) == ClipboardReturn.Plan.KeepWords && ClipboardReturn.After(false, false) == ClipboardReturn.Plan.Now);
+        bool answers = false; int asked = 0;
+        var restore = new DeferredRestore(0);
+        bool Due(long now) => restore.Due(now, () => { asked++; return answers; });
+        bool early = Enumerable.Range(1, 59).Any(i => Due(i * 500 - 1));
+        Check($"fix 1: an app that never answers keeps pFlow's words until 30 s, then the person's copy comes back ({asked} asks)", !early && Due(ClipboardReturn.LimitMs) && asked <= 60);
+        restore = new DeferredRestore(0); asked = 0; answers = false;
+        Due(4000); answers = true;
+        Check("fix 1: the app answering again is not enough at once: its queued paste may still run", !Due(5000) && !Due(5500));
+        Check("fix 1: after a second of answers the person's copy comes back", Due(6000));
+        restore = new DeferredRestore(0); answers = true;
+        Due(1000); Due(1500); answers = false; Due(2000); answers = true;
+        Check("fix 1: a miss starts the second again", !Due(2500) && !Due(3000) && Due(3500));
+        restore = new DeferredRestore(0); answers = true; asked = 0;
+        for (long t = 0; t < 400; t += 50) Due(t);
+        Check("fix 1: the app is asked at most every half second (each ask may wait on pFlow's UI)", asked == 1);
     }
 
     static void ReadBackRule()
@@ -190,7 +215,10 @@ internal static class WordsShownChecks
         Check("W10: a take whose typing started shows only the recording control", !place.Shows(type, true, typing: true, now: 5100));
         Check("W10: a held key: the control for under a second", place.Held(true, 6000) && !place.Held(true, 6100) && !place.Shows(type, true, true, 6999));
         Check("W10: a key held past a second shows the words in the card, saying why", place.Shows(type, true, true, 7000) && place.Note(true, true) == LiveInlineText.HeldBackNote && place.Why(true, true) == "a key is held");
-        Check("W10: the key up, the words go into the app again", place.Held(false, 7200) && !place.Shows(type, true, true, 7300));
+        place.Released();
+        Check("fix 4: the key let go in silence: the card keeps the words (none typed yet) but no longer says a key is held",
+            place.Shows(type, true, true, 7100) && place.Note(true, true) == null && !place.HeldDown);
+        Check("W10: the next update finds the key up: the words go into the app again", place.Held(false, 7200) && !place.Shows(type, true, true, 7300) && !place.KeyUp);
         place.TypingStopped(LiveStop.Caret);
         Check("W10: typing that stops shows the words in the card with the stop's note", place.Shows(type, true, true, 7400) && place.Note(true, true) == LiveInlineText.StoppedNote(LiveStop.Caret));
         place.RecognitionStopped(LiveTake.TooSlowNote);
@@ -234,6 +262,12 @@ internal static class WordsShownChecks
         Check("W4b: an app above pFlow never gets the looks", slot.Begin("e", new Stub(new(7, LiveFieldState.Target, false, false, "Note", new TextSpan(4, 0))), out string admin) == LiveStop.Permission && !LiveStartRetry.CanPass(admin));
         Check("W4b: a field that takes live words starts at once", slot.Begin("f", new Stub(new(7, LiveFieldState.Target, false, true, "Note", new TextSpan(4, 0))), out string ok) == null && ok == "ok");
         Check("without a field the slot says so, and that is no reason to look again", slot.Begin("g", null, out string none) == LiveStop.Unsupported && none == "no field" && !LiveStartRetry.CanPass(none));
+        // Fix round 1, finding 2: Chromium fields share one window; the looks hold to the very element focused at key down.
+        int[] fieldA = [42, 7, 1001], fieldB = [42, 7, 1002];
+        Check("fix 2: the looks need the element focused at key down: none known, no looks (the card at once)",
+            LiveStartRetry.Looks(LiveStartRetry.WentAway, fieldA) && !LiveStartRetry.Looks(LiveStartRetry.WentAway, []) && !LiveStartRetry.Looks(LiveStartRetry.WentAway, null) && !LiveStartRetry.Looks("password field", fieldA));
+        Check("fix 2: another field in the same window is never the same element", LiveStartRetry.SameElement(fieldA, [42, 7, 1001]) && !LiveStartRetry.SameElement(fieldA, fieldB) && !LiveStartRetry.SameElement([], []) && !LiveStartRetry.SameElement(fieldA, null));
+        Check("fix 2: a look never starts typing after the person clicked or typed since key down", LiveStartRetry.Adopts(true, false) && !LiveStartRetry.Adopts(true, true) && !LiveStartRetry.Adopts(false, false));
     }
 
     static void HeldKey()
@@ -241,6 +275,10 @@ internal static class WordsShownChecks
         var field = new KeysField("Note: ") { Held = true }; var slot = new LiveInlineSlot(); slot.Begin("h", field);
         slot.Reconcile("h", "harbor lights"); var held = slot.Reconcile("h", "harbor lights glow");
         Check("W10: a held key holds the words back: nothing written, typing goes on, the slot says it waits", held == null && field.Value == "Note: " && slot.HeldBack("h") && !slot.HeldBack("other"));
+        field.Held = false;
+        Check("fix 4: with no update coming (silence), asking the field again finds the key up", !slot.RecheckHeld("h") && !slot.HeldBack("h") && !slot.RecheckHeld("other"));
+        field.Held = true; slot.Reconcile("h", "harbor lights glow");
+        Check("fix 4: a key still down is still held when asked again", slot.RecheckHeld("h"));
         field.Held = false; slot.Reconcile("h", "harbor lights glow"); slot.Reconcile("h", "harbor lights glow over");
         Check("W10: once the key is up the words go in and the wait is over", field.Value == "Note: harbor lights glow" && !slot.HeldBack("h"));
     }

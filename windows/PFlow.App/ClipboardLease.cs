@@ -17,6 +17,14 @@ internal sealed class ClipboardLease : IDisposable
     {
         this.owner = owner; this.preserve = preserve;
         if (!preserve) return;
+        // Fix round 1: a lease still waiting to give the person's clipboard back (a busy app's paste, Defer), with
+        // pFlow's words still on the clipboard, holds the person's copy: this take takes it over, so pFlow never
+        // backs up its own words in place of the person's.
+        uint now = Native.GetClipboardSequenceNumber();
+        if (Pending.FirstOrDefault(waiting => waiting.preserve && waiting.installed && !waiting.restored && waiting.installedSequence == now) is { } earlier) {
+            original.AddRange(earlier.original); earlier.original.Clear(); earlier.restored = true; Pending.Remove(earlier);
+            sourceSequence = now; return;
+        }
         Open();
         try {
             uint format = 0; long total = 0;
@@ -129,6 +137,14 @@ internal sealed class ClipboardLease : IDisposable
         } finally { Native.CloseClipboard(); }
     }
     public void Keep() => restored = true;
+    /// Fix round 1 (ClipboardReturn.Plan.WhenAppAnswers): the target app may still read the clipboard, so pFlow's
+    /// words stay; this lease waits in Pending (Dispose puts it there) until its moment (DeferredRestore.Due: the
+    /// app answered again for a second, or 30 s passed), then Restore gives the person's clipboard back, unless a
+    /// newer copy took pFlow's words' place (the sequence check), which is never overwritten.
+    public void Defer(Func<bool> appAnswers) { deferred = new DeferredRestore(Environment.TickCount64); this.appAnswers = appAnswers; }
+    DeferredRestore? deferred;
+    Func<bool>? appAnswers;
+    internal bool Deferred => deferred != null;
     /// "Copy dictation to clipboard" after the text already went in another way:
     /// the copy stays, and nothing is restored over it.
     internal static void KeepCopy(IntPtr owner, string text)
@@ -170,7 +186,9 @@ internal sealed class ClipboardLease : IDisposable
     }
     internal static void RestorePending()
     {
-        foreach (var lease in Pending.ToArray()) if (lease.Restore()) { Pending.Remove(lease); lease.Dispose(); }
+        long now = Environment.TickCount64;
+        foreach (var lease in Pending.ToArray())
+            if ((lease.deferred == null || lease.deferred.Due(now, lease.appAnswers!)) && lease.Restore()) { Pending.Remove(lease); lease.Dispose(); }
     }
     public void Dispose()
     {

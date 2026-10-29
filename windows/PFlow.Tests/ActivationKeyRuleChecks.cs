@@ -89,7 +89,22 @@ internal static class ActivationKeyRuleChecks
         try {
             Directory.CreateDirectory(root);
             File.WriteAllText(Path.Combine(root, "settings.json"), "{\"templateCatalogVersion\":1,\"activationKey\":\"key:41:1E:0\"}");
-            Check("a letter learned by 0.1.28 is read as Right Windows", new StateStore(root).Preferences.ActivationKey == ActivationKeys.DefaultId);
+            var letter = new StateStore(root).Preferences;
+            Check("a letter learned by 0.1.28 is read as Right Windows", letter.ActivationKey == ActivationKeys.DefaultId);
+            // Fix round 1, finding 3: any saved key the rule now refuses is moved with the one-time note, naming it.
+            Check("fix 3: the letter gets the one-time note, naming it", letter.MovedActivationKey == "key:41:1E:0" && ActivationKeys.MovedNote(letter.MovedActivationKey) == "A can no longer be your activation key, so it is now Right Windows.");
+            File.WriteAllText(Path.Combine(root, "settings.json"), "{\"templateCatalogVersion\":1,\"activationKey\":\"key:14:3A:0\"}");
+            var caps = new StateStore(root);
+            Check("fix 3: a Caps Lock learned by 0.1.28 is Right Windows, and Settings says so once, naming Caps Lock",
+                caps.Preferences.ActivationKey == ActivationKeys.DefaultId && ActivationKeys.MovedNote(caps.Preferences.MovedActivationKey) == "Caps Lock can no longer be your activation key, so it is now Right Windows.");
+            caps.SavePreferences();
+            Check("fix 3: the move and its pending note are saved until Settings shows it", new StateStore(root).Preferences is { ActivationKey: ActivationKeys.DefaultId, MovedActivationKey: "key:14:3A:0" });
+            foreach (string allowedKey in new[] { "key:7C:64:0", "f8", "rightControl" }) {
+                File.WriteAllText(Path.Combine(root, "settings.json"), "{\"templateCatalogVersion\":1,\"activationKey\":\"" + allowedKey + "\"}");
+                Check("fix 3: an allowed saved key (" + allowedKey + ") stays, with no note", new StateStore(root).Preferences is var kept2 && kept2.ActivationKey == allowedKey && kept2.MovedActivationKey == null);
+            }
+            File.WriteAllText(Path.Combine(root, "settings.json"), "{\"templateCatalogVersion\":1,\"activationKey\":\"fictional\"}");
+            Check("fix 3: a value that names no key becomes Right Windows without a note", new StateStore(root).Preferences is { ActivationKey: ActivationKeys.DefaultId, MovedActivationKey: null });
             File.WriteAllText(Path.Combine(root, "settings.json"), "{\"templateCatalogVersion\":1,\"activationKey\":\"rightAlt\"}");
             var store = new StateStore(root);
             Check("a saved Right Alt is read as Right Alt until the app fits it to the PC", store.Preferences.ActivationKey == "rightAlt");

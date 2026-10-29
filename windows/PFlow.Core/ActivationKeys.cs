@@ -54,9 +54,23 @@ public static class ActivationKeys
     /// The layout's Left Ctrl that AltGr sends just before Right Alt. In the keyboard hook Windows gives it scan code
     /// 0x21D, which no keyboard sends: it is part of AltGr, never a key of the person's own.
     public static bool AltGrControl(uint key, uint rawScan) => key == 0xA2 && rawScan == 0x21D;
-    /// The line Settings shows once after pFlow moved a saved key (Preferences.FitActivationKey); null for any other value.
-    public static string? MovedNote(string? from) => from == "rightAlt"
-        ? "A keyboard layout on this PC uses Right Alt as AltGr to type symbols like @ and \u20AC, so your activation key is now Right Windows." : null;
+    /// The line Settings shows once after pFlow moved a saved key (Preferences.FitActivationKey, Preferences.Validate):
+    /// Right Alt on a PC with AltGr, or any other saved key the rule now refuses (a key 0.1.28 learned), named. Null
+    /// for anything else: a key the rule allows, or a value that names no key.
+    public static string? MovedNote(string? from)
+    {
+        if (from == "rightAlt") return "A keyboard layout on this PC uses Right Alt as AltGr to type symbols like @ and \u20AC, so your activation key is now Right Windows.";
+        return Saved(from) is { } key && Refusal(key.VirtualKey, false) != null ? key.Name + " can no longer be your activation key, so it is now Right Windows." : null;
+    }
+    /// The key a saved value names (a preset or "key:VK:SCAN:EXT"), whatever the rule says of it; null when none.
+    static ActivationKey? Saved(string? id)
+    {
+        if (Choices.FirstOrDefault(key => key.Id == id) is { } known) return known;
+        var parts = id?.Split(':');
+        return parts is ["key", var vk, var scan, var ext] && vk.Length == 2 && scan.Length == 2 && ext is "0" or "1"
+            && uint.TryParse(vk, System.Globalization.NumberStyles.HexNumber, null, out uint code) && IsKey(code)
+            && uint.TryParse(scan, System.Globalization.NumberStyles.HexNumber, null, out uint scanCode) ? FromEvent(code, scanCode, ext == "1") : null;
+    }
     public static ActivationKey FromEvent(uint key, uint scan = 0, bool extended = false)
     {
         if (!IsKey(key)) throw new ArgumentException("Choose a keyboard key. Escape is kept for cancellation.");
