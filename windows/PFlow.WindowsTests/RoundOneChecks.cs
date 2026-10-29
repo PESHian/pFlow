@@ -62,6 +62,38 @@ internal static partial class Program
             next.Put("Fictional second take.");
             Check("a take during the wait takes over the person's copy (never backs up pFlow's words) and gives it back", ClipboardLease.Pending.Count == 0 && next.Restore() && Clipboard.GetText() == "Fictional person's own copy");
         }
+
+        // Fix round 2: a second take that took the copy over and then ended before its words went on (a refused
+        // check, Escape, a clipboard another program holds) gives it back to the waiting return (0.1.29 fix round 1
+        // freed it): pFlow's first words stay while the app is silent, the person's copy is back once it answered.
+        foreach (string exit in new[] { "focus changed", "Escape", "clipboard busy" }) {
+            Clipboard.SetText("Fictional person's own copy"); answers = false;
+            using (var lease = new ClipboardLease(owner, true)) { lease.Put("Fictional dictated words."); lease.Defer(() => answers); }
+            string? ended = null; Thread? holder = null; using var release = new ManualResetEventSlim();
+            try {
+                using var second = new ClipboardLease(owner, true);
+                if (ClipboardLease.Pending.Count != 0) throw new Exception("the second take did not take the copy over");
+                if (exit == "focus changed") throw new InvalidOperationException("The focus changed. Your text is in History.");
+                if (exit == "Escape") { using var escape = new CancellationTokenSource(); escape.Cancel(); escape.Token.ThrowIfCancellationRequested(); }
+                using var held = new ManualResetEventSlim();
+                holder = new Thread(() => { if (OpenClipboard(IntPtr.Zero)) { held.Set(); release.Wait(5000); CloseClipboard(); } else held.Set(); });
+                holder.Start(); held.Wait(5000);
+                second.Put("Fictional second take.");
+            } catch (Exception error) when (error is InvalidOperationException or OperationCanceledException) { ended = error.Message; }
+            finally { release.Set(); holder?.Join(5000); }
+            Console.WriteLine($"second take ended before its words went on ({exit}): [{ended}] waiting={ClipboardLease.Pending.Count}");
+            Check($"fix round 2, {exit}: the person's copy goes back to the waiting return, pFlow's first words stay on", ended != null && ClipboardLease.Pending.Count == 1 && ClipboardLease.Waiting && Clipboard.GetText() == "Fictional dictated words.");
+            Pump(700);
+            Check($"fix round 2, {exit}: while the app does not answer, the words stay", ClipboardLease.Pending.Count == 1 && Clipboard.GetText() == "Fictional dictated words.");
+            answers = true; Pump(2000);
+            Check($"fix round 2, {exit}: once the app has answered for a second, the person's copy is back and nothing waits", ClipboardLease.Pending.Count == 0 && !ClipboardLease.Waiting && Clipboard.GetText() == "Fictional person's own copy");
+        }
+        // Fix round 2, finding 2: a newer copy ends the wait at once, so Quit, the uninstaller and updates go ahead.
+        Clipboard.SetText("Fictional person's own copy"); answers = false;
+        using (var lease = new ClipboardLease(owner, true)) { lease.Put("Fictional dictated words."); lease.Defer(() => answers); }
+        Check("a return still to make holds Quit and updates", ClipboardLease.Waiting);
+        Clipboard.SetText("Fictional newer copy");
+        Check("a newer copy ends the wait at once (no 30 s wait for Quit and updates), and stays", !ClipboardLease.Waiting && ClipboardLease.Pending.Count == 0 && Clipboard.GetText() == "Fictional newer copy");
     }
 
     static void NativeClipboardPrivacy(IntPtr owner)
