@@ -75,7 +75,9 @@ internal static partial class Program
         }
         foreach(var (vk,scan,flags) in new (uint,uint,uint)[]{(0x41,0x1E,0),(0x10,0x36,0),(0x0D,0x1C,1),(0x5B,0x5B,1),(0x26,0x48,1),(0xAF,0x30,1),(0x2C,0x37,1)}) {
             hook.BeginKeyCapture();int count=learned.Count,said=issues.Count;
-            Check("native learning refuses a key that types or that Windows uses, with its plain reason, at the press",Event(vk,scan,true,1500,flags)&&learned.Count==count&&issues.Count==said+1&&issues.Last()==ActivationKeys.Refusal(KeyboardHook.Normalize(new Native.HookKey{Vk=vk,Scan=scan,Flags=flags}),false)&&!hook.Capturing);
+            // The refusal ends the selection at the press; the hook still owns that key until its release (KeyCapture:
+            // every suppressed down through its up), so the release never reaches the app either.
+            Check("native learning refuses a key that types or that Windows uses, with its plain reason, at the press, and still owns its release",Event(vk,scan,true,1500,flags)&&learned.Count==count&&issues.Count==said+1&&issues.Last()==ActivationKeys.Refusal(KeyboardHook.Normalize(new Native.HookKey{Vk=vk,Scan=scan,Flags=flags}),false)&&hook.Capturing&&!hook.CanRebind);
             Check("the refused key's release stays out of the app too",Event(vk,scan,false,1600,flags)&&!hook.Capturing&&hook.CanRebind&&actions.Count==0);
         }
         hook.SelectActivationKey(ActivationKeys.FromEvent(0x7C,0x64).Id);
