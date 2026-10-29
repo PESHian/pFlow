@@ -9,9 +9,12 @@ using PFlow.Windows;
 //                 Chrome, on fictional file:// pages: (a) a Tiptap-like contenteditable marked is-editor-empty with a CSS
 //                 placeholder, (b) one holding only a zero-width space, (c) one holding only <p><br></p>, (d) a Tiptap-like
 //                 one whose placeholder is the very words dictated. Off mode (the finished text pasted or typed at the
-//                 end) and Type mode (live words as keys, then the end replace). Each must end with the finished text
-//                 exactly once, no extra space, status Inserted and no Copy card. It prints what UI Automation reports
-//                 (HelpText, whether a ClassName carries the page's class attribute) so the rule's inputs are seen.
+//                 end) and Type mode (live words as keys, then the end replace). (a)-(c) must end with the finished text
+//                 exactly once, no extra space, status Inserted and no Copy card. (d) follows the Mac rule (orchestrator
+//                 decision, S4): a field that reads exactly as it did before is not landed, so the words are there once
+//                 and the take ends in History with the Copy card; only an Off-mode paste whose read differs from the
+//                 start (say by a line break) lands. It prints what UI Automation reports (HelpText, whether a ClassName
+//                 carries the page's class attribute) so the rule's inputs are seen.
 internal static partial class Program
 {
     static bool placeholdersOnly;
@@ -34,8 +37,8 @@ internal static partial class Program
                 string name = $"{browser} {variant} {mode}";
                 var page = await OpenPlaceholderPage(browser, variant);
                 try {
-                    var target = InsertionTarget.Capture();
-                    Console.WriteLine($"PLACEHOLDER {name}: field={target.Kind} before=[{Visible(UiaText())}] helpText=[{Facts(f => f.Current.HelpText)}] classes=[{ClassFacts()}] emptyEditor={(target.EmptyEditor is { } start ? "yes text=[" + start.Text + "]" : "no")}");
+                    var target = InsertionTarget.Capture(); string before = UiaText();
+                    Console.WriteLine($"PLACEHOLDER {name}: field={target.Kind} before=[{Visible(before)}] helpText=[{Facts(f => f.Current.HelpText)}] classes=[{ClassFacts()}] emptyEditor={(target.EmptyEditor is { } start ? "yes text=[" + start.Text + "]" : "no")}");
                     string status; bool typedLive = false; string liveSeen = "";
                     if (mode == LiveTextModes.Off) status = await target.Insert(final, rig.Owner.Handle, false, CancellationToken.None);
                     else {
@@ -56,12 +59,16 @@ internal static partial class Program
                         };
                     }
                     await Task.Delay(700);
-                    string shown = Shown(page.Window);
+                    string shown = Shown(page.Window), after = UiaText();
                     bool card = InsertionPrompt.Needed(status, typedLive);
                     bool once = shown == final, liveOnce = mode == LiveTextModes.Off || CountOf(liveSeen, "Fictional") == 1;
-                    string detailLine = $"shown [{Visible(shown)}] status [{status}] card={card} liveOnce={liveOnce}";
+                    // (d): typed keys are read back through the placeholder view, which sees words equal to the placeholder as
+                    // the placeholder, so Type mode always ends with the card; a paste lands only when the field's read changed.
+                    bool landedExpected = variant != "same" || mode == LiveTextModes.Off && !ReadBack.AsBefore(after, before);
+                    bool good = once && liveOnce && (landedExpected ? status == "Inserted" && !card : status != "Inserted" && card);
+                    string detailLine = $"shown [{Visible(shown)}] after=[{Visible(after)}] status [{status}] card={card} liveOnce={liveOnce} expected={(landedExpected ? "Inserted, no card" : "History + Copy card")}";
                     Console.WriteLine($"PLACEHOLDER {name}: {detailLine}");
-                    results.Add((name, once && liveOnce && status == "Inserted" && !card, detailLine));
+                    results.Add((name, good, detailLine));
                 } catch (Exception error) when (error is InvalidOperationException or ElementNotAvailableException or System.Runtime.InteropServices.COMException) {
                     Console.WriteLine($"PLACEHOLDER {name}: refused: {error.GetType().Name}: {error.Message}");
                     results.Add((name, false, "refused: " + error.Message));
@@ -69,7 +76,7 @@ internal static partial class Program
             }
         } finally { rig.Preview.Close(); rig.Capsule.Close(); rig.Owner.Dispose(); await rig.Whisper.DisposeAsync(); try { Directory.Delete(rig.Directory, true); } catch (IOException) { } }
         foreach (var result in results) Console.WriteLine($"PLACEHOLDER RESULT {(result.Good ? "good" : "BAD ")} {result.Name}: {result.Detail}");
-        foreach (var result in results) Check($"W3 {result.Name}: the finished text exactly once, no extra space, status Inserted, no Copy card", result.Good);
+        foreach (var result in results) Check($"W3 {result.Name}: the finished text exactly once, no extra space, and the outcome the rule gives ({result.Detail})", result.Good);
     }
 
     /// The field's text as the page itself holds it (no CSS placeholder, zero-width spaces dropped), from the title mirror.
