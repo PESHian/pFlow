@@ -183,6 +183,7 @@ internal static partial class Program
                 Check("rich clipboard restored", lease.Restore());
             }
             NativeClipboardPrivacy(window.Handle);
+            NativeDeferredClipboard(window.Handle);
             Console.WriteLine($"{passed} native private-clipboard checks passed."); return 0;
         } catch (Exception error) { Console.Error.WriteLine(error); foreach (System.Collections.DictionaryEntry data in error.Data) Console.Error.WriteLine($"Fixture detail: {data.Key}={data.Value}"); return 1; }
     }

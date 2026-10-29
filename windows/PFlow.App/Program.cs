@@ -23,6 +23,9 @@ internal sealed partial class Program : Application
     readonly LiveWordsPlace place = new();
     long takeStarted;
     bool previewUp, lookPending;
+    // Fix round 1: while a held key keeps the words out of the app, it is asked again every 200 ms (in silence no
+    // transcript update comes to notice the key went up). Runs only then.
+    DispatcherTimer? keyCheck;
     KeyboardHook keyboard = null!;
     Forms.NotifyIcon tray = null!;
     System.Drawing.Icon? trayIcon;
@@ -141,7 +144,7 @@ internal sealed partial class Program : Application
         if (show) {
             if (!previewUp) InsertionLog.Record("live: words show in pFlow's preview: " + place.Why(recording, typingNow));
             // The note while the person speaks; "Finishing…" once the take stops (as before).
-            if (recording) preview.SetNote(place.Note(recording, typingNow));
+            if (recording) preview.SetNote(place.Note(recording, typingNow) ?? target?.TypingNote ?? "");
             else if (phase == Phase.Processing) preview.Finishing();
             preview.Reveal(capsule!.Handle);
         } else if (previewUp) { preview.Conceal(); InsertionLog.Record("live: words go into the app again"); }
@@ -170,7 +173,24 @@ internal sealed partial class Program : Application
         if (typingSession != owner.SessionName || recorder == null) return;
         if (typing.Reconcile(typingSession, transcript.Text) is LiveStop stop) { TypingStopped(stop); return; }
         // A held key keeps the words out of the app (nothing is written): past a second they show in the card.
-        if (place.Held(typing.HeldBack(typingSession), Environment.TickCount64)) PlaceLiveWords();
+        bool keyUp = place.KeyUp;
+        if (place.Held(typing.HeldBack(typingSession), Environment.TickCount64) || keyUp) PlaceLiveWords();
+        CheckKeyWhileHeld();
+    }
+    /// Fix round 1: asks the field every 200 ms whether the held key is still down, only while one is; once it is
+    /// up the card's note stops saying so, and the next update types the words (the card shows them till then).
+    void CheckKeyWhileHeld()
+    {
+        bool needed = place.HeldDown && typingSession != null && recorder != null;
+        if (!needed) { keyCheck?.Stop(); return; }
+        keyCheck ??= new DispatcherTimer(TimeSpan.FromMilliseconds(200), DispatcherPriority.Background, (_, _) => {
+            if (!place.HeldDown || typingSession == null || recorder == null) { keyCheck!.Stop(); return; }
+            if (typing.RecheckHeld(typingSession)) return;
+            place.Released(); keyCheck!.Stop();
+            InsertionLog.Record("live: the held key is up; the next words go into the app");
+            PlaceLiveWords();
+        }, Dispatcher);
+        keyCheck.Start();
     }
     /// Typing in the app ended for this take: the words show in the card from now on, with the note;
     /// the finished words go in at the end the normal way.
@@ -184,7 +204,7 @@ internal sealed partial class Program : Application
     void LiveTooSlow(LiveRecognizer owner) { if (ReferenceEquals(live, owner)) RecognitionStopped(LiveTake.TooSlowNote); }
     void EndLive()
     {
-        var ending = live; live = null; transcript.Cancel(); preview.Clear(); previewUp = false;
+        var ending = live; live = null; transcript.Cancel(); preview.Clear(); previewUp = false; keyCheck?.Stop();
         if (ending != null) _ = ending.Stop();
     }
     void Cue(bool start)
@@ -222,7 +242,7 @@ internal sealed partial class Program : Application
                 Cue(true);
                 string mode = takeMode = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
                 typing.Abandon(); typingSession = null;
-                takeStarted = Environment.TickCount64; place.Begin(takeStarted); previewUp = false;
+                takeStarted = Environment.TickCount64; place.Begin(takeStarted); previewUp = false; keyCheck?.Stop();
                 if (LiveTextModes.ShowsPreview(mode)) {
                     LiveRecognizer recognizer = null!;
                     recognizer = new LiveRecognizer(unchecked((uint)sessionId), whisper, store.Preferences.Language,
@@ -238,10 +258,12 @@ internal sealed partial class Program : Application
                         else {
                             // W4b: a reason that can pass gets two more looks before the preview takes over;
                             // Chromium's placeholder pane has its own looks (CaptureAgainSoon).
-                            bool retry = !target.Placeholder && LiveStartRetry.CanPass(field == null ? why : detail);
+                            // Fix round 1: held to the very element focused now (no element id, no looks), and never after
+                            // the person clicks or types (InputWatch, from now: the activation key does not count).
+                            bool retry = !target.Placeholder && LiveStartRetry.Looks(field == null ? why : detail, target.RuntimeId);
                             InsertionLog.Record("live typing not started: " + refused + (retry ? "; looking again at " + string.Join(" and ", LiveStartRetry.LooksMs) + " ms" : ""));
                             place.Refused(refused.Value, looking: retry || target.Placeholder);
-                            if (retry) _ = RetryTyping(sessionId, target);
+                            if (retry) _ = RetryTyping(sessionId, target, InputWatch.Start());
                         }
                         preview.SetNote(refused is LiveStop stop ? LiveInlineText.PreviewNote(stop) : target.TypingNote);
                     }
@@ -346,9 +368,10 @@ internal sealed partial class Program : Application
     }
     /// W4b: the field could not take live words at the start for a reason that can pass. Two more looks,
     /// about 0.3 s and 0.8 s into the take, at the same spot (InsertionTarget.SameSpot: the same window,
-    /// process and focused control, never another window), and typing starts if one works; otherwise the
-    /// preview takes over, the last resort. A look that can read the field stands in for the first capture.
-    async Task RetryTyping(long owner, InsertionTarget first)
+    /// process and focused element, never another window or field), and typing starts if one works, unless the
+    /// person clicked or typed since key down (`watch`); otherwise the preview takes over, the last resort. A look
+    /// that can read the very same field stands in for the first capture.
+    async Task RetryTyping(long owner, InsertionTarget first, InputWatch watch)
     {
         try {
             foreach (int at in LiveStartRetry.LooksMs) {
@@ -359,13 +382,17 @@ internal sealed partial class Program : Application
                 try { again = InsertionTarget.Capture(); }
                 catch (Exception error) when (error is System.Windows.Automation.ElementNotAvailableException or COMException) { InsertionLog.Record("live typing look at " + at + " ms: capture failed (" + error.GetType().Name + ")"); continue; }
                 catch (InvalidOperationException error) { InsertionLog.Record("live typing look at " + at + " ms: capture refused: " + InsertionLog.Reason(error)); return; }
-                if (!first.SameSpot(again)) { InsertionLog.Record("live typing look at " + at + " ms: not the same window, control, text and caret; no typing"); return; }
+                bool acted = watch.ActedSoFar(), same = first.SameSpot(again);
+                if (!LiveStartRetry.Adopts(same, acted)) {
+                    InsertionLog.Record("live typing look at " + at + " ms: " + (acted ? "the person clicked or typed since the key went down" : "not the same field, text and caret") + "; no typing");
+                    return;
+                }
                 if (again.CanInsert) target = again;
                 string? why = BeginTypingLate(again, "look at " + at + " ms");
                 InsertionLog.Record("live typing look at " + at + " ms: " + (why == null ? "typing started" : "not started (" + why + ")"));
                 if (why == null || !LiveStartRetry.CanPass(why)) return;
             }
-        } finally { LooksOver(owner); }
+        } finally { watch.Stop(); LooksOver(owner); }
     }
     /// The looks for the field are over: the preview takes over now unless typing started.
     void LooksOver(long owner)

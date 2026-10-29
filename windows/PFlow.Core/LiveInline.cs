@@ -373,6 +373,8 @@ public sealed class LiveInlineSession
     public bool Touched => ownership.Touched;
     /// W10: the last update was held back because a key is held (nothing written, typing goes on).
     public bool HeldBack { get; private set; }
+    /// Fix round 1: asks the field again, between updates, whether the key is still held; false once it is up.
+    public bool RecheckHeld() { if (HeldBack && field.ReadyToWrite) HeldBack = false; return HeldBack; }
 
     /// Applies the newest transcript. Returns the reason when typing stops now.
     public LiveStop? Update(string transcript)
@@ -511,6 +513,8 @@ public sealed class LiveInlineSlot
 
     /// W10: the current take's typing waits because a key is held.
     public bool HeldBack(string session) => current is { } live && live.Id == session && live.HeldBack;
+    /// Fix round 1: the same, asked of the field now (between updates): false once the key is up.
+    public bool RecheckHeld(string session) => current is { } live && live.Id == session && live.RecheckHeld();
 
     public LiveStop? Reconcile(string session, string transcript) =>
         current is { } live && live.Id == session ? live.Update(transcript) : null;

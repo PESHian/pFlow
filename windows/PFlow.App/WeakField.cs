@@ -44,6 +44,8 @@ internal sealed class WeakField
     internal static bool Responding(IntPtr window, uint wait = WaitMs) =>
         window != IntPtr.Zero && SendMessageTimeout(window, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, wait, out _) != IntPtr.Zero;
     internal bool Responding(uint wait) => Responding(control, wait);
+    /// The app's control still exists (a closed app cannot read the clipboard any more).
+    internal bool Exists => Native.IsWindow(control);
 
     /// The focused field behind `window`'s focused control, or null with the reason (one decision:
     /// WeakFieldRule.Decide). The calls into the app share one deadline (CallDeadline, 300 ms): when it runs

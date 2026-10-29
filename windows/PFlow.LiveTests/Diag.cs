@@ -58,7 +58,7 @@ internal static partial class Program
             var refused = slot.Begin(session, field, out string detail);
             typing = refused == null; result.Refused = refused?.ToString();
             if (refused != null) {
-                lookFor = !NoLooks && !target.Placeholder && LiveStartRetry.CanPass(field == null ? why : detail);
+                lookFor = !NoLooks && !target.Placeholder && LiveStartRetry.Looks(field == null ? why : detail, target.RuntimeId);
                 InsertionLog.Record("live typing not started: " + refused + (lookFor ? "; looking again at 300 and 800 ms" : ""));
                 place.Refused(refused.Value, lookFor || target.Placeholder);
             }
@@ -71,7 +71,7 @@ internal static partial class Program
             long now = clock.ElapsedMilliseconds;
             if (result.Report.FailedAtMs >= 0 && place.LiveStopNote == null) place.RecognitionStopped("Live words stopped");
             if (result.Report.TooSlowAtMs >= 0 && place.LiveStopNote == null) place.RecognitionStopped(LiveTake.TooSlowNote);
-            if (result.CardWordsMs < 0 && place.Shows(mode, true, typing, now) && (lastText.Trim().Length > 0 || place.LiveStopNote != null)) { result.CardWordsMs = now; result.CardNote = place.Note(true, typing); }
+            if (result.CardWordsMs < 0 && place.Shows(mode, true, typing, now) && (lastText.Trim().Length > 0 || place.LiveStopNote != null)) { result.CardWordsMs = now; result.CardNote = place.Note(true, typing) ?? target.TypingNote; }
         }
         async Task During(TakeReport report, LiveRecognizer? live)
         {
@@ -83,7 +83,8 @@ internal static partial class Program
                 string? why;
                 try {
                     var spot = InsertionTarget.Capture();
-                    if (!first.SameSpot(spot)) { InsertionLog.Record($"live typing look at {at} ms: not the same spot"); lookFor = false; place.LooksOver(); return; }
+                    // The harness gives no input of its own between key down and the look (Program asks InputWatch).
+                    if (!LiveStartRetry.Adopts(first.SameSpot(spot), personActed: false)) { InsertionLog.Record($"live typing look at {at} ms: not the same field"); lookFor = false; place.LooksOver(); return; }
                     if (spot.CanInsert) target = spot;
                     var field = spot.LiveField(out why);
                     var refusedAgain = slot.Begin(session, field, out string detail);

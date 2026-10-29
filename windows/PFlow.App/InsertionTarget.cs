@@ -61,7 +61,7 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// Words pasted into an editable field pFlow cannot read (WeakField.Kinds.PasteOnly).
     public const string Pasted = "Pasted into the app; pFlow could not check it.";
     /// Said after Pasted when the app stopped answering: pFlow's words stay on the clipboard, so a late paste is still the words.
-    public const string BusyNote = " The app was busy, so your words are also still on the clipboard.";
+    public const string BusyNote = " The app was busy, so your words stay on the clipboard until it answers again; then your own clipboard comes back.";
     /// The one rule: these outcomes went into the app without a check. A done take, no card, no balloon.
     internal static bool WentInUnchecked(string status) => status.StartsWith(Unchecked, StringComparison.Ordinal) || status.StartsWith(Pasted, StringComparison.Ordinal);
     /// Chromium's top-level window class (Chrome, Edge, Electron) and its legacy content window.
@@ -102,8 +102,12 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// W4b: a later look at the same spot: the same window, process and focused control (any control when
     /// this capture found none yet, focus still settling) and, when this capture could read the field, the
     /// same text and selection (the person has not typed or moved the caret since).
-    internal bool SameSpot(InsertionTarget other) => SameWindow(other) && (control == IntPtr.Zero || other.control == control)
+    internal bool SameSpot(InsertionTarget other) => SameWindow(other) && LiveStartRetry.SameElement(runtimeId, other.runtimeId)
         && (!readable || other.readable && other.before == before && other.start == start && other.length == length);
+    /// The focused element's UI Automation runtime id at capture (W4b holds its looks to it).
+    internal int[] RuntimeId => runtimeId;
+    /// Whether the target app answers within `wait` (a window that is gone cannot read the clipboard any more: true).
+    internal static bool Answers(IntPtr window, uint wait) => !Native.IsWindow(window) || WeakField.Responding(window, wait);
     /// The keyboard focus sits in a Chromium window whose tree is not built: the
     /// focused element is Chromium's placeholder pane, not a field and not a page.
     bool ChromiumFocused()
@@ -457,13 +461,14 @@ internal sealed class InsertionTarget : IInsertionTarget
             string fallback = await TypeUnicode(text, expected, cancel);
             return fallback == "Inserted" && rtf != null ? PlainOnly : fallback;
         }
-        bool busy = false;
+        bool busy = false; IntPtr app = control != IntPtr.Zero ? control : foreground;
         return await Paste(lease, text, rtf, keepClipboard, "path=clipboard keep=" + keepClipboard + " rich=" + (rtf != null) + " field " + InsertionLog.Length(before) + " -> expected " + InsertionLog.Length(expected),
-            async () => { var (status, late) = await Confirm(expected, ReadBack.PasteMs, pasted: true); busy = late; return status; }, () => busy, cancel);
+            async () => { var (status, late) = await Confirm(expected, ReadBack.PasteMs, pasted: true); busy = late; return status; }, () => busy, () => Answers(app, ClipboardReturn.AskWaitMs), cancel);
     }
     /// The one paste: checks before and after the clipboard is set, Ctrl+V, the result's own check, then the
-    /// person's clipboard back unless they asked to keep the words or `keepOurs` says the app may still read it.
-    async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, CancellationToken cancel)
+    /// person's clipboard back (one rule: ClipboardReturn): kept words when they asked for them; when `keepOurs`
+    /// says the app may still read the clipboard, back once the app answers again (`answers`), never dropped.
+    async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, Func<bool> answers, CancellationToken cancel)
     {
         using var clipboardLifetime = lease;
         Validate(); cancel.ThrowIfCancellationRequested();
@@ -477,11 +482,17 @@ internal sealed class InsertionTarget : IInsertionTarget
             // Do not retry an uncertain paste. Restoration does not shorten when cancellation arrives.
             return await confirm();
         } finally {
-            if (keepClipboard || keepOurs()) lease.Keep();
-            else {
-                bool restored = lease.Restore();
-                for (int i = 0; !restored && i < 10; i++) { await Task.Delay(50); restored = lease.Restore(); }
-                if (!restored) throw new InvalidOperationException("Clipboard restore was blocked. Keep pFlow open and check your clipboard.");
+            switch (ClipboardReturn.After(keepClipboard, keepOurs())) {
+                case ClipboardReturn.Plan.KeepWords: lease.Keep(); break;
+                case ClipboardReturn.Plan.WhenAppAnswers:
+                    lease.Defer(answers);
+                    Log("the app did not answer: pFlow's words stay on the clipboard until it answers again (at most " + ClipboardReturn.LimitMs / 1000 + " s), then the person's clipboard comes back");
+                    break;
+                default:
+                    bool restored = lease.Restore();
+                    for (int i = 0; !restored && i < 10; i++) { await Task.Delay(50); restored = lease.Restore(); }
+                    if (!restored) throw new InvalidOperationException("Clipboard restore was blocked. Keep pFlow open and check your clipboard.");
+                    break;
             }
         }
     }
@@ -510,14 +521,15 @@ internal sealed class InsertionTarget : IInsertionTarget
                 Log("not confirmed after " + clock.ElapsedMilliseconds + " ms: app shows " + InsertionLog.Length(now ?? "") + ", before " + InsertionLog.Length(shownBefore));
                 return now != null && shownBefore.Length > 0 && ShownText.Plain(now) == ShownText.Plain(shownBefore) ? NothingLanded : Unconfirmed;
             }
-            // Nothing to read: give the app time to take the paste before the clipboard goes back. An app
-            // that stops answering keeps pFlow's words on the clipboard, so a late paste is still the words.
+            // Nothing to read: give the app time to take the paste before the clipboard goes back. An app that
+            // stops answering keeps pFlow's words on the clipboard until it answers again (ClipboardReturn), so a
+            // late paste is still the words and the person's clipboard still comes back.
             await Task.Delay(300);
             busy = !field.Responding(ReadBack.AnswerMs);
             if (!busy) await Task.Delay(500);
-            Log("pasted, not checked" + (busy ? "; the app did not answer, clipboard kept" : ""));
+            Log("pasted, not checked" + (busy ? "; the app did not answer" : ""));
             return busy ? Pasted + BusyNote : Pasted;
-        }, () => busy, cancel);
+        }, () => busy, () => !field.Exists || field.Responding(ClipboardReturn.AskWaitMs), cancel);
     }
     internal static bool ApplyPlainValue(AutomationElement field, ValuePattern value, string expected, int caret, Action validateFocus)
     {

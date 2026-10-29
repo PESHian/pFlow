@@ -93,6 +93,16 @@ internal sealed class InputWatch
         return acted;
     }
 
+    /// Fix round 1 (W4b looks): as End, but the watch goes on and may be asked again: true when the person pressed
+    /// a key or a mouse button since Start, or when that cannot be known.
+    internal bool ActedSoFar()
+    {
+        if (asked || broken || expired || ended || threadId == 0) return true;
+        flushed.Reset();
+        bool answered = PostThreadMessage(threadId, WM_APP_FLUSH, IntPtr.Zero, IntPtr.Zero) && flushed.Wait(100);
+        return !answered || expired || broken || ended || Volatile.Read(ref seen) > 0;
+    }
+
     /// Ends the watch without asking.
     internal void Stop()
     {
