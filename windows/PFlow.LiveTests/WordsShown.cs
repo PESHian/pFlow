@@ -65,8 +65,8 @@ internal static partial class Program
             await StartHost(hostDir); var host = await WindowWith(Path.GetFileName(hostDir) + " host"); var rich = Named(host, "Fictional rich");
             slow?.Pin();
             Console.WriteLine($"CARDS slow={(slow == null ? "no" : slow.Cpus + " cpus")} takes per target {n}");
-            await CardTakes("notepad", n, async () => { await Focus(notepad, notepadEdit); End(notepadEdit); }, () => Task.FromResult(Read(notepadEdit)), pipeline, rig, tallies, "notepad");
-            await CardTakes("richedit", n, async () => { await Focus(host, rich); End(rich); }, async () => (await AskHost(hostDir)).rich, pipeline, rig, tallies, null);
+            await CardTakes("notepad", n, async () => { await Place(notepad, notepadEdit); End(notepadEdit); }, () => Task.FromResult(Read(notepadEdit)), pipeline, rig, tallies, "notepad");
+            await CardTakes("richedit", n, async () => { await Place(host, rich); End(rich); }, async () => (await AskHost(hostDir)).rich, pipeline, rig, tallies, null);
             foreach (var (browser, variant) in new[] { ("chrome", "textarea"), ("edge", "body"), ("edge", "late") }) {
                 var page = await OpenPage(browser, variant, "Fictional prefix.", accessible: true);
                 slow?.Pin();
@@ -145,9 +145,9 @@ internal static partial class Program
                     Console.WriteLine($"SHOWN {label}-{i}: typed={r.Typed} look={r.LookBegin} late={r.LateBegin} refused={r.Refused ?? "-"} field=[{r.FieldWhy}] firstWrite={r.FirstWriteMs:F0}ms cardWords={r.CardWordsMs:F0}ms note=[{r.CardNote}] release={r.Report.AudioEndMs:F0}ms visible={visible} stops={string.Join(",", r.Stops)} status=[{r.Status}] card={r.Card}");
                 }
             }
-            await Run("notepad", async () => { await Focus(notepad, notepadEdit); End(notepadEdit); }, "notepad");
-            await Run("richedit", async () => { await Focus(host, rich); End(rich); }, null);
-            await Run("button", async () => { await Focus(host, button); }, null);
+            await Run("notepad", async () => { await Place(notepad, notepadEdit); End(notepadEdit); }, "notepad");
+            await Run("richedit", async () => { await Place(host, rich); End(rich); }, null);
+            await Run("button", async () => { await Place(host, button); }, null);
             foreach (var (browser, variant) in new[] { ("chrome", "textarea"), ("edge", "body") }) {
                 var page = await OpenPage(browser, variant, "Fictional prefix.");
                 try { await Run(browser + "-" + variant, async () => { for (int i = 0; i < 5 && Native.GetForegroundWindow() != page.Window; i++) { Front(page.Window); await Task.Delay(300); } }, browser == "chrome" ? "chrome" : "msedge"); }
