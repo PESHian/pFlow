@@ -65,11 +65,11 @@ internal static partial class Program
         finalPriorityOnly = args.Contains("--final-priority"); touchScrollOnly = args.Contains("--touch-scroll"); touchCapsuleOnly = args.Contains("--touch-capsule"); chromiumOnly = args.Contains("--chromium-fields"); chromiumColdOnly = args.Contains("--chromium-cold");
         SpeedArguments(args);
         scrollFramesOnly = args.Contains("--scroll-frames"); ownerStateOnly = args.Contains("--owner-state");
-        diagTakesOnly = args.Contains("--diag-takes"); writerOnly = args.Contains("--writer"); imePasteOnly = args.Contains("--ime-paste"); terminalsOnly = args.Contains("--terminals"); historyCopyOnly = args.Contains("--history-copy"); chromeReplaceOnly = args.Contains("--chrome-replace"); reportButtonOnly = args.Contains("--report-button"); chromeGuardOnly = args.Contains("--chrome-live-guard"); chromeLiveOnly = args.Contains("--chrome-live"); slowLiveOnly = args.Contains("--slow-live");
+        diagTakesOnly = args.Contains("--diag-takes"); writerOnly = args.Contains("--writer"); imePasteOnly = args.Contains("--ime-paste"); terminalsOnly = args.Contains("--terminals"); historyCopyOnly = args.Contains("--history-copy"); chromeReplaceOnly = args.Contains("--chrome-replace"); troubleshootingOnly = args.Contains("--troubleshooting"); placeholdersOnly = args.Contains("--placeholders"); chromeGuardOnly = args.Contains("--chrome-live-guard"); chromeLiveOnly = args.Contains("--chrome-live"); slowLiveOnly = args.Contains("--slow-live");
         cardsOnly = args.Contains("--cards"); liveShownOnly = args.Contains("--live-shown"); keysOnly = args.Contains("--keys"); heldOnly = args.Contains("--held"); harnessArgs = args;
         liveTextOnly = args.Contains("--live-text-only"); liveFocusOnly = args.Contains("--live-focus-only"); inlineOnly = args.Contains("--inline-only"); inlineElevatedOnly = args.Contains("--inline-elevated");
         workerSafetyOnly = args.Contains("--worker-safety-only"); extendedLatencyOnly = args.Contains("--extended-latency-only"); insertionLatencyOnly = args.Contains("--insertion-latency-only"); warmLatencyOnly = args.Contains("--warm-latency-only"); speechOnly = args.Contains("--speech-only");
-        if (keysOnly || heldOnly || cardsOnly || liveShownOnly || writerOnly || imePasteOnly || chromeReplaceOnly || chromeGuardOnly || reportButtonOnly || diagTakesOnly || chromeLiveOnly || slowLiveOnly || scrollFramesOnly || ownerStateOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        if (keysOnly || heldOnly || cardsOnly || liveShownOnly || writerOnly || imePasteOnly || chromeReplaceOnly || chromeGuardOnly || troubleshootingOnly || placeholdersOnly || diagTakesOnly || chromeLiveOnly || slowLiveOnly || scrollFramesOnly || ownerStateOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         if (waveformsOnly) {
             var application = Application.Current;
@@ -190,7 +190,8 @@ internal static partial class Program
         if (writerOnly) { await Writer(); return; }
         if (imePasteOnly) { await ImePaste(); return; }
         if (chromeReplaceOnly) { await ChromeReplace(); return; }
-        if (reportButtonOnly) { await ReportButton(); return; }
+        if (troubleshootingOnly) { await Troubleshooting(); return; }
+        if (placeholdersOnly) { await Placeholders(); return; }
         if (chromeGuardOnly) { await ChromeGuard(); return; }
         if (chromeLiveOnly) { await ChromeLive(); return; }
         if (slowLiveOnly) { await SlowLive(); return; }

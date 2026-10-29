@@ -72,14 +72,23 @@ internal static partial class Program
             catch (InvalidOperationException error) when (error.Message == AppIdentity.DevUpdate) { devRefused = true; }
             Check("pFlow Dev refuses to install an update before it downloads or writes anything", ThisCopy.Identity == AppIdentity.Dev && devRefused && application!.CanUpdate && hook.Enabled == store.Preferences.Enabled);
             File.Delete(blocked); hook.Enabled = false;
+            // W5: an update failure is step lines in the troubleshooting log, only while the log is on; never a file of its own.
             string job = Path.Combine(blocked, "fictional-job"); Directory.CreateDirectory(job);
-            File.WriteAllText(Path.Combine(job, "error.txt"), "Fictional PowerShell compiler failure.\n" + new string('x', 20000));
-            PFlow.Windows.Program.SaveUpdateError(job, UpdateStage.Installer, new IOException("Fictional helper exit."));
-            Directory.Delete(job, true);
-            string log = Path.Combine(blocked, "last-error.txt"); string details = File.ReadAllText(log);
-            Check("bounded private installer details survive job cleanup", details.Length <= 16384 && details.Contains("Stage: Installer") && details.Contains("Fictional PowerShell compiler failure"));
-            PFlow.Windows.Program.SaveUpdateError(Path.Combine(blocked, "other-job"), UpdateStage.Download, new IOException("Second fictional failure."));
-            Check("only the latest update failure is kept", Directory.GetFiles(blocked).Length == 1 && File.ReadAllText(log).Contains("Second fictional failure") && !File.ReadAllText(log).Contains("compiler failure"));
+            File.WriteAllText(Path.Combine(job, "error.txt"), "Fictional PowerShell compiler failure at " + Path.Combine(root, "fictional", "update-install.ps1") + ":38\n" + new string('x', 20000));
+            var updateRecorder = new DiagnosticRecorder(); var appRecorder = Diagnostics.Recorder; Diagnostics.Recorder = updateRecorder;
+            var updateLog = TroubleshootingLog.Start(root, false, updateRecorder); InsertionLog.Log = updateLog;
+            try {
+                var failure = new IOException("Fictional helper exit in " + Path.Combine(root, "fictional") + ".");
+                PFlow.Windows.Program.RecordUpdateError(job, UpdateStage.Installer, failure);
+                Check("log off: an update failure writes nothing anywhere (no last-error.txt, no log folder, nothing in memory)",
+                    !File.Exists(Path.Combine(blocked, "last-error.txt")) && !Directory.Exists(updateLog.Folder) && updateRecorder.Chars == 0);
+                updateLog.Switch(true);
+                PFlow.Windows.Program.RecordUpdateError(job, UpdateStage.Installer, failure);
+                var lines = updateLog.Lines();
+                Check("log on: the stage and reason, then the helper's first lines, bounded, with no path, and still no file of its own",
+                    lines.Count == 3 && lines[0].Contains("update failed at Installer: IOException: Fictional helper exit in <path>") && lines[1].Contains("update installer: Fictional PowerShell compiler failure at <path>")
+                    && lines.All(line => !line.Contains(@":\") && line.Length < 400) && !File.Exists(Path.Combine(blocked, "last-error.txt")));
+            } finally { InsertionLog.Log = null; Diagnostics.Recorder = appRecorder; Directory.Delete(job, true); }
             var settings = new SettingsWindow(store, new Whisper(root), new LocalTextModel(root), hook, () => {}, () => false, () => opened++);
             try { settings.Show(); settings.UpdateLayout(); Drain(); var button = Descendants<Button>(settings).Single(item => item.Content as string == "Check for updates"); button.BringIntoView(); Invoke(button); Until(() => opened == 1); Check("Settings opens updater without starting capture", opened == 1 && !hook.Enabled); }
             finally { settings.Close(); }
