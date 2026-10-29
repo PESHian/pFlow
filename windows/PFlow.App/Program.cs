@@ -450,12 +450,12 @@ internal sealed partial class Program : Application
     /// up to 90 s and never ends pFlow by force).
     async void QuitForUninstall()
     {
-        for (int i = 0; i < 170 && (recorder != null || operations.Busy || phase == Phase.Inserting || ClipboardLease.Pending.Count > 0); i++) await Task.Delay(500);
+        for (int i = 0; i < 170 && (recorder != null || operations.Busy || phase == Phase.Inserting || ClipboardLease.Waiting); i++) await Task.Delay(500);
         Quit();
     }
     async void Quit()
     {
-        if (phase == Phase.Inserting || ClipboardLease.Pending.Count > 0) { Notify("pFlow is restoring your clipboard. Quit when insertion ends."); return; }
+        if (phase == Phase.Inserting || ClipboardLease.Waiting) { Notify("pFlow is restoring your clipboard. Quit when insertion ends."); return; }
         quitting = true; Cancel();
         while (operations.Busy) await Task.Delay(25);
         await whisper.DisposeAsync(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close(); Shutdown();

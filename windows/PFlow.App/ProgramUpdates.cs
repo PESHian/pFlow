@@ -8,7 +8,7 @@ internal sealed partial class Program
 {
     UpdateWindow? updateWindow;
     bool updateApplying;
-    internal bool CanUpdate => !quitting && !updateApplying && !operations.Busy && phase != Phase.Inserting && ClipboardLease.Pending.Count == 0;
+    internal bool CanUpdate => !quitting && !updateApplying && !operations.Busy && phase != Phase.Inserting && !ClipboardLease.Waiting;
     void OpenUpdates()
     {
         if (updateWindow != null) { updateWindow.Activate(); return; }

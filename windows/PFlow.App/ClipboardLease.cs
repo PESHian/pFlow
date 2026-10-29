@@ -1,30 +1,24 @@
 using System.Text;
+using Items = System.Collections.Generic.List<(uint Format, System.IntPtr Handle)>;
 
 namespace PFlow.Windows;
 
 // Every read/change/restore is under the Windows clipboard lock. Sequence comparison is atomic with restoration.
-internal sealed class ClipboardLease : IDisposable
+// Who holds the person's copy, and when it goes back, is PFlow.Core's ClipboardHold (fix round 2: one rule, checked on Linux).
+internal sealed class ClipboardLease : ClipboardHold<Items>
 {
-    internal static readonly List<ClipboardLease> Pending = [];
-    readonly List<(uint Format, IntPtr Handle)> original = [];
+    /// The returns still to make (a busy app's paste, a blocked restore); RestorePending asks them every 200 ms.
+    internal static readonly Returns Pending = new();
+    /// Quit, the uninstaller and an update wait only while a return is still to make (never for a moot one).
+    internal static bool Waiting => Pending.Any(Native.GetClipboardSequenceNumber());
     readonly IntPtr owner;
-    uint installedSequence;
-    internal uint InstalledSequence => installedSequence;
-    bool installed, restored;
-    readonly bool preserve;
-    uint sourceSequence;
-    public ClipboardLease(IntPtr owner, bool preserve)
+    public ClipboardLease(IntPtr owner, bool preserve) : base(Pending, preserve, Native.GetClipboardSequenceNumber())
     {
-        this.owner = owner; this.preserve = preserve;
+        this.owner = owner;
+        // Fix round 1: this take took over the copy of a return still waiting (ClipboardHold): nothing to save.
+        if (Copy != null) return;
+        Items original = []; Copy = original;
         if (!preserve) return;
-        // Fix round 1: a lease still waiting to give the person's clipboard back (a busy app's paste, Defer), with
-        // pFlow's words still on the clipboard, holds the person's copy: this take takes it over, so pFlow never
-        // backs up its own words in place of the person's.
-        uint now = Native.GetClipboardSequenceNumber();
-        if (Pending.FirstOrDefault(waiting => waiting.preserve && waiting.installed && !waiting.restored && waiting.installedSequence == now) is { } earlier) {
-            original.AddRange(earlier.original); earlier.original.Clear(); earlier.restored = true; Pending.Remove(earlier);
-            sourceSequence = now; return;
-        }
         Open();
         try {
             uint format = 0; long total = 0;
@@ -51,7 +45,7 @@ internal sealed class ClipboardLease : IDisposable
                 if (clone == IntPtr.Zero) throw new InvalidOperationException("The clipboard could not be saved. Your text is in History.");
                 original.Add((format, clone));
             }
-            sourceSequence = Native.GetClipboardSequenceNumber();
+            SourceSequence = Native.GetClipboardSequenceNumber();
         } catch { Dispose(); throw; }
         finally { Native.CloseClipboard(); }
     }
@@ -87,15 +81,15 @@ internal sealed class ClipboardLease : IDisposable
             if (rtf != null) incoming.Add((Native.RegisterClipboardFormat("Rich Text Format"), Allocate(Encoding.ASCII.GetBytes(rtf + "\0"))));
             Open();
             try {
-                if (preserve && Native.GetClipboardSequenceNumber() != sourceSequence) throw new InvalidOperationException("The clipboard changed. Your text is in History.");
+                if (Preserve && Native.GetClipboardSequenceNumber() != SourceSequence) throw new InvalidOperationException("The clipboard changed. Your text is in History.");
                 if (!Native.EmptyClipboard()) throw new InvalidOperationException("Windows blocked the clipboard.");
-                installed = true;
+                Installed = true;
                 for (int i = 0; i < incoming.Count; i++) {
                     var item = incoming[i];
                     if (SetData(item.Format, item.Handle) == IntPtr.Zero) throw new InvalidOperationException("Windows blocked the clipboard. Your text is in History.");
                     incoming[i] = (item.Format, IntPtr.Zero);
                 }
-            } finally { installedSequence = Native.GetClipboardSequenceNumber(); Native.CloseClipboard(); }
+            } finally { InstalledSequence = Native.GetClipboardSequenceNumber(); Native.CloseClipboard(); }
         } finally { foreach (var item in incoming) Free(item.Format, item.Handle); }
     }
     /// SetClipboardData; the native checks make one format fail.
@@ -117,34 +111,32 @@ internal sealed class ClipboardLease : IDisposable
         if (Native.WideCharToMultiByte(codePage, 0, text, -1, bytes, count, IntPtr.Zero, IntPtr.Zero) != count) throw new InvalidOperationException("Windows could not prepare the text clipboard.");
         return bytes;
     }
-    public bool Restore()
+    /// ClipboardHold.Restore's clipboard work: under the lock, the saved items go back only while the clipboard is
+    /// still pFlow's words (`ours`); null when a newer copy is there.
+    protected override bool? PutBack(Items copy, uint ours, out uint clipboard)
     {
-        if (!installed || restored) return true;
+        clipboard = ours;
         if (!Native.OpenClipboard(owner)) return false;
         try {
-            if (Native.GetClipboardSequenceNumber() != installedSequence) { restored = true; return true; }
+            if (Native.GetClipboardSequenceNumber() != ours) return null;
             var copies = new List<(uint Format, IntPtr Handle)>();
-            try { foreach (var item in original) copies.Add((item.Format, Clone(item.Format, item.Handle))); }
+            try { foreach (var item in copy) copies.Add((item.Format, Clone(item.Format, item.Handle))); }
             catch { foreach (var item in copies) Free(item.Format, item.Handle); return false; }
             if (!Native.EmptyClipboard()) { foreach (var item in copies) Free(item.Format, item.Handle); return false; }
             bool success = true;
             foreach (var item in copies) {
                 if (Native.SetClipboardData(item.Format, item.Handle) == IntPtr.Zero) { Free(item.Format, item.Handle); success = false; }
             }
-            installedSequence = Native.GetClipboardSequenceNumber();
-            restored = success;
+            clipboard = Native.GetClipboardSequenceNumber();
             return success;
         } finally { Native.CloseClipboard(); }
     }
-    public void Keep() => restored = true;
+    protected override void Free(Items copy) { foreach (var item in copy) Free(item.Format, item.Handle); copy.Clear(); }
     /// Fix round 1 (ClipboardReturn.Plan.WhenAppAnswers): the target app may still read the clipboard, so pFlow's
     /// words stay; this lease waits in Pending (Dispose puts it there) until its moment (DeferredRestore.Due: the
     /// app answered again for a second, or 30 s passed), then Restore gives the person's clipboard back, unless a
     /// newer copy took pFlow's words' place (the sequence check), which is never overwritten.
-    public void Defer(Func<bool> appAnswers) { deferred = new DeferredRestore(Environment.TickCount64); this.appAnswers = appAnswers; }
-    DeferredRestore? deferred;
-    Func<bool>? appAnswers;
-    internal bool Deferred => deferred != null;
+    public void Defer(Func<bool> appAnswers) => Defer(appAnswers, Environment.TickCount64);
     /// "Copy dictation to clipboard" after the text already went in another way:
     /// the copy stays, and nothing is restored over it.
     internal static void KeepCopy(IntPtr owner, string text)
@@ -157,7 +149,7 @@ internal sealed class ClipboardLease : IDisposable
     /// checks); the sequence number, readable without the lock, says the clipboard still holds pFlow's words.
     public void DispatchPaste()
     {
-        if (!installed || Native.GetClipboardSequenceNumber() != installedSequence)
+        if (!Installed || Native.GetClipboardSequenceNumber() != InstalledSequence)
             throw new InvalidOperationException("The clipboard changed before insertion. Your text is in History.");
         SendKeys([Native.Key(0x11), Native.Key(0x56), Native.Key(0x56, true), Native.Key(0x11, true)]);
     }
@@ -184,16 +176,5 @@ internal sealed class ClipboardLease : IDisposable
         else if (format == 14) Native.DeleteEnhMetaFile(handle);
         else Native.GlobalFree(handle);
     }
-    internal static void RestorePending()
-    {
-        long now = Environment.TickCount64;
-        foreach (var lease in Pending.ToArray())
-            if ((lease.deferred == null || lease.deferred.Due(now, lease.appAnswers!)) && lease.Restore()) { Pending.Remove(lease); lease.Dispose(); }
-    }
-    public void Dispose()
-    {
-        if (preserve && installed && !restored) { if (!Pending.Contains(this)) Pending.Add(this); return; }
-        foreach (var item in original) Free(item.Format, item.Handle);
-        original.Clear();
-    }
+    internal static void RestorePending() => Pending.Tick(Environment.TickCount64, Native.GetClipboardSequenceNumber());
 }
