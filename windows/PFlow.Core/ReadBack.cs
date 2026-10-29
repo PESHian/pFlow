@@ -17,6 +17,18 @@ public static class ReadBack
     public const uint AnswerMs = 2000;
     /// Typed keys get at least as long; longer text takes longer to arrive.
     public static int TypedMs(int length) => Math.Max(PasteMs, 2000 + 2 * Math.Max(0, length));
+    /// W029 FINAL: the 0.1.28 wait after a paste, for a field that showed no readable text before the write.
+    public const int HiddenMs = 1000;
+
+    /// A field that shows UI Automation only its label (its name) as its text, with an empty value, shows no text:
+    /// an empty Chromium field, or VS Code's editor ("The editor is not accessible at this time...", never the file).
+    public static bool LabelOnly(string text, string? name, string? value) => text.Length > 0 && value is { Length: 0 } && text == name;
+
+    /// How long pFlow looks after a write. A field that showed no readable text before it (`hidden`: LabelOnly) can
+    /// never show the words, so waiting cannot confirm them: pFlow looks for the 0.1.28 wait, long enough for an app
+    /// to read pFlow's words off the clipboard before the person's copy comes back, and the next take can start then.
+    /// Every other field keeps `limitMs`.
+    public static int Limit(int limitMs, bool hidden) => hidden ? Math.Min(limitMs, HiddenMs) : limitMs;
 
     public enum Outcome { Landed, NothingLanded, Unconfirmed, Busy }
 
@@ -65,11 +77,13 @@ public static class ReadBack
     /// Looks every LookMs until the write has landed (Landed) or `limitMs` has passed (measured, so slow reads
     /// never stretch it much), then decides. `read` returns null when the field could not be read this time.
     /// `emptyEditor`: the field held only an empty editor's placeholder when the take began (EditorPlaceholder).
+    /// `hidden`: the field showed no readable text before the write (Limit).
     public static async Task<Result> Wait(Func<string?> read, string before, string expected, int limitMs, Func<bool> answers,
-        Func<int, Task>? delay = null, Func<long>? clock = null, bool emptyEditor = false)
+        Func<int, Task>? delay = null, Func<long>? clock = null, bool emptyEditor = false, bool hidden = false)
     {
         delay ??= ms => Task.Delay(ms);
         clock ??= () => Environment.TickCount64;
+        limitMs = Limit(limitMs, hidden);
         long started = clock(); string? now;
         do {
             await delay(LookMs);

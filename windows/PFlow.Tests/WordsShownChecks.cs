@@ -12,18 +12,41 @@ internal static class WordsShownChecks
     public static async Task<int> Run()
     {
         passed = 0;
-        await ReadBackWait(); ReadBackRule(); ClipboardBack(); TypedEnd(); WhereWordsShow(); TakeSequence(); StartLooks(); HeldKey(); Placement();
+        await ReadBackWait(); await HiddenField(); ReadBackRule(); ClipboardBack(); TypedEnd(); WhereWordsShow(); TakeSequence(); StartLooks(); HeldKey(); Placement();
         Console.WriteLine($"{passed} card and live-words checks passed.");
         return passed;
     }
 
     /// A simulated app that shows a write `showsAt` ms after it went out. The clock moves only while pFlow
     /// waits (and by `readCost` per read), so the checks run at once and the times are exact.
-    static async Task<ReadBack.Result> Simulate(string before, string expected, int limit, int showsAt, Func<long, string?>? reads = null, bool answers = true, int readCost = 0)
+    static async Task<ReadBack.Result> Simulate(string before, string expected, int limit, int showsAt, Func<long, string?>? reads = null, bool answers = true, int readCost = 0, bool hidden = false)
     {
         long now = 0;
         return await ReadBack.Wait(() => { now += readCost; return reads != null ? reads(now) : now >= showsAt ? expected : before; }, before, expected, limit, () => answers,
-            delay: ms => { now += ms; return Task.CompletedTask; }, clock: () => now);
+            delay: ms => { now += ms; return Task.CompletedTask; }, clock: () => now, hidden: hidden);
+    }
+
+    /// W029 FINAL: a field that showed no readable text before the write (only its label, as VS Code's editor shows
+    /// UI Automation) is looked at for the 0.1.28 wait, not S1's 2.5 s, so the next take and the person's clipboard
+    /// are not held up; a field that could be read keeps S1's wait, and the busy rule stays as it is.
+    static async Task HiddenField()
+    {
+        const string label = "The editor is not accessible at this time. Fictional label.", expected = "Harbor lights glow.";
+        Check("a field whose text is only its label, with an empty value, shows no text (VS Code's editor)", ReadBack.LabelOnly(label, label, ""));
+        Check("a value, a text that is not the label, no value pattern or no text at all is not a label alone",
+            !ReadBack.LabelOnly("Fictional prefix.", "Find", "Fictional prefix.") && !ReadBack.LabelOnly("Fictional prefix.", "Find", "")
+            && !ReadBack.LabelOnly("Find", "Find", null) && !ReadBack.LabelOnly("", "", ""));
+        var paste = await Simulate("", expected, ReadBack.PasteMs, int.MaxValue, hidden: true);
+        Check($"a paste into a field that showed only its label ends after the 0.1.28 wait, unconfirmed, no card ({paste.Outcome} after {paste.Ms} ms)",
+            paste.Outcome == ReadBack.Outcome.Unconfirmed && paste.Ms >= 1000 && paste.Ms < 1100);
+        var typed = await Simulate("", expected, ReadBack.TypedMs(expected.Length), int.MaxValue, hidden: true);
+        Check($"typed keys into such a field end after the same wait ({typed.Ms} ms)", typed.Outcome == ReadBack.Outcome.Unconfirmed && typed.Ms >= 1000 && typed.Ms < 1100);
+        var shows = await Simulate("", expected, ReadBack.PasteMs, showsAt: 300, hidden: true);
+        Check("such a field that shows the words after all has landed", shows.Outcome == ReadBack.Outcome.Landed && shows.Ms >= 300);
+        var readable = await Simulate("", expected, ReadBack.PasteMs, int.MaxValue);
+        Check($"an empty field that could be read keeps S1's 2.5 s ({readable.Outcome} after {readable.Ms} ms)", readable.Outcome == ReadBack.Outcome.Unconfirmed && readable.Ms >= ReadBack.PasteMs);
+        var busy = await Simulate("T", "T " + expected, ReadBack.PasteMs, int.MaxValue, answers: false, hidden: true);
+        Check("the busy rule stays: reads as before in an app that stopped answering is busy, no card", busy.Outcome == ReadBack.Outcome.Busy);
     }
 
     static async Task ReadBackWait()
