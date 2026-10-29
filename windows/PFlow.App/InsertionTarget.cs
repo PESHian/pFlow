@@ -22,6 +22,9 @@ internal sealed class InsertionTarget : IInsertionTarget
     readonly string before;
     readonly int start, length;
     readonly bool readable;
+    /// W029 FINAL: the field showed UI Automation only its label before the write (ReadBack.LabelOnly), so no read
+    /// will show the words and the read-back waits the 0.1.28 wait (ReadBack.Limit).
+    readonly bool hidden;
     /// A Chromium host (Chrome, Edge, Electron apps) builds its accessibility
     /// tree only when asked; until then the focus is its placeholder pane, which
     /// says nothing about the field under the caret. Such a take is knocked for
@@ -78,9 +81,9 @@ internal sealed class InsertionTarget : IInsertionTarget
     internal string Kind { get; }
     /// Why the field cannot take text, for the log; null when it can.
     internal string? Refusal { get; }
-    InsertionTarget(AutomationElement e, string text, int start, int length, bool readable, string? refusal, WeakField? weak = null, string? blocked = null)
+    InsertionTarget(AutomationElement e, string text, int start, int length, bool readable, string? refusal, WeakField? weak = null, string? blocked = null, bool hidden = false)
     {
-        element = e; runtimeId = e.GetRuntimeId(); before = text; this.start = start; this.length = length; this.readable = readable; Refusal = refusal; this.weak = weak; this.blocked = blocked;
+        element = e; runtimeId = e.GetRuntimeId(); before = text; this.start = start; this.length = length; this.readable = readable; Refusal = refusal; this.weak = weak; this.blocked = blocked; this.hidden = hidden;
         foreground = Native.GetForegroundWindow(); Native.GetWindowThreadProcessId(foreground, out processId); control = LiveTextField.FocusedControl(foreground);
         placeholder = blocked == null && !readable && refusal != null && ChromiumFocused();
         if (placeholder) { Refusal = refusal + "; Chromium placeholder pane"; Knock(); }
@@ -231,7 +234,10 @@ internal sealed class InsertionTarget : IInsertionTarget
             string text = DocumentText(e, document);
             var prefix = document.Clone(); prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, selections[0], TextPatternRangeEndpoint.Start);
             var selected = selections[0].GetText(-1); int start = Math.Min(DocumentText(e, prefix).Length, text.Length);
-            return new(e, text, start, Math.Min(selected.Length, text.Length - start), true, null);
+            // Read on a fresh range: Chromium shrinks a range it was asked an attribute of to its first character in
+            // VS Code's editor, so `document` may now read one letter of the label (W029 FINAL, measured on the VM).
+            bool hidden = ShowsLabelOnly(e, () => tp.DocumentRange.GetText(-1));
+            return new(e, text, start, Math.Min(selected.Length, text.Length - start), true, null, hidden: hidden);
         }
         string refusal = focusable ? "no text pattern" : "disabled or not keyboard-focusable";
         // An app UI Automation cannot read (LibreOffice, Notepad++): its own accessibility or messages, else a
@@ -289,16 +295,22 @@ internal sealed class InsertionTarget : IInsertionTarget
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { }
         return false;
     }
-    /// A Chromium field with nothing in it reports its label as its text (the
-    /// value is empty): that is no text. Every other field reads as it is.
+    /// A field that reports only its label as its text (ReadBack.LabelOnly: an
+    /// empty Chromium field, VS Code's editor) has no text. Every other field
+    /// reads as it is.
     internal static string DocumentText(AutomationElement e, TextPatternRange range)
     {
         string text = range.GetText(-1);
-        if (text.Length == 0) return text;
+        return text.Length > 0 && ShowsLabelOnly(e, () => text) ? "" : text;
+    }
+    /// The text is read only for a field whose value is empty (a full read is not free in a long document).
+    static bool ShowsLabelOnly(AutomationElement e, Func<string> text)
+    {
         try {
-            if (e.TryGetCurrentPattern(ValuePattern.Pattern, out var value) && ((ValuePattern)value).Current.Value.Length == 0 && text == e.Current.Name) return "";
-        } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { }
-        return text;
+            if (!e.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern)) return false;
+            string value = ((ValuePattern)pattern).Current.Value;
+            return value.Length == 0 && ReadBack.LabelOnly(text(), e.Current.Name, value);
+        } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { return false; }
     }
     void Validate()
     {
@@ -608,7 +620,7 @@ internal sealed class InsertionTarget : IInsertionTarget
     async Task<(string Status, bool Busy)> Confirm(string expected, int limitMs, bool pasted)
     {
         var check = await ReadBack.Wait(() => TryReadText(element), before, expected, limitMs, () => WeakField.Responding(control != IntPtr.Zero ? control : foreground, ReadBack.AnswerMs),
-            emptyEditor: EmptyEditor != null);
+            emptyEditor: EmptyEditor != null, hidden: hidden);
         switch (check.Outcome) {
             case ReadBack.Outcome.Landed:
                 Log("confirmed (" + check.How + ") after " + check.Ms + " ms"); return ("Inserted", false);
@@ -617,7 +629,8 @@ internal sealed class InsertionTarget : IInsertionTarget
                 return (pasted ? Pasted + BusyNote : Unconfirmed, pasted);
             default:
                 bool nothing = check.Outcome == ReadBack.Outcome.NothingLanded;
-                Log("not confirmed after " + check.Ms + " ms: field reads " + InsertionLog.Length(check.Read) + ", expected " + InsertionLog.Length(expected) + (nothing ? "; it reads exactly as before" : ""));
+                Log("not confirmed after " + check.Ms + " ms: field reads " + InsertionLog.Length(check.Read) + ", expected " + InsertionLog.Length(expected) + (nothing ? "; it reads exactly as before" : "")
+                    + (hidden ? "; it showed only its label before the write" : ""));
                 return (nothing ? NothingLanded : Unconfirmed, false);
         }
     }
