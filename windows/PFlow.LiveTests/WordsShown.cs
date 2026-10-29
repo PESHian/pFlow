@@ -47,7 +47,7 @@ internal static partial class Program
     }
     static string[] harnessArgs = [];
 
-    sealed record CardTally(string Target) { public int Takes, Cards, CardsWithWords, CardsWithout, NoCardMissing; public List<string> Statuses = []; }
+    sealed record CardTally(string Target) { public int Takes, Cards, CardsWithWords, CardsWithout, NoCardMissing, NotAField, ClipboardCards; public List<string> Statuses = []; public List<long> DeliverMs = []; }
 
     static async Task Cards()
     {
@@ -84,14 +84,15 @@ internal static partial class Program
     }
 
     /// `n` Off-mode takes into one target: the finished text through DictationPipeline.Deliver (the real History
-    /// entry and insertion), then the field read after the app had time to show a late write.
+    /// entry and insertion), then the field read after the app had time to show a late write. `pasteOnly`: every take
+    /// two lines (pasted).
     static async Task CardTakes(string label, int n, Func<Task> focus, Func<Task<string>> read, DictationPipeline pipeline,
-        (StateStore Store, Whisper Whisper, LocalTextModel Text, LivePreview Preview, Capsule Capsule, System.Windows.Interop.HwndSource Owner, string Directory) rig, List<CardTally> tallies, string? app)
+        (StateStore Store, Whisper Whisper, LocalTextModel Text, LivePreview Preview, Capsule Capsule, System.Windows.Interop.HwndSource Owner, string Directory) rig, List<CardTally> tallies, string? app, bool pasteOnly = false)
     {
         var tally = new CardTally(label); tallies.Add(tally);
         for (int i = 0; i < n; i++) {
             await focus();
-            string text = i % 2 == 0 ? $"Fictional lantern {label} {i} glows over the harbor." : $"Fictional lantern {label} {i} glows.\nThe second line {i} waits.";
+            string text = i % 2 == 0 && !pasteOnly ? $"Fictional lantern {label} {i} glows over the harbor." : $"Fictional lantern {label} {i} glows.\nThe second line {i} waits.";
             string before = Flat(await read());
             var target = InsertionTarget.Capture();
             if (app != null && !string.Equals(target.ApplicationName, app, StringComparison.OrdinalIgnoreCase)) { Console.WriteLine($"CARDS {label} {i}: focus was in {target.ApplicationName}, take skipped"); continue; }
@@ -102,8 +103,12 @@ internal static partial class Program
             string after = Flat(await read()), words = Flat(text);
             int added = Occurrences(after, words) - Occurrences(before, words);
             bool card = result.Prompt != null;
-            tally.Takes++; tally.Statuses.Add(result.Status.Length > 60 ? result.Status[..60] : result.Status);
-            if (card) { tally.Cards++; if (added == 1) tally.CardsWithWords++; if (added == 0) tally.CardsWithout++; }
+            tally.Takes++; tally.DeliverMs.Add(took); tally.Statuses.Add(result.Status.Length > 60 ? result.Status[..60] : result.Status);
+            if (card) {
+                tally.Cards++; if (added == 1) tally.CardsWithWords++; if (added == 0) tally.CardsWithout++;
+                if (!target.CanInsert) tally.NotAField++; // focus was on something pFlow cannot type into
+                if (result.Status.Contains("clipboard", StringComparison.OrdinalIgnoreCase)) tally.ClipboardCards++;
+            }
             else if (added != 1) tally.NoCardMissing++;
             Console.WriteLine($"CARDS {label} {i}: path={(text.Contains('\n') ? "paste" : "type/value")} status=[{result.Status}] card={card} wordsAdded={added} deliverMs={took}");
         }

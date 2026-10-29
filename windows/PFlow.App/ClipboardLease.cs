@@ -21,13 +21,12 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
         if (!preserve) return;
         Open();
         try {
-            uint format = 0; long total = 0;
-            while ((format = Native.EnumClipboardFormats(format)) != 0) {
+            var listed = new List<uint>(); long total = 0;
+            for (uint format = 0; (format = Native.EnumClipboardFormats(format)) != 0;) listed.Add(format);
+            // A format Windows makes again from a saved one (a picture's CF_BITMAP) is never asked for (ClipboardFormats).
+            foreach (uint format in ClipboardFormats.ToSave(listed)) {
                 IntPtr value = Native.GetClipboardData(format), clone;
                 if (value == IntPtr.Zero) {
-                    // Windows advertises a synthesized bitmap for a DIB. A private desktop may not rasterize it;
-                    // retaining the complete source DIB lets Windows synthesize that format again on restoration.
-                    if (format == 2 && original.Any(x => x.Format is 8 or 17)) continue;
                     int error = Marshal.GetLastWin32Error(); var name = new StringBuilder(256); Native.GetClipboardFormatName(format, name, name.Capacity);
                     throw new InvalidOperationException("The clipboard could not be saved. Your text is in History.") { Data = { ["ClipboardFormat"] = format, ["FormatName"] = name.ToString(), ["Win32Error"] = error } };
                 }
