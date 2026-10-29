@@ -2,8 +2,10 @@ namespace PFlow.Core;
 
 /// Which audio the next live window covers, in 16 kHz samples. Windows start
 /// where the kept words end and never exceed `MaximumMs`, so a long take is
-/// never decoded again from the beginning. Same rules as the Mac planner.
-public sealed record LiveWindowPlanner(int MaximumMs = 15_000, int StrideMs = 1_000, int MinimumMs = 1_000)
+/// never decoded again from the beginning. Same rules as the Mac planner,
+/// except the first window: it comes `FirstSpeechMs` after speech starts, not
+/// after a second of audio, so the first words show sooner (W029 W4a).
+public sealed record LiveWindowPlanner(int MaximumMs = 15_000, int StrideMs = 1_000, int MinimumMs = 1_000, int FirstSpeechMs = 600)
 {
     public const int SamplesPerMs = 16;
 
@@ -15,6 +17,14 @@ public sealed record LiveWindowPlanner(int MaximumMs = 15_000, int StrideMs = 1_
         if (totalSamples - start < (long)MinimumMs * SamplesPerMs) return null;
         return (start, totalSamples);
     }
+
+    /// The first window of a take: null until `FirstSpeechMs` of audio followed
+    /// `speechStartSample`; then all the audio so far, at most `MaximumMs`.
+    public (long Start, long End)? First(long totalSamples, long speechStartSample)
+    {
+        if (totalSamples - speechStartSample < (long)FirstSpeechMs * SamplesPerMs) return null;
+        return (Math.Max(totalSamples - (long)MaximumMs * SamplesPerMs, 0), totalSamples);
+    }
 }
 
 /// Skips inference on audio with no speech in it, which is also where Whisper
@@ -24,17 +34,20 @@ public static class LiveAudioGate
     public const int Frame = 480, FramesNeeded = 5;
     public const float Threshold = 0.01f;
 
-    public static bool HasSpeech(ReadOnlySpan<float> samples)
+    public static bool HasSpeech(ReadOnlySpan<float> samples) => SpeechStart(samples) >= 0;
+
+    /// Where speech starts in `samples` (its first loud frame), or -1 when they hold none.
+    public static int SpeechStart(ReadOnlySpan<float> samples)
     {
-        int loud = 0;
+        int loud = 0, first = -1;
         for (int start = 0; start < samples.Length; start += Frame) {
             var frame = samples.Slice(start, Math.Min(Frame, samples.Length - start));
             float sum = 0;
             foreach (float value in frame) sum += value * value;
-            if (MathF.Sqrt(sum / frame.Length) > Threshold) loud++;
-            if (loud >= FramesNeeded) return true;
+            if (MathF.Sqrt(sum / frame.Length) > Threshold) { if (first < 0) first = start; loud++; }
+            if (loud >= FramesNeeded) return first;
         }
-        return false;
+        return -1;
     }
 }
 
@@ -97,6 +110,10 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     /// pass, which then has the processor to itself. A window still running
     /// after `WindowLimitMs` is canceled by the recognizer and counts as slow.
     public const int SlowWindowFloorMs = 3000, WindowLimitMs = 10_000, SlowWindowsBeforeStop = 2;
+    /// How often the live loop asks `Next` for a window: once per recorder block
+    /// (100 ms), so the first window starts within a block of `FirstSpeechMs`.
+    /// At 250 ms it waited up to 250 ms more (W029 W4a, measured on the ARM64 VM).
+    public const int CheckMs = 100;
 
     readonly object sync = new();
     readonly Func<long>? clock = clock;
@@ -115,6 +132,9 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     public bool TooSlow { get; private set; }
     int slowRun;
     public int Inferences { get; private set; }
+    /// Audio that arrived after the first window was due (`FirstSpeechMs` after
+    /// speech started) and before the live loop asked for it, in ms; -1 until then.
+    public long FirstWindowLateMs { get; private set; } = -1;
     public int SilentWindows { get; private set; }
     public int RingCapacity => ring.Capacity;
     public bool Busy { get { lock (sync) return inFlight != null; } }
@@ -132,11 +152,29 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
             if (Closed || Failed || TooSlow || inFlight != null) return null;
             long now = clock?.Invoke() ?? 0;
             if (now < restUntil) return null;
-            if (planner.Next(ring.Total, merger.CommittedEndMs, lastEndSample) is not var (start, end)) return null;
-            var fresh = ring.Snapshot(lastEndSample, end);
+            long start, end, late = -1;
+            if (Inferences == 0) {
+                // Before the first window: as soon as speech has gone on for FirstSpeechMs.
+                // A second with no speech counts once as silent, and the search goes on after it.
+                var heard = ring.Snapshot(lastEndSample, ring.Total);
+                int at = LiveAudioGate.SpeechStart(heard);
+                if (at < 0) {
+                    if (heard.Length >= (long)planner.StrideMs * LiveWindowPlanner.SamplesPerMs) { SilentWindows++; lastEndSample = ring.Total; }
+                    return null;
+                }
+                long speech = Math.Max(lastEndSample, ring.Oldest) + at;
+                if (planner.First(ring.Total, speech) is not var (first, last)) return null;
+                (start, end) = (first, last);
+                late = (end - speech) / LiveWindowPlanner.SamplesPerMs - planner.FirstSpeechMs;
+            } else {
+                if (planner.Next(ring.Total, merger.CommittedEndMs, lastEndSample) is not var (from, to)) return null;
+                if (!LiveAudioGate.HasSpeech(ring.Snapshot(lastEndSample, to))) { lastEndSample = to; SilentWindows++; return null; }
+                (start, end) = (from, to);
+            }
             lastEndSample = end;
             var window = ring.Snapshot(start, end);
-            if (!LiveAudioGate.HasSpeech(fresh) || window.Length == 0) { SilentWindows++; return null; }
+            if (window.Length == 0) { SilentWindows++; return null; }
+            if (Inferences == 0) FirstWindowLateMs = late;
             Inferences++;
             inFlightSince = now; began = false;
             return inFlight = new LiveWindowRequest(Session, nextSequence++, end - window.Length, end, window);

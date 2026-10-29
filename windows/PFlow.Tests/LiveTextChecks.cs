@@ -15,7 +15,7 @@ internal static class LiveTextChecks
     public static async Task<int> Run()
     {
         passed = 0;
-        TranscriptFixtures(); WindowFixtures(); Settings(); Scheduler(); Resting(); Slowness(); Recovery(); PreviewText(); Placement();
+        TranscriptFixtures(); WindowFixtures(); Settings(); Scheduler(); FirstWindow(); Resting(); Slowness(); Recovery(); PreviewText(); Placement();
         await Framing();
         Console.WriteLine($"{passed} live text checks passed.");
         return passed;
@@ -188,9 +188,9 @@ internal static class LiveTextChecks
     static void Scheduler()
     {
         var session = new LiveSession(7);
-        session.Append(Tone(900));
-        Check("no window before a second of audio", session.Next() == null);
-        session.Append(Tone(300));
+        session.Append(Tone(500));
+        Check("no window before 600 ms of speech", session.Next() == null);
+        session.Append(Tone(700));
         var first = session.Next();
         Check("first window covers the audio so far", first != null && first.StartSample == 0 && first.EndSample == 1200 * 16 && first.Samples.Length == 1200 * 16);
         session.Append(Tone(5000));
@@ -234,6 +234,48 @@ internal static class LiveTextChecks
         failing.Fail();
         Check("after a live failure nothing more is planned and the words stay", failing.Next() == null && failing.Text == "Quiet harbor" && failing.Complete(broken, [new(0, 1000, " later", .05)]) == null);
     }
+
+    /// W029 W4a: the first window comes 600 ms after speech starts (the audio gate
+    /// decides speech), not after a second of audio; every later one after a
+    /// second of new audio, as before. Audio is appended as it would arrive.
+    static void FirstWindow()
+    {
+        Check("the gate puts the start of speech at its first loud frame",
+            LiveAudioGate.SpeechStart(Floats([.. new short[16 * 450], .. Tone(200)])) == 450 * 16 && LiveAudioGate.SpeechStart(Floats(Tone(200))) == 0);
+        Check("four loud frames are not speech, five are", LiveAudioGate.SpeechStart(Floats(Tone(120))) == -1 && LiveAudioGate.SpeechStart(Floats(Tone(150))) == 0
+            && !LiveAudioGate.HasSpeech(Floats(Tone(120))) && LiveAudioGate.HasSpeech(Floats(Tone(150))));
+
+        var take = new LiveSession(40);
+        take.Append(new short[16 * 300]); take.Append(Tone(500));
+        Check("500 ms of speech after 300 ms of silence plans nothing yet", take.Next() == null && take.Inferences == 0 && take.SilentWindows == 0);
+        take.Append(Tone(100));
+        var first = take.Next();
+        Check("600 ms after speech starts the first window covers all the audio so far", first is { Sequence: 0, StartSample: 0, EndSample: 900 * 16 } && first.Samples.Length == 900 * 16);
+        Check("a first window asked for as soon as it was due came 0 ms late", take.FirstWindowLateMs == 0);
+        take.Complete(first!, [new(0, 900, " Juniper", .05)]);
+        take.Append(Tone(900));
+        Check("the next window waits for a second of new audio", take.Next() == null);
+        take.Append(Tone(100));
+        Check("then covers the newest audio", take.Next() is { Sequence: 1, StartSample: 0, EndSample: 1900 * 16 });
+
+        var late = new LiveSession(41);
+        late.Append(new short[16 * 1000]);
+        Check("a second of silence counts once as silent and plans nothing", late.Next() == null && late.SilentWindows == 1);
+        late.Append(new short[16 * 400]);
+        Check("more silence under a second plans nothing and is not counted yet", late.Next() == null && late.SilentWindows == 1 && late.Inferences == 0);
+        late.Append(Tone(500));
+        Check("speech after the silence is waited for until 600 ms of it", late.Next() == null);
+        late.Append(Tone(100));
+        Check("then the first window covers the take from its start", late.Next() is { Sequence: 0, StartSample: 0, EndSample: 2000 * 16 });
+
+        var slowLoop = new LiveSession(42);
+        slowLoop.Append(new short[16 * 300]); slowLoop.Append(Tone(400));
+        Check("no first window is late before there is one", slowLoop.Next() == null && slowLoop.FirstWindowLateMs == -1);
+        slowLoop.Append(Tone(500));
+        Check("a loop that asks 300 ms after the first window was due sees it 300 ms late", slowLoop.Next() is { EndSample: 1200 * 16 } && slowLoop.FirstWindowLateMs == 300);
+    }
+
+    static float[] Floats(short[] pcm) => pcm.Select(sample => sample / 32768f).ToArray();
 
     /// Live recognition rests as long as each window took. Time comes from a
     /// test clock; audio is appended as it would arrive.
