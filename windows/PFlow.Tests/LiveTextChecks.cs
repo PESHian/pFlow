@@ -15,7 +15,7 @@ internal static class LiveTextChecks
     public static async Task<int> Run()
     {
         passed = 0;
-        TranscriptFixtures(); WindowFixtures(); Settings(); Scheduler(); FirstWindow(); Resting(); Slowness(); Recovery(); PreviewText(); Placement();
+        TranscriptFixtures(); WindowFixtures(); Settings(); Scheduler(); FirstWindow(); LoneClick(); Resting(); Slowness(); Recovery(); PreviewText(); Placement();
         await Framing();
         Console.WriteLine($"{passed} live text checks passed.");
         return passed;
@@ -276,6 +276,58 @@ internal static class LiveTextChecks
     }
 
     static float[] Floats(short[] pcm) => pcm.Select(sample => sample / 32768f).ToArray();
+    static short[] Quiet(int milliseconds) => new short[16 * milliseconds];
+
+    /// W029 FINAL: a lone click before speech (a key's, the second tap of a double-tap) never starts the speech
+    /// clock, so the first window is not spent on a click and quiet: speech starts at the first run of four loud
+    /// frames in a row. Audio is appended as it would arrive; clicks are short loud bursts.
+    static void LoneClick()
+    {
+        // The reviewer's trace: a 30 ms click at 0 ms, quiet to 480 ms, speech from 480 ms.
+        Check("a click, quiet, then speech: speech starts where the speech does",
+            LiveAudioGate.SpeechStart(Floats([.. Tone(30, .5), .. Quiet(450), .. Tone(300)])) == 480 * 16);
+        Check("a 50 ms click across three frames does not start speech either",
+            LiveAudioGate.SpeechStart(Floats([.. Quiet(25), .. Tone(50, .5), .. Quiet(405), .. Tone(300)])) == 480 * 16);
+        var click = new LiveSession(43);
+        click.Append(Tone(30, .5)); click.Append(Quiet(450)); click.Append(Tone(150));
+        Check("a click before speech brings no window 150 ms into the speech", click.Next() == null && click.Inferences == 0);
+        click.Append(Tone(450));
+        Check("after a click the first window comes 600 ms after the speech starts, from the take's start",
+            click.Next() is { Sequence: 0, StartSample: 0, EndSample: 1080 * 16 } && click.FirstWindowLateMs == 0);
+
+        Check("two clicks (a double-tap), quiet, then speech: speech starts where the speech does",
+            LiveAudioGate.SpeechStart(Floats([.. Tone(30, .5), .. Quiet(270), .. Tone(30, .5), .. Quiet(270), .. Tone(300)])) == 600 * 16);
+        var twice = new LiveSession(44);
+        twice.Append(Tone(30, .5)); twice.Append(Quiet(270)); twice.Append(Tone(30, .5)); twice.Append(Quiet(270)); twice.Append(Tone(500));
+        Check("two clicks before speech bring no window 500 ms into the speech", twice.Next() == null && twice.Inferences == 0);
+        twice.Append(Tone(100));
+        Check("after two clicks the first window comes 600 ms after the speech starts", twice.Next() is { StartSample: 0, EndSample: 1200 * 16 } && twice.FirstWindowLateMs == 0);
+
+        var atZero = new LiveSession(45);
+        atZero.Append(Tone(500));
+        Check("speech from the first frame starts at 0 and plans nothing before 600 ms", LiveAudioGate.SpeechStart(Floats(Tone(300))) == 0 && atZero.Next() == null);
+        atZero.Append(Tone(100));
+        Check("speech from the first frame gets its first window at 600 ms", atZero.Next() is { StartSample: 0, EndSample: 600 * 16 } && atZero.FirstWindowLateMs == 0);
+
+        var silent = new LiveSession(46);
+        silent.Append(Quiet(3000));
+        Check("silence only: no speech, no window, one silent second counted",
+            LiveAudioGate.SpeechStart(Floats(Quiet(3000))) == -1 && silent.Next() == null && silent.Inferences == 0 && silent.SilentWindows == 1);
+        var lone = new LiveSession(47);
+        lone.Append(Tone(30, .5)); lone.Append(Quiet(2970));
+        Check("a click followed by quiet never starts the speech clock", lone.Next() == null && lone.Inferences == 0 && lone.SilentWindows == 1);
+
+        var brief = new LiveSession(48);
+        brief.Append(Quiet(300)); brief.Append(Tone(400)); brief.Append(Quiet(100));
+        Check("speech shorter than 600 ms plans nothing until 600 ms after it starts", brief.Next() == null);
+        brief.Append(Quiet(100));
+        Check("speech shorter than 600 ms still gets its first window 600 ms after it starts", brief.Next() is { StartSample: 0, EndSample: 900 * 16 });
+        var clickBrief = new LiveSession(49);
+        clickBrief.Append(Tone(30, .5)); clickBrief.Append(Quiet(450)); clickBrief.Append(Tone(400)); clickBrief.Append(Quiet(100));
+        Check("a click, quiet, then speech shorter than 600 ms: no window until 600 ms after the speech starts", clickBrief.Next() == null);
+        clickBrief.Append(Quiet(100));
+        Check("then one window holds all of that speech", clickBrief.Next() is { StartSample: 0, EndSample: 1080 * 16 });
+    }
 
     /// Live recognition rests as long as each window took. Time comes from a
     /// test clock; audio is appended as it would arrive.

@@ -28,26 +28,50 @@ public sealed record LiveWindowPlanner(int MaximumMs = 15_000, int StrideMs = 1_
 }
 
 /// Skips inference on audio with no speech in it, which is also where Whisper
-/// invents words: speech needs five 30 ms frames louder than RMS 0.01.
+/// invents words: speech needs five 30 ms frames louder than RMS 0.01, and it
+/// starts with `RunNeeded` of them in a row.
 public static class LiveAudioGate
 {
     public const int Frame = 480, FramesNeeded = 5;
+    /// Loud frames in a row that start speech (120 ms). A click (a key's, up to
+    /// 60 ms) lights at most three frames, so a click followed by quiet never
+    /// starts the speech clock (W029 FINAL).
+    public const int RunNeeded = 4;
     public const float Threshold = 0.01f;
 
-    public static bool HasSpeech(ReadOnlySpan<float> samples) => SpeechStart(samples) >= 0;
+    /// A window after the first is worth recognizing: five loud frames anywhere in it.
+    public static bool HasSpeech(ReadOnlySpan<float> samples)
+    {
+        int heard = 0;
+        for (int start = 0; start < samples.Length; start += Frame) if (Loud(samples, start) && ++heard >= FramesNeeded) return true;
+        return false;
+    }
 
-    /// Where speech starts in `samples` (its first loud frame), or -1 when they hold none.
+    /// Where speech starts in `samples`, or -1 when they hold none yet: the first
+    /// frame of the first run of `RunNeeded` loud frames in a row, once
+    /// `FramesNeeded` loud frames were heard from it. Loud frames before that run
+    /// (a click, the second tap of a double-tap) are not speech.
     public static int SpeechStart(ReadOnlySpan<float> samples)
     {
-        int loud = 0, first = -1;
+        int run = 0, heard = 0, first = -1;
         for (int start = 0; start < samples.Length; start += Frame) {
-            var frame = samples.Slice(start, Math.Min(Frame, samples.Length - start));
-            float sum = 0;
-            foreach (float value in frame) sum += value * value;
-            if (MathF.Sqrt(sum / frame.Length) > Threshold) { if (first < 0) first = start; loud++; }
-            if (loud >= FramesNeeded) return first;
+            if (!Loud(samples, start)) { run = 0; continue; }
+            run++;
+            if (first < 0) {
+                if (run < RunNeeded) continue;
+                first = start - (RunNeeded - 1) * Frame; heard = RunNeeded;
+            } else heard++;
+            if (heard >= FramesNeeded) return first;
         }
         return -1;
+    }
+
+    static bool Loud(ReadOnlySpan<float> samples, int start)
+    {
+        var frame = samples.Slice(start, Math.Min(Frame, samples.Length - start));
+        float sum = 0;
+        foreach (float value in frame) sum += value * value;
+        return MathF.Sqrt(sum / frame.Length) > Threshold;
     }
 }
 
