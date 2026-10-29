@@ -26,7 +26,7 @@ internal sealed class LiveRecognizer
         Action? onTooSlow = null, TimeSpan? windowLimit = null)
     {
         session = new LiveSession(take, clock: () => Environment.TickCount64); this.whisper = whisper; this.language = language;
-        this.onUpdate = onUpdate; this.onFailure = onFailure; this.tick = tick ?? TimeSpan.FromMilliseconds(250);
+        this.onUpdate = onUpdate; this.onFailure = onFailure; this.tick = tick ?? TimeSpan.FromMilliseconds(LiveSession.CheckMs);
         this.onTooSlow = onTooSlow; this.windowLimit = windowLimit ?? TimeSpan.FromMilliseconds(LiveSession.WindowLimitMs);
     }
 

@@ -127,7 +127,7 @@ internal static partial class Program
                 string reference = Reference(audio);
                 rows.Add(new() {
                     ["label"] = label, ["model"] = "small", ["file"] = audio, ["mode"] = report.Mode, ["take"] = take, ["cold"] = take == 1, ["prewarmMs"] = Math.Round(prewarmMs),
-                    ["audioMs"] = Math.Round(report.AudioMs), ["firstWordsMs"] = Math.Round(report.FirstUpdateMs), ["updatesBeforeEnd"] = report.UpdatesBeforeEnd,
+                    ["audioMs"] = Math.Round(report.AudioMs), ["firstWordsMs"] = Math.Round(report.FirstUpdateMs), ["firstWindowLateMs"] = report.FirstWindowLateMs, ["updatesBeforeEnd"] = report.UpdatesBeforeEnd,
                     ["medianGapMs"] = gaps.Count > 0 ? Math.Round(gaps[gaps.Count / 2]) : -1, ["windows"] = report.Windows,
                     ["liveStopMs"] = Math.Round(report.StopMs), ["recognitionMs"] = Math.Round(timing.GetValueOrDefault("recognitionMs", -1)),
                     ["shapeMs"] = Math.Round(report.FinalMs - timing.GetValueOrDefault("recognitionMs", 0)),

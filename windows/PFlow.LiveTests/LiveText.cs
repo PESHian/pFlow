@@ -19,7 +19,7 @@ internal static partial class Program
     sealed class TakeReport
     {
         public string Name = "", Mode = "";
-        public double AudioMs, AudioEndMs, StopMs, FinalMs, CpuSeconds, FirstUpdateMs = -1, FailedAtMs = -1, TooSlowAtMs = -1;
+        public double AudioMs, AudioEndMs, StopMs, FinalMs, CpuSeconds, FirstUpdateMs = -1, FailedAtMs = -1, TooSlowAtMs = -1, FirstWindowLateMs = -1;
         public int UpdatesBeforeEnd, Windows;
         public long PeakAppBytes, PeakWorkerBytes;
         public string LiveAtEnd = "", LiveWords = "", Final = "";
@@ -89,7 +89,7 @@ internal static partial class Program
         Check(name + " trigger stops the take", stopAction == PFlow.Core.TriggerAction.Stop);
         var stop = Stopwatch.StartNew();
         report.LiveWords = live != null ? await live.Stop() : "";
-        report.StopMs = stop.Elapsed.TotalMilliseconds; report.Windows = live?.Session.Inferences ?? 0;
+        report.StopMs = stop.Elapsed.TotalMilliseconds; report.Windows = live?.Session.Inferences ?? 0; report.FirstWindowLateMs = live?.Session.FirstWindowLateMs ?? -1;
         report.CpuSeconds = (Process.GetCurrentProcess().TotalProcessorTime - cpuApp + (whisper.WorkerId == worker ? Cpu(worker) - cpuWorker : TimeSpan.Zero)).TotalSeconds;
         if (live == null) Check(name + " Off sends no live windows", whisper.LiveRequests == requestsBefore && report.Updates.Count == 0 && !preview.IsVisible);
         return report;
@@ -99,7 +99,7 @@ internal static partial class Program
     static void Print(TakeReport report)
     {
         var gaps = report.Updates.Zip(report.Updates.Skip(1), (a, b) => b.Ms - a.Ms).OrderBy(x => x).ToList();
-        Console.WriteLine($"LIVE {report.Name} mode={report.Mode} audio={report.AudioMs:F0}ms updatesBeforeEnd={report.UpdatesBeforeEnd} first={report.FirstUpdateMs:F0}ms medianGap={(gaps.Count > 0 ? gaps[gaps.Count / 2] : 0):F0}ms windows={report.Windows} stopDrain={report.StopMs:F0}ms final={report.FinalMs:F0}ms cpu={report.CpuSeconds:F1}s peakApp={report.PeakAppBytes / 1048576}MB peakWorker={report.PeakWorkerBytes / 1048576}MB failedAt={report.FailedAtMs:F0}");
+        Console.WriteLine($"LIVE {report.Name} mode={report.Mode} audio={report.AudioMs:F0}ms updatesBeforeEnd={report.UpdatesBeforeEnd} first={report.FirstUpdateMs:F0}ms firstWindowLate={report.FirstWindowLateMs:F0}ms medianGap={(gaps.Count > 0 ? gaps[gaps.Count / 2] : 0):F0}ms windows={report.Windows} stopDrain={report.StopMs:F0}ms final={report.FinalMs:F0}ms cpu={report.CpuSeconds:F1}s peakApp={report.PeakAppBytes / 1048576}MB peakWorker={report.PeakWorkerBytes / 1048576}MB failedAt={report.FailedAtMs:F0}");
         foreach (var update in report.Updates.Take(4).Concat(report.Updates.Count > 4 ? [report.Updates[^1]] : [])) Console.WriteLine($"  {update.Ms,7:F0}ms {update.Text}");
         Console.WriteLine($"  final: {report.Final}");
     }
@@ -143,6 +143,9 @@ internal static partial class Program
                 Check(name + " final pass reused the warm worker", whisper.LastMetrics.Reused);
                 if (report.Mode != LiveTextModes.Off) {
                     Check(name + " preview updated before the narration ended", report.UpdatesBeforeEnd >= 3 && report.FirstUpdateMs > 0 && report.FirstUpdateMs < 4000);
+                    // W4a: the loop asks every LiveSession.CheckMs (one recorder block), so the first window starts at most
+                    // two blocks after it was due, 600 ms after speech started (asking every 250 ms let it slip 280 ms here).
+                    Check(name + " the first live window came within 200 ms of audio of being due", report.FirstWindowLateMs is >= 0 and <= 200);
                     Check(name + " live windows were bounded", report.Windows > 0 && report.Windows <= report.AudioMs / 1000 + 1);
                     Check(name + " stop drained live work promptly", report.StopMs < 3000);
                     Check(name + " preview cleared after the take", !preview.IsVisible && preview.Shown == "");
