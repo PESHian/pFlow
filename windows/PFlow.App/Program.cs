@@ -39,7 +39,8 @@ internal sealed partial class Program : Application
     string triggerSource = "key";
     // The Live text mode the current take read when it began.
     string takeMode = LiveTextModes.Off;
-    readonly Mutex single = new(true, "Local\\pFlow-by-Pesh-Windows", out _);
+    // W6: the release and pFlow Dev each hold their own lock (AppIdentity), so a dev build runs beside the installed pFlow.
+    readonly Mutex single = new(true, ThisCopy.Identity.InstanceLock, out _);
     [STAThread] public static int Main(string[] args)
     {
         if (InstalledCopies.RunsFromPackage(Environment.ProcessPath ?? "")) { MessageBox.Show("Install pFlow first: double-click pFlow Setup.", "pFlow by Pesh"); return 0; }
@@ -56,7 +57,7 @@ internal sealed partial class Program : Application
     void Start(string[] args)
     {
         try {
-            string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "pFlow");
+            string directory = ThisCopy.DataDirectory;
             StaleCopies.RepointRunKey(); StaleCopies.ListenForNewerCopy(() => Dispatcher.InvokeAsync(Quit));
             StaleCopies.ListenForOpenSettings(() => Dispatcher.InvokeAsync(OpenSettings)); StaleCopies.ListenForUninstall(() => Dispatcher.InvokeAsync(QuitForUninstall));
             _ = Task.Run(Uninstaller.Register);
@@ -96,7 +97,7 @@ internal sealed partial class Program : Application
             menu.Items.Add(enabled); menu.Items.Add(TrayMenu.Cancel, null, (_, _) => Dispatcher.Invoke(Cancel));
             menu.Items.Add(TrayMenu.Quit, null, (_, _) => Dispatcher.Invoke(Quit));
             trayIcon = TrayIcon.Current();
-            tray = new Forms.NotifyIcon { Icon = trayIcon, Text = "pFlow by Pesh", Visible = true, ContextMenuStrip = menu };
+            tray = new Forms.NotifyIcon { Icon = trayIcon, Text = ThisCopy.Identity.DisplayName, Visible = true, ContextMenuStrip = menu };
             // The frame follows the taskbar: a DPI or theme change picks the icon again.
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(RefreshTrayIcon);
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(RefreshTrayIcon);

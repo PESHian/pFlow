@@ -66,6 +66,11 @@ internal static partial class Program
             try { application.InstallUpdateInJob(offer, new Progress<double>(), CancellationToken.None, root, Path.Combine(blocked,"job")).GetAwaiter().GetResult(); }
             catch (IOException) { refused = true; }
             Check("folder failure restores dictation and permits another update", refused && application.CanUpdate && hook.Enabled == store.Preferences.Enabled);
+            // W6: this harness is pFlow Dev, which never installs an update (so never writes into the installed pFlow's folder).
+            bool devRefused = false;
+            try { application!.InstallUpdate(offer, new Progress<double>(), CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (InvalidOperationException error) when (error.Message == AppIdentity.DevUpdate) { devRefused = true; }
+            Check("pFlow Dev refuses to install an update before it downloads or writes anything", ThisCopy.Identity == AppIdentity.Dev && devRefused && application!.CanUpdate && hook.Enabled == store.Preferences.Enabled);
             File.Delete(blocked); hook.Enabled = false;
             string job = Path.Combine(blocked, "fictional-job"); Directory.CreateDirectory(job);
             File.WriteAllText(Path.Combine(job, "error.txt"), "Fictional PowerShell compiler failure.\n" + new string('x', 20000));

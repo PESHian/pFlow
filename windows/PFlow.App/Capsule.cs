@@ -22,20 +22,20 @@ internal sealed class Capsule : Window
     public event Action? OpenHistory;
     public Func<double>? AudioLevel;
     public IntPtr Handle => new WindowInteropHelper(this).Handle;
-    /// Superwhisper's recording pill as measured on Windows (W028): 62 x 34 DIP outside its 1 px outline, fully round.
-    internal const double CapsuleWidth = 62, CapsuleHeight = 34, OutlineOpacity = .65;
-    /// Superwhisper's pill material: no blur or system backdrop (its window has none), a near-black fill at 86%
-    /// (measured over white and over dark grey: #121212, alpha 220), so what is behind shows through a little.
-    internal static readonly Color Fill = Color.FromArgb(220, 0x12, 0x12, 0x12);
-    /// The waveform's room inside the outline: 30 x 16 DIP, about Superwhisper's (22 x 16) with a little more width.
-    internal static readonly Thickness WavePadding = new(15, 8, 15, 8);
+    /// The Mac's capsule (W1, RecordingHUDView.capsuleSize): 70 x 22 DIP, fully round, its 1 px outline inside that.
+    internal const double CapsuleWidth = Waveform.CapsuleWidth, CapsuleHeight = Waveform.CapsuleHeight, OutlineOpacity = Waveform.OutlineOpacity;
+    /// The waveform box, 46 x 14 DIP, centred inside the outline.
+    internal static readonly Thickness WavePadding = new((CapsuleWidth - 2 - Waveform.BoxWidth) / 2, (CapsuleHeight - 2 - Waveform.BoxHeight) / 2, (CapsuleWidth - 2 - Waveform.BoxWidth) / 2, (CapsuleHeight - 2 - Waveform.BoxHeight) / 2);
+    /// Windows' "Transparency effects" (Personalize EnableTransparency; on unless it says 0) and "Animation effects"
+    /// (SystemParameters.ClientAreaAnimation, as LivePreview reads it), read each time the capsule shows. Tests replace them.
+    internal static Func<bool> TransparencyEffects = TransparencyOn, AnimationEffects = () => SystemParameters.ClientAreaAnimation;
     internal Border Shell => shell;
     internal WaveView Wave => wave;
     public Capsule(StateStore store)
     {
         this.store = store; Width = CapsuleWidth; Height = CapsuleHeight; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
         AllowsTransparency = true; Background = Brushes.Transparent; ShowInTaskbar = false; ShowActivated = false; Topmost = true;
-        shell = new Border { CornerRadius = new CornerRadius(CapsuleHeight / 2), BorderThickness = new Thickness(1), Padding = new Thickness(0), Background = new SolidColorBrush(Fill) };
+        shell = new Border { CornerRadius = new CornerRadius(CapsuleHeight / 2), BorderThickness = new Thickness(1), Padding = new Thickness(0) };
         wave = new WaveView { IsHitTestVisible = false };
         var template = new ControlTemplate(typeof(Button));
         var surface = new FrameworkElementFactory(typeof(Border)); surface.SetValue(Border.BackgroundProperty, Brushes.Transparent); surface.SetValue(Border.PaddingProperty, new Thickness(WavePadding.Left, WavePadding.Top, WavePadding.Right, WavePadding.Bottom));
@@ -94,7 +94,8 @@ internal sealed class Capsule : Window
     }
     void SyncAnimation()
     {
-        bool animate = IsVisible && (wave.Active || wave.Processing);
+        // With Windows' animations off the sweep rests, so processing needs no frames at all.
+        bool animate = IsVisible && (wave.Active || wave.Processing && wave.Animate);
         if (animate == rendering) return;
         rendering = animate;
         if (animate) { lastFrame = Stopwatch.GetTimestamp(); CompositionTarget.Rendering += Frame; }
@@ -105,16 +106,29 @@ internal sealed class Capsule : Window
         long now = Stopwatch.GetTimestamp(); double seconds = Stopwatch.GetElapsedTime(lastFrame, now).TotalSeconds; lastFrame = now;
         wave.Advance(AudioLevel?.Invoke() ?? 0, store.Preferences.Waveform, seconds);
     }
-    /// Superwhisper's glass in every theme (a near-black fill at 86%, no blur), a 1 px outline in the accent at 65%
-    /// (the owner's rule: the accent, never white), the waveform in the palette's ink, both lifted when too dark
-    /// for black (PeshTheme.OnBlack); the same in every phase.
+    /// The same look in every theme and phase: the fill (Waveform.CapsuleFill), a 1 px outline in the person's palette at
+    /// 65% as the Mac draws it, and the waveform in the palette, both lifted when a colour is too dark for the dark
+    /// capsule (PeshTheme.OnBlack; never white).
     public void ApplyTheme()
     {
-        shell.Background = new SolidColorBrush(Fill);
-        shell.BorderBrush = new SolidColorBrush(PeshTheme.OnBlack((Color)ColorConverter.ConvertFromString("#" + store.Preferences.Accent))) { Opacity = OutlineOpacity };
+        Refill();
+        var outline = PeshTheme.OnBlack(PeshTheme.Gradient(store.Preferences)); outline.Opacity = OutlineOpacity; shell.BorderBrush = outline;
         wave.Color = PeshTheme.OnBlack(PeshTheme.Gradient(store.Preferences));
     }
-    internal void Reveal() { Show(); Place(); Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Place())); SyncAnimation(); }
+    /// The fill for Windows' "Transparency effects" right now; the brush is kept while the colour stays the same.
+    void Refill()
+    {
+        var (a, r, g, b) = Waveform.CapsuleFill(TransparencyEffects()); var fill = Color.FromArgb(a, r, g, b);
+        if (shell.Background is not SolidColorBrush current || current.Color != fill) shell.Background = new SolidColorBrush(fill);
+    }
+    static bool TransparencyOn()
+    {
+        try {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            return key?.GetValue("EnableTransparency") is not int on || on != 0;
+        } catch (Exception error) when (error is System.Security.SecurityException or IOException or UnauthorizedAccessException) { return true; }
+    }
+    internal void Reveal() { Refill(); Show(); Place(); Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Place())); SyncAnimation(); }
     void HideControl() { Hide(); SyncAnimation(); }
     public void Set(Phase phase, string? detail = null)
     {
@@ -122,6 +136,10 @@ internal sealed class Capsule : Window
         wave.Active = phase is Phase.Recording or Phase.Continuous;
         if (wave.Active && !wasActive) wave.Reset();
         wave.Processing = phase is Phase.Processing or Phase.Inserting;
+        wave.Animate = AnimationEffects();
+        // The Mac's sweep has no shadow; both waveform styles do.
+        wave.Effect = wave.Processing ? null : wave.Shadow;
+        wave.InvalidateVisual();
         canToggle = !wave.Processing;
         System.Windows.Automation.AutomationProperties.SetName(this, "pFlow " + phase);
         System.Windows.Automation.AutomationProperties.SetHelpText(this, detail ?? phase.ToString());
@@ -136,46 +154,23 @@ internal sealed class WaveView : PeshDrawing
     internal long Frames { get; private set; }
     public Brush Color { get => Ink; set => Ink = value; }
     public bool Active, Processing;
-    double sweep;
+    /// Windows' "Animation effects": off, the sweep rests in the middle.
+    public bool Animate = true;
+    internal readonly System.Windows.Media.Effects.DropShadowEffect Shadow = WaveformDrawing.Shadow();
+    double sweepSeconds;
     string style = "wave";
-    public void Reset() { Motion.Reset(); sweep = 0; InvalidateVisual(); }
+    public void Reset() { Motion.Reset(); sweepSeconds = 0; InvalidateVisual(); }
     public void Advance(double level, string style, double seconds)
     {
-        Frames++; Motion.Advance(Active ? level : 0, seconds); this.style = style; sweep += Math.Clamp(seconds, 0, .25) * 2.6; InvalidateVisual();
+        Frames++; Motion.Advance(Active ? level : 0, seconds); this.style = style; sweepSeconds += Math.Clamp(seconds, 0, .25); InvalidateVisual();
     }
+    /// The Mac's capsule drawing (W1): the processing sweep, or the newest levels that fit the box in the person's
+    /// style, by the routine the Settings picker uses (WaveformDrawing).
     protected override void OnRender(DrawingContext dc)
     {
         if (ActualWidth <= 0 || ActualHeight <= 0) return;
         var ink = CanvasInk(ActualWidth, ActualHeight);
-        if (Processing) {
-            double length = ActualWidth * .32, x = (ActualWidth - length) * (1 - Math.Cos(sweep)) / 2, y = ActualHeight / 2;
-            dc.DrawLine(new Pen(ink, 2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, new Point(x, y), new Point(x + length, y)); return;
-        }
-        var levels = Motion.Levels(); double mid = ActualHeight / 2, peak = Math.Max(.25, levels.Max());
-        // 0..1 of the take's own loudest moment, eased so quiet sounds still show and loud ones do not all max out.
-        double Height(double value) => Math.Pow(Math.Clamp(value / peak, 0, 1), 1.4);
-        if (style == "lines") {
-            // One thin line through the latest levels, swinging up and down around the middle (an oscilloscope trace).
-            int count = Math.Clamp((int)(ActualWidth / 2), 2, levels.Length); double step = ActualWidth / (count - 1), swing = mid - 1;
-            var trace = new StreamGeometry();
-            using (var path = trace.Open()) {
-                for (int i = 0; i < count; i++) {
-                    var point = new Point(i * step, mid + (i % 2 == 0 ? -1 : 1) * Height(levels[levels.Length - count + i]) * swing);
-                    if (i == 0) path.BeginFigure(point, false, false); else path.LineTo(point, true, true);
-                }
-            }
-            trace.Freeze();
-            dc.DrawGeometry(null, new Pen(ink, 1.25) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, trace); return;
-        }
-        // The default: Superwhisper's bars, 2 DIP wide with 2 DIP gaps, as many as fit up to seven (Superwhisper shows six), each as tall as
-        // the voice was at that moment, in the theme's gradient. Silence is a row of 2 x 2 dots.
-        int bars = Math.Clamp((int)((ActualWidth + Gap) / (BarWidth + Gap)), 1, Math.Min(MostBars, levels.Length));
-        double left = Math.Round((ActualWidth - (bars * (BarWidth + Gap) - Gap)) / 2);
-        for (int i = 0; i < bars; i++) {
-            double h = Math.Round(Math.Max(BarWidth, Height(levels[levels.Length - bars + i]) * ActualHeight) / 2) * 2;
-            dc.DrawRoundedRectangle(ink, null, new Rect(left + i * (BarWidth + Gap), mid - h / 2, BarWidth, h), 1, 1);
-        }
+        if (Processing) { WaveformDrawing.Sweep(dc, ActualWidth, ActualHeight, Waveform.SweepAngle(sweepSeconds, Animate), ink); return; }
+        WaveformDrawing.Draw(dc, style, Waveform.Fit(Motion.Levels(), ActualWidth), ActualWidth, ActualHeight, ink);
     }
-    internal const double BarWidth = 2, Gap = 2;
-    internal const int MostBars = 7;
 }

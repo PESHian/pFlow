@@ -48,7 +48,7 @@ internal sealed class LivePreview : Window
         SizeToContent = SizeToContent.Height;
 
         mark = new Image { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-        try { mark.Source = new BitmapImage(new Uri("pack://application:,,,/pFlow;component/Assets/PeshMark.png")); } catch { mark.Visibility = Visibility.Collapsed; }
+        try { mark.Source = new BitmapImage(ThisCopy.Resource("Assets/PeshMark.png")); } catch { mark.Visibility = Visibility.Collapsed; }
         dot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
         dot.SetResourceReference(Border.BackgroundProperty, "PeshRecording");
         caption = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };

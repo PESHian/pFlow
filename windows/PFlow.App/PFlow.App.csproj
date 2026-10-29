@@ -6,6 +6,14 @@
     <AssemblyName>pFlow</AssemblyName><Product>pFlow</Product><Company>Pesh</Company><Version>0.1.28</Version><ApplicationIcon>Assets/Pesh.ico</ApplicationIcon><ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
+  <!-- W6: a build is pFlow (the release) only when the package build asks for it with PFlowRelease=true
+       (scripts/build-windows.ps1 -Release). Every other build, Debug or Release, is pFlow Dev: pFlowDev.exe, its data in
+       %LOCALAPPDATA%\pFlow Dev, its own lock, signals and Run value, so it never touches the installed pFlow.
+       PFlow.Core AppIdentity holds both sets of names; the app reads which one it is from PFlowIdentity, and
+       scripts/package-universal.py refuses any payload whose pFlow.dll does not say release. -->
+  <PropertyGroup Condition="'$(PFlowRelease)' == 'true'"><PFlowIdentity>release</PFlowIdentity></PropertyGroup>
+  <PropertyGroup Condition="'$(PFlowRelease)' != 'true'"><PFlowIdentity>dev</PFlowIdentity><AssemblyName>pFlowDev</AssemblyName><Product>pFlow Dev</Product><AssemblyTitle>pFlow Dev</AssemblyTitle></PropertyGroup>
+  <ItemGroup><AssemblyMetadata Include="PFlowIdentity" Value="$(PFlowIdentity)" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../PFlow.Core/PFlow.Core.csproj" />
     <Content Include="../scripts/update-install.ps1;../scripts/install-windows.ps1;../scripts/WindowsArchitecture.ps1" Link="Update/%(Filename)%(Extension)"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Resource Include="Assets/PeshMark.png" /><Resource Include="Assets/Pesh.ico" /><Resource Include="Assets/TrayOnDark.ico" /><Resource Include="Assets/TrayOnLight.ico" />

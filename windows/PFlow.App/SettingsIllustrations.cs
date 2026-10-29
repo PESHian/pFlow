@@ -16,32 +16,32 @@ internal abstract class PeshDrawing : FrameworkElement
     }
 }
 
-// The Mac preview samples and colors, drawn at the current Windows display scale.
-internal sealed class WaveformPreview(string style) : PeshDrawing
+// The Appearance picker (W1): the Mac's sample levels at 100 x 20, drawn by the capsule's own routine
+// (WaveformDrawing) in the app's palette, with the Mac's shadow.
+internal sealed class WaveformPreview : PeshDrawing
 {
-    static readonly double[] levels = [.02, .05, .12, .24, .38, .24, .14, .07, .16, .29, .46, .33, .20, .10, .16, .28, .40, .29, .16, .08, .13, .23, .15, .07, .02];
+    readonly string style;
+    public WaveformPreview(string style) { this.style = style; Effect = WaveformDrawing.Shadow(); }
+    protected override void OnRender(DrawingContext dc)
+    {
+        if (ActualWidth <= 0 || ActualHeight <= 0) return;
+        WaveformDrawing.Draw(dc, style, Waveform.PreviewLevels, ActualWidth, ActualHeight, CanvasInk(ActualWidth, ActualHeight));
+    }
+}
+
+// The small six-bar mark beside the pFlow title in Settings: a logo, not a waveform view, so it keeps its own drawing.
+internal sealed class HeaderMark : PeshDrawing
+{
+    static readonly double[] samples = [.16, .55, .95, .65, .9, .35];
     protected override void OnRender(DrawingContext dc)
     {
         double width = ActualWidth, mid = ActualHeight / 2;
         if (width <= 0 || mid <= 0) return;
         var ink = CanvasInk(width, ActualHeight);
-        double[] samples = width < 40 ? [.16, .55, .95, .65, .9, .35] : levels;
         double step = width / samples.Length;
         double amplitude(double value) => Math.Pow(Math.Clamp(value / Math.Max(.25, samples.Max()), 0, 1), 1.6) * mid * .9;
-        if (style == "lines") {
-            var pen = new Pen(ink, Math.Min(2, step * .6)) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-            for (int i = 0; i < samples.Length; i++) { double x = (i + .5) * step, height = Math.Max(.6, amplitude(samples[i])); dc.DrawLine(pen, new Point(x, mid - height), new Point(x, mid + height)); }
-            return;
-        }
-        var points = samples.Select((value, i) => new Point((i + .5) * step, mid - amplitude(value))).ToArray();
-        var shape = new StreamGeometry();
-        using (var path = shape.Open()) {
-            path.BeginFigure(new Point(0, mid), true, true);
-            for (int i = 0; i < points.Length; i++) { var next = i + 1 < points.Length ? points[i + 1] : new Point(width, mid); path.QuadraticBezierTo(points[i], new Point((points[i].X + next.X) / 2, (points[i].Y + next.Y) / 2), true, false); }
-            path.LineTo(new Point(width, mid), true, false);
-            for (int i = points.Length - 1; i >= 0; i--) { var point = new Point(points[i].X, 2 * mid - points[i].Y); var next = i > 0 ? new Point(points[i - 1].X, 2 * mid - points[i - 1].Y) : new Point(0, mid); path.QuadraticBezierTo(point, new Point((point.X + next.X) / 2, (point.Y + next.Y) / 2), true, false); }
-        }
-        dc.DrawGeometry(ink, new Pen(new SolidColorBrush(Color.FromArgb(128, 0, 0, 0)), .75), shape);
+        var pen = new Pen(ink, Math.Min(2, step * .6)) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+        for (int i = 0; i < samples.Length; i++) { double x = (i + .5) * step, height = Math.Max(.6, amplitude(samples[i])); dc.DrawLine(pen, new Point(x, mid - height), new Point(x, mid + height)); }
     }
 }
 

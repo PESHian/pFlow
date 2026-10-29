@@ -26,9 +26,9 @@ internal sealed partial class SettingsWindow : Window
         Title = "pFlow by Pesh"; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var area = SystemParameters.WorkArea; double availableWidth = Math.Max(240, area.Width - 32), availableHeight = Math.Max(240, area.Height - 32);
         Width = Math.Min(460, availableWidth); Height = Math.Min(740, availableHeight); MinWidth = Math.Min(420, availableWidth); MinHeight = Math.Min(420, availableHeight);
-        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/pFlow;component/Assets/Pesh.ico"));
+        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(ThisCopy.Resource("Assets/Pesh.ico"));
         FontFamily = new FontFamily("Segoe UI"); FontSize = 13; UseLayoutRounding = true;
-        Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(new Uri("/pFlow;component/SettingsStyles.xaml", UriKind.Relative)));
+        Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(ThisCopy.Component("SettingsStyles.xaml")));
         var canvas = new Grid(); canvas.SetResourceReference(Grid.BackgroundProperty, "PeshBackground"); var glow = new Border { IsHitTestVisible = false }; glow.SetResourceReference(Border.BackgroundProperty, "PeshGlow");
         var blend = new Border { IsHitTestVisible = false }; blend.SetResourceReference(Border.BackgroundProperty, "PeshGlowSecondary");
         canvas.Children.Add(glow); canvas.Children.Add(blend); canvas.Children.Add(page); Content = canvas;
@@ -103,8 +103,8 @@ internal sealed partial class SettingsWindow : Window
     static UIElement Header()
     {
         var header = new StackPanel { Margin = new Thickness(0, 4, 0, 24) }; var row = new DockPanel();
-        var mark = new WaveformPreview("lines") { Width = 24, Height = 24, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(mark, Dock.Right); row.Children.Add(mark);
-        var pig = new Image { Width = 62, Height = 62, Margin = new Thickness(0, 0, 12, 0), Source = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/pFlow;component/Assets/PeshMark.png")) }; DockPanel.SetDock(pig, Dock.Left); row.Children.Add(pig);
+        var mark = new HeaderMark { Width = 24, Height = 24, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(mark, Dock.Right); row.Children.Add(mark);
+        var pig = new Image { Width = 62, Height = 62, Margin = new Thickness(0, 0, 12, 0), Source = new System.Windows.Media.Imaging.BitmapImage(ThisCopy.Resource("Assets/PeshMark.png")) }; DockPanel.SetDock(pig, Dock.Left); row.Children.Add(pig);
         var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; identity.Children.Add(new TextBlock { Text = "pFlow", FontSize = 32, FontWeight = FontWeights.Bold });
         var by = new TextBlock { Text = "B Y  P E S H", FontSize = 10, FontFamily = new FontFamily("Consolas"), Margin = new Thickness(2, 1, 0, 0) }; by.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); identity.Children.Add(by); row.Children.Add(identity); header.Children.Add(row);
         var line = new Border { Height = 2, CornerRadius = new CornerRadius(1), Margin = new Thickness(0, 18, 0, 0) }; line.SetResourceReference(Border.BackgroundProperty, "PeshGradient"); header.Children.Add(line); return header;
@@ -238,7 +238,7 @@ internal sealed partial class SettingsWindow : Window
         p.Children.Add(Text($"Microphone devices: {WaveRecorder.waveInGetNumDevs()}. Windows microphone access must allow desktop apps."));
         p = Section(root, "General");
         using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-            Check(p, "Launch pFlow when I sign in", run?.GetValue("pFlow by Pesh") != null, SetStartup);
+            Check(p, "Launch pFlow when I sign in", run?.GetValue(ThisCopy.Identity.RunValue) != null, SetStartup);
         p = Section(root, "Updates"); p.Children.Add(Text("pFlow " + UpdateWindow.CurrentVersion + " · " + whisper.EngineDescription));
         p.Children.Add(Button("Check for updates", () => this.checkUpdates?.Invoke()));
         p.Children.Add(Text("Checks GitHub only when you ask. Settings and History are kept during updates."));
@@ -252,7 +252,7 @@ internal sealed partial class SettingsWindow : Window
     void SetStartup(bool enabled)
     {
         using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-        if (enabled) key.SetValue("pFlow by Pesh", "\"" + Environment.ProcessPath + "\""); else key.DeleteValue("pFlow by Pesh", false);
+        if (enabled) key.SetValue(ThisCopy.Identity.RunValue, "\"" + Environment.ProcessPath + "\""); else key.DeleteValue(ThisCopy.Identity.RunValue, false);
     }
     string? Blocked() => busy() ? "Finish or cancel dictation first." : null;
     UIElement Dictionary()

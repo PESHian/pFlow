@@ -26,7 +26,8 @@ try {
 } finally { $zip.Dispose() }
 if (!(Test-Path "$dist\engine\pflow-whisper.exe") -or (Get-ChildItem "$dist\Licenses" -File).Count -lt 9) { throw 'Incomplete released engine baseline.' }
 # Publish does not erase unrelated engine/license files already in the folder.
-dotnet publish "$root\PFlow.App" -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -o $dist
+# These payloads are what the package is made from, so this is the release build (W6: PFlowRelease, PFlow.App.csproj).
+dotnet publish "$root\PFlow.App" -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -p:PFlowRelease=true -o $dist
 if ($LASTEXITCODE) { throw 'Windows app build failed.' }
 Copy-Item "$PSScriptRoot\install-windows.ps1","$PSScriptRoot\WindowsArchitecture.ps1" $dist
 Assert-PFlowArchitecture $dist $Architecture

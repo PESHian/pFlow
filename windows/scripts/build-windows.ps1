@@ -1,4 +1,6 @@
-param([switch]$UseBundledEngine, [ValidateSet('arm64','x64','x86')][string]$Architecture)
+# -Release builds pFlow, the copy Setup installs (only for packaging); without it the build is pFlow Dev (pFlowDev.exe,
+# its data in %LOCALAPPDATA%\pFlow Dev), which never touches the installed pFlow. PFlow.App.csproj, PFlow.Core AppIdentity.
+param([switch]$UseBundledEngine, [ValidateSet('arm64','x64','x86')][string]$Architecture, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $root = Split-Path $PSScriptRoot -Parent
@@ -38,12 +40,15 @@ if ($arch -eq 'x64' -and !(Test-Path "$engine\pflow-whisper-avx2.exe")) { throw 
 if ($arch -ne 'x86' -and !(Test-Path "$root\text-engine\$rid\llama-completion.exe")) { & "$PSScriptRoot\prepare-text-engine.ps1" -Architecture $arch }
 dotnet run --project "$root\PFlow.Tests" -c Release
 if ($LASTEXITCODE) { throw 'Core checks failed.' }
-dotnet publish "$root\PFlow.App" -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -o "$root\dist\$rid"
+if (Test-Path "$root\dist\$rid") { Get-ChildItem "$root\dist\$rid" -Filter 'pFlow*.*' -File | Where-Object { $_.Name -match '^pFlow(Dev)?\.(exe|dll|deps\.json|runtimeconfig\.json)$' } | Remove-Item -Force }
+if ($Release) { dotnet publish "$root\PFlow.App" -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -p:PFlowRelease=true -o "$root\dist\$rid" }
+else { dotnet publish "$root\PFlow.App" -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -o "$root\dist\$rid" }
 if ($LASTEXITCODE) { throw 'Windows app build failed.' }
 Copy-Item "$engine\*" "$root\dist\$rid\engine" -Force
 Copy-Item "$PSScriptRoot\install-windows.ps1","$PSScriptRoot\WindowsArchitecture.ps1" "$root\dist\$rid"
-Assert-PFlowArchitecture "$root\dist\$rid" $arch
+$app, $name = if ($Release) { 'pFlow.exe', 'pFlow' } else { 'pFlowDev.exe', 'pFlow Dev' }
+Assert-PFlowArchitecture "$root\dist\$rid" $arch -App $app
 # Windows shows these as the app and publisher in Task Manager, startup apps and file details.
-$label = [Diagnostics.FileVersionInfo]::GetVersionInfo("$root\dist\$rid\pFlow.exe")
-if ($label.ProductName -ne 'pFlow' -or $label.FileDescription -ne 'pFlow' -or $label.CompanyName -ne 'Pesh') { throw "Unexpected public app labels: $($label.ProductName) / $($label.FileDescription) / $($label.CompanyName)." }
-Write-Output "Published $root\dist\$rid"
+$label = [Diagnostics.FileVersionInfo]::GetVersionInfo("$root\dist\$rid\$app")
+if ($label.ProductName -ne $name -or $label.FileDescription -ne $name -or $label.CompanyName -ne 'Pesh') { throw "Unexpected app labels: $($label.ProductName) / $($label.FileDescription) / $($label.CompanyName)." }
+Write-Output "Published $(if ($Release) { 'pFlow (release)' } else { 'pFlow Dev' }) $root\dist\$rid"
