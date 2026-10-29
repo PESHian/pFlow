@@ -29,14 +29,35 @@ internal static partial class Program
     /// Word-level edit distance over the reference length.
     static double WordErrorRate(string hypothesis, string reference)
     {
+        int words = Words(reference).Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+        if (words == 0) return Words(hypothesis).Length == 0 ? 0 : 1;
+        return (double)WordDistance(hypothesis, reference) / words;
+    }
+
+    /// Word-level edit distance: words inserted, dropped or changed.
+    static int WordDistance(string hypothesis, string reference)
+    {
         var h = Words(hypothesis).Split(' ', StringSplitOptions.RemoveEmptyEntries); var r = Words(reference).Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (r.Length == 0) return h.Length == 0 ? 0 : 1;
         var row = Enumerable.Range(0, h.Length + 1).ToArray();
         for (int i = 1; i <= r.Length; i++) {
             int previous = row[0]; row[0] = i;
             for (int j = 1; j <= h.Length; j++) { int current = row[j]; row[j] = Math.Min(Math.Min(row[j] + 1, row[j - 1] + 1), previous + (r[i - 1] == h[j - 1] ? 0 : 1)); previous = current; }
         }
-        return (double)row[h.Length] / r.Length;
+        return row[h.Length];
+    }
+
+    /// Live typing types only the words two updates in a row agree on (LiveStableText, as Type mode does). The most
+    /// words any such agreed text has that `text` does not have at the same places: typed words that were wrong.
+    static int TypedOff(IReadOnlyList<string> transcripts, string text)
+    {
+        int most = 0;
+        foreach (string agreed in transcripts.Zip(transcripts.Skip(1), LiveStableText.Agreed)) {
+            var words = Words(agreed).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0) continue;
+            string head = string.Join(" ", Words(text).Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(words.Length));
+            most = Math.Max(most, WordDistance(agreed, head));
+        }
+        return most;
     }
 
     /// --wer files=a.wav,b.wav [model=<id>] label=name: the finished-text pass alone (no live feed), one
@@ -96,7 +117,8 @@ internal static partial class Program
             for (int repeat = 1; repeat <= int.Parse(SpeedOption("takes", "2")); repeat++)
             foreach (string mode in SpeedOption("modes", LiveTextModes.TypeInApp).Split(',')) {
                 take++;
-                var report = await FeedTake($"{label}-{audio}-{mode}-{take}", audio, mode, false, whisper, store, preview, capsule);
+                var transcripts = new List<string>();
+                var report = await FeedTake($"{label}-{audio}-{mode}-{take}", audio, mode, false, whisper, store, preview, capsule, typed: transcripts.Add);
                 timing.Clear();
                 var final = Stopwatch.StartNew();
                 var prepared = await pipeline.Prepare(Path.Combine(root, audio), report.AudioMs / 1000, directory, (_, _) => { }, CancellationToken.None);
@@ -114,6 +136,9 @@ internal static partial class Program
                     ["peakAppMB"] = report.PeakAppBytes / 1048576, ["peakWorkerMB"] = report.PeakWorkerBytes / 1048576,
                     ["workerHeartbeats"] = whisper.WorkerHeartbeats, ["liveTooSlowMs"] = Math.Round(report.TooSlowAtMs),
                     ["final"] = report.Final, ["wordErrorRate"] = Math.Round(WordErrorRate(report.Final, reference), 4),
+                    ["firstText"] = report.Updates.Count > 0 ? report.Updates[0].Text : "", ["transcripts"] = transcripts.Count,
+                    ["typedOffFinal"] = TypedOff(transcripts, report.Final), ["typedOffReference"] = TypedOff(transcripts, reference),
+                    ["agreed"] = transcripts.Zip(transcripts.Skip(1), LiveStableText.Agreed).Where(text => text.Length > 0).Distinct().ToList(),
                     ["lastWordKept"] = Words(report.Final).Split(' ').LastOrDefault() == Words(reference).Split(' ').LastOrDefault(),
                 });
                 Console.WriteLine("SPEED " + JsonSerializer.Serialize(rows[^1]));
