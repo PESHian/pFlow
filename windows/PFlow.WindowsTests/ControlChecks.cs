@@ -27,7 +27,7 @@ internal static partial class Program
                 var preferences = new Preferences { Theme = theme, Palette = palette, Accent = accent, CustomAccent = accent };
                 var box = new CheckBox { Content = "Fictional setting", IsChecked = false };
                 var window = new Window { Width = 380, Height = 110, Content = box };
-                window.Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(new Uri("/pFlow;component/SettingsStyles.xaml", UriKind.Relative)));
+                window.Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(ThisCopy.Component("SettingsStyles.xaml")));
                 PeshTheme.Apply(window, preferences);
                 try {
                     window.Show(); window.UpdateLayout(); Drain();

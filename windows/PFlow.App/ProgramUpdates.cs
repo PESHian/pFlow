@@ -14,11 +14,13 @@ internal sealed partial class Program
         if (updateWindow != null) { updateWindow.Activate(); return; }
         updateWindow = new UpdateWindow(store.Preferences, () => CanUpdate, InstallUpdate); updateWindow.Closed += (_, _) => updateWindow = null; updateWindow.Show();
     }
-    async Task InstallUpdate(UpdateOffer offer, IProgress<double> progress, CancellationToken cancel)
+    internal async Task InstallUpdate(UpdateOffer offer, IProgress<double> progress, CancellationToken cancel)
     {
         if (!CanUpdate) throw new InvalidOperationException("Finish dictation and text insertion before updating.");
-        string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "pFlow");
-        if (!string.Equals(Path.GetFullPath(Environment.ProcessPath!), Path.Combine(installed, "pFlow.exe"), StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Install pFlow with Install.cmd once before using in-app updates.");
+        // W6: pFlow Dev never installs an update, so it can never write into the installed pFlow's folder.
+        if (!ThisCopy.Identity.InstallsUpdates || ThisCopy.Identity.InstallRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)) is not { } installed)
+            throw new InvalidOperationException(AppIdentity.DevUpdate);
+        if (!string.Equals(Path.GetFullPath(Environment.ProcessPath!), Path.Combine(installed, ThisCopy.Identity.Executable), StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Install pFlow with Install.cmd once before using in-app updates.");
         string job = Path.Combine(store.DirectoryPath, "Updates", Guid.NewGuid().ToString("N"));
         await InstallUpdateInJob(offer, progress, cancel, installed, job);
     }
@@ -107,12 +109,12 @@ internal sealed class UpdateWindow : Window
         this.canInstall = canInstall; this.install = install;
         this.check = check ?? (async token => { using var client = new UpdateClient(); return await client.Check(Target, CurrentVersion, token); });
         Title = "pFlow updates"; Width = 400; Height = 260; ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(new Uri("/pFlow;component/SettingsStyles.xaml", UriKind.Relative)));
+        Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(ThisCopy.Component("SettingsStyles.xaml")));
         var body = new StackPanel { Margin = new Thickness(24) }; body.Children.Add(new TextBlock { Text = "pFlow " + CurrentVersion, FontSize = 22, FontWeight = FontWeights.SemiBold });
         message.Text = "Check GitHub for a newer release. Checks run only when you ask."; body.Children.Add(message); body.Children.Add(progress); body.Children.Add(action); Content = body;
         PeshTheme.Apply(this, preferences);
         SetResourceReference(BackgroundProperty, "PeshBackground"); SetResourceReference(ForegroundProperty, "PeshText");
-        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/pFlow;component/Assets/Pesh.ico"));
+        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(ThisCopy.Resource("Assets/Pesh.ico"));
         action.Click += async (_, _) => await Run();
         timer = new(TimeSpan.FromMilliseconds(250), System.Windows.Threading.DispatcherPriority.Background, (_, _) => action.IsEnabled = !working && (offer == null || canInstall()), Dispatcher);
         Closed += (_, _) => { timer.Stop(); cancel.Cancel(); };

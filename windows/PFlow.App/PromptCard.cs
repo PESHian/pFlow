@@ -51,10 +51,10 @@ internal sealed class PromptCard : Window
         this.store = store;
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true; Background = Brushes.Transparent;
         ShowInTaskbar = false; ShowActivated = false; Topmost = true; SizeToContent = SizeToContent.Height;
-        Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(new Uri("/pFlow;component/SettingsStyles.xaml", UriKind.Relative)));
+        Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(ThisCopy.Component("SettingsStyles.xaml")));
 
         mark = new Image { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-        try { mark.Source = new BitmapImage(new Uri("pack://application:,,,/pFlow;component/Assets/PeshMark.png")); } catch { mark.Visibility = Visibility.Collapsed; }
+        try { mark.Source = new BitmapImage(ThisCopy.Resource("Assets/PeshMark.png")); } catch { mark.Visibility = Visibility.Collapsed; }
         title = new TextBlock { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
         title.SetResourceReference(TextBlock.ForegroundProperty, "PeshText");
         close = new Button { Content = "×", Width = 36, Height = 36, Padding = new Thickness(0), FontSize = 18, BorderThickness = new Thickness(0), Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Close" };

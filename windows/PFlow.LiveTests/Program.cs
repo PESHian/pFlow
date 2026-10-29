@@ -555,9 +555,9 @@ internal static partial class Program
             var screen = System.Windows.Forms.Screen.FromHandle(Native.GetForegroundWindow()).WorkingArea;
             capsule.Set(PFlow.Core.Phase.Processing); await Task.Delay(180); capsule.UpdateLayout();
             Native.GetWindowRect(capsule.Handle, out var bounds);
-            Check("capsule matches Mac logical dimensions", capsule.Width == 120 && capsule.Height == 32);
+            Check("capsule matches Mac logical dimensions", capsule.Width == 70 && capsule.Height == 22);
             Check("capsule defaults to focused display bottom center", Math.Abs((bounds.Left + bounds.Right) / 2.0 - (screen.Left + screen.Width / 2.0)) <= 2 && Math.Abs(screen.Bottom - bounds.Bottom - (bounds.Bottom - bounds.Top) * 1.25) <= 2);
-            Check("visible processing uses render frames", capsule.Animating);
+            Check("visible processing uses render frames only with Windows animations on", capsule.Animating == SystemParameters.ClientAreaAnimation);
             await CheckCapsuleVisuals(capsule);
             Check("hidden capsule detaches frame callback", !capsule.Animating);
             store.Preferences.CapsulePositionVersion = 1; store.Preferences.CapsuleX = screen.Left + 60; store.Preferences.CapsuleY = screen.Top + 60; store.SavePreferences();
@@ -636,8 +636,8 @@ internal static partial class Program
         try {
             capsule.Set(PFlow.Core.Phase.Processing); await Task.Delay(100); capsule.UpdateLayout();
             var button = Descendants<System.Windows.Controls.Button>(capsule).Single();
-            Check("whole capsule interior accepts dragging", Math.Abs(button.ActualWidth - 118) < .1 && Math.Abs(button.ActualHeight - 30) < .1);
-            var wave = Descendants<WaveView>(capsule).Single(); Check("compact waveform remains 100 by 20", Math.Abs(wave.ActualWidth - 100) < .1 && Math.Abs(wave.ActualHeight - 20) < .1);
+            Check("whole capsule interior accepts dragging", Math.Abs(button.ActualWidth - 68) < .1 && Math.Abs(button.ActualHeight - 20) < .1);
+            var wave = Descendants<WaveView>(capsule).Single(); Check("compact waveform box is the Mac's 46 by 14", Math.Abs(wave.ActualWidth - 46) < .1 && Math.Abs(wave.ActualHeight - 14) < .1);
             RichSpacingChecks(false); IconChecks();
         } finally { capsule.Close(); Directory.Delete(directory, true); }
     }
@@ -663,12 +663,12 @@ internal static partial class Program
     }
     static void IconChecks()
     {
-            string executable = Path.Combine(PackageAssets, "pFlow.exe");
+            string executable = Path.Combine(PackageAssets, ThisCopy.Identity.Executable);
             var icons = new IntPtr[1];
             Check("published EXE embeds an app icon", ExtractIconEx(executable, 0, icons, null, 1) == 1 && icons[0] != IntPtr.Zero);
             try {
                 using var actualIcon = System.Drawing.Icon.FromHandle(icons[0]); using var actual = actualIcon.ToBitmap();
-                using var stream = Application.GetResourceStream(new Uri("pack://application:,,,/pFlow;component/Assets/Pesh.ico")).Stream;
+                using var stream = Application.GetResourceStream(ThisCopy.Resource("Assets/Pesh.ico")).Stream;
                 using var expectedIcon = new System.Drawing.Icon(stream, actual.Width, actual.Height); using var expected = expectedIcon.ToBitmap();
                 Check("published EXE icon is the speaking pig", Enumerable.Range(0, actual.Width).All(x => Enumerable.Range(0, actual.Height).All(y => actual.GetPixel(x, y).ToArgb() == expected.GetPixel(x, y).ToArgb())));
             } finally { DestroyIcon(icons[0]); }    }

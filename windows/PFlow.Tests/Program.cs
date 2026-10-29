@@ -9,6 +9,7 @@ if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); LiveInlineC
 if (args.Contains("--words-shown-only")) { await WordsShownChecks.Run(); return; }
 if (args.Contains("--installed-only")) { InstalledChecks.Run(); InsertionRuleChecks.Run(); return; }
 if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideChecks.Run(); return; }
+if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); return; }
 UpdateChecks.Run();
 if (!args.Contains("--hotkeys-only")) await UpdateChecks.Network();
 if (args.Contains("--updates-only")) return;
@@ -24,6 +25,8 @@ ScrollGlideChecks.Run();
 DiagnosticChecks.Run();
 InstalledChecks.Run();
 InsertionRuleChecks.Run();
+WaveformChecks.Run();
+IdentityChecks.Run();
 int passed = 0;
 void Check(string name, bool condition) { if (!condition) throw new Exception("FAIL: " + name); passed++; Console.WriteLine("PASS: " + name); }
 string Words(string value) => string.Join(" ", Regex.Split(value.Trim(), @"\s+"));

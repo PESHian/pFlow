@@ -18,9 +18,23 @@ scripts = Path(__file__).resolve().parent
 version = ET.parse(scripts.parent / 'PFlow.App/PFlow.App.csproj').findtext('.//Version')
 assert version and re.fullmatch(r'\d+\.\d+\.\d+', version)
 stage = args.output / f'pFlow-Windows-Universal-{version}-testing'
-stage.mkdir(parents=True, exist_ok=False)
 machines = {'x64': 0x8664, 'x86': 0x14c, 'arm64': 0xaa64}
 system_dlls = set('kernel32.dll advapi32.dll user32.dll ws2_32.dll bcrypt.dll ntdll.dll msvcrt.dll ucrtbase.dll shell32.dll ole32.dll oleaut32.dll shlwapi.dll version.dll crypt32.dll psapi.dll'.split())
+
+
+def build_identity(payload):
+    """'release' or 'dev': the PFlowIdentity the build wrote into the payload's app assembly (PFlow.App.csproj
+    AssemblyMetadata; PFlow.Core AppIdentity). None when there is no app assembly or it carries no mark. The mark is
+    the attribute's stored arguments: 01 00, then each string as its length and its UTF-8 bytes, then 00 00."""
+    key = b'PFlowIdentity'
+    for name in ('pFlow.dll', 'pFlowDev.dll'):
+        assembly = payload / name
+        if assembly.is_file():
+            data = assembly.read_bytes()
+            for kind in ('release', 'dev'):
+                if b'\x01\x00' + bytes([len(key)]) + key + bytes([len(kind)]) + kind.encode() + b'\x00\x00' in data:
+                    return kind
+    return None
 
 
 def sha(path):
@@ -64,6 +78,17 @@ def pe(path):
             cursor += 32
     return struct.unpack_from('<H', data, start + 4)[0], imports
 
+
+# W6: only the release is ever packaged, checked before anything is written. pFlow Dev (any build without
+# build-windows.ps1 -Release) runs beside the installed pFlow under its own names and would install a copy that
+# never registers or updates itself.
+for architecture in ('x64', 'x86', 'arm64'):
+    payload = args.artifacts / 'payloads' / ('win-' + architecture)
+    kind, dev_files = build_identity(payload), any(payload.glob('pFlowDev*'))
+    if kind != 'release' or dev_files:
+        what = 'pFlow Dev, a test build' if kind == 'dev' or dev_files else 'not a marked release build'
+        raise SystemExit(f'payloads/win-{architecture} is {what}; build it with scripts/build-windows.ps1 -Release. Nothing was packaged.')
+stage.mkdir(parents=True, exist_ok=False)
 
 for architecture, machine in machines.items():
     source = args.artifacts / 'payloads' / ('win-' + architecture)

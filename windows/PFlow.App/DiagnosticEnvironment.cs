@@ -171,7 +171,7 @@ internal static class DiagnosticEnvironment
         catch (Exception error) when (error is EntryPointNotFoundException or COMException) { }
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (downloads != null && LocalDownloads(downloads, profile)) return (downloads, "your Downloads folder");
-        return (System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "pFlow", "Reports"), "pFlow's Reports folder");
+        return (System.IO.Path.Combine(ThisCopy.DataDirectory, "Reports"), "pFlow's Reports folder");
     }
 
     static readonly string[] CloudFolders = ["OneDrive", "Dropbox", "iCloudDrive", "iCloud Drive", "Google Drive", "GoogleDrive", "Box", "Box Sync", "My Drive"];

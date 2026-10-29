@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = Split-Path $PSScriptRoot -Parent
 $rid = "win-$Architecture"
-& "$PSScriptRoot\build-windows.ps1" -Architecture $Architecture
+# These payloads are what the package is made from, so this is the release build (W6).
+& "$PSScriptRoot\build-windows.ps1" -Architecture $Architecture -Release
 $dist = "$root\dist\$rid"
 $checks = "$root\dist\checks-$Architecture"
 dotnet publish "$root\PFlow.WindowsTests" -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -o $checks
