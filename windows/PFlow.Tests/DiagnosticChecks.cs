@@ -158,12 +158,26 @@ internal static class DiagnosticChecks
             AppendOnly();
             recorder.EndTake(new DiagField("result", "Inserted"));
 
-            string report = log.Report([new DiagField("pflow.version", "0.1.29"), new DiagField("windows.build", "26100.4061"), new DiagField("settings.liveText", "type"), new DiagField("fictional.folder", path)]);
+            // The header as DiagnosticEnvironment.Header gives it (0.1.28's report facts, fictional values), two of them carrying a
+            // raw path as a careless caller might: the saved file replaces them.
+            DiagField[] header = [new("pflow.version", "0.1.29"), new("pflow.build", "pFlow Dev (test build)"), new("pflow.architecture", "X64"), new("pflow.installedIn", path),
+                new("pflow.integrity", "medium"), new("pflow.elevated", false), new("pflow.uptimeMinutes", 42.25), new("windows.edition", "Professional"), new("windows.version", "24H2"),
+                new("windows.build", "26100.4061"), new("windows.architecture", "X64"), new("windows.userAccountControl", true), new("cpu.name", "Fictional Core 5 125U"), new("cpu.logicalProcessors", 14),
+                new("cpu.cores", "12 cores, 14 threads: class 0 x 2 cores/2 threads, class 1 x 8 cores/8 threads, class 2 x 2 cores/4 threads"), new("cpu.avx2", true), new("cpu.avx2Ready", true),
+                new("memory", "16024 MB total, 7311 MB free"), new("power", "plugged in, 81% battery"), new("pflow.powerThrottled", "Windows decides"), new("monitors", "2: 1920x1080 at 125%; 2560x1440 at 100%"),
+                new("touch.points", 10), new("keyboard.layouts", "0409-0409, 0407-0407"), new("engine.worker", @"C:\Users\Tessaly Marigold\AppData\Local\Programs\pFlow\engine\pflow-whisper-avx2.exe"),
+                new("engine.description", "x64, fast speech engine (AVX2)"), new("engine.workerRunning", true), new("engine.workerPowerThrottled", "Windows decides"), new("engine.workerLoadMs", 812.4),
+                new("engine.liveRequests", 37), new("model.small", "present, 487601967 bytes (right size)"), new("model.smallSource", "package"), new("model.live", "present, 59707625 bytes (right size)"),
+                new("model.liveReady", true), new("model.liveRejectedAtLastStart", false), new("settings.liveText", "type"), new("settings.activationKey", "right-ctrl"), new("settings.language", "en"),
+                new("settings.copyToClipboard", false)];
+            string report = log.Report(header);
             string logFile = string.Join("\n", Directory.GetFiles(log.Folder).Select(File.ReadAllText));
             string everything = report + string.Join("\n", compact) + logFile;
             Check("the saved file: what it is, the short header, the log lines, then pFlow's events and the takes",
                 report.StartsWith("pFlow troubleshooting log" + Environment.NewLine, StringComparison.Ordinal)
-                && report.Contains("pflow.version: 0.1.29") && report.Contains("fictional.folder: \"<path>") && report.IndexOf("[log]", StringComparison.Ordinal) < report.IndexOf("[pFlow, ms since it started]", StringComparison.Ordinal)
+                && header.All(field => report.Contains(Environment.NewLine + field.Key + ": ")) && report.IndexOf("settings.copyToClipboard: no", StringComparison.Ordinal) < report.IndexOf("[log]", StringComparison.Ordinal)
+                && report.Contains("pflow.installedIn: \"<path> notes.txt\"") && report.Contains("engine.worker: <path>")
+                && report.IndexOf("[log]", StringComparison.Ordinal) < report.IndexOf("[pFlow, ms since it started]", StringComparison.Ordinal)
                 && report.Contains("-05:00 take: app=notepad field=Document/RichEditD2DPT/Win32 insertable live=type copy=False") && report.Contains("-05:00 diag take 1 +0 ms take.start trigger=hold"));
             Console.WriteLine("DIAGNOSTIC REPORT EXCERPT:\n" + string.Join("\n", report.Split('\n').Where(l => l.Contains("typing.") || l.Contains("live.window")).Take(8)));
             Check("the report names why typing stopped and how the read-back differed (numbers only)",
@@ -174,8 +188,9 @@ internal static class DiagnosticChecks
             Check("the take's summary counts its steps in the log", compact.Any(l => l.StartsWith("diag take 1 ") && l.Contains("take.end") && l.Contains("live.window=3") && l.Contains("typing.write=")));
             Check("the log gets the decisions, not every window", compact.Any(l => l.Contains("typing.stop")) && !compact.Any(l => l.Contains(" live.window ")) && logFile.Contains("typing.stop") && !logFile.Contains(" live.window "));
             Check("no fixture word appears in the saved file, the log lines or the log file", !fixture.Any(word => everything.Contains(word, StringComparison.OrdinalIgnoreCase)));
-            Check("no window title, path or account name appears", !everything.Contains(title) && !everything.Contains(@"C:\") && !everything.Contains("Users")
-                && !everything.Contains("Documents") && everything.Contains("<path>"));
+            Check("no window title, path or account name appears anywhere in the saved file (its header too), the log lines or the log file",
+                !everything.Contains(title) && !everything.Contains(@"C:\") && System.Text.RegularExpressions.Regex.Matches(everything, @"[A-Za-z]:\\").Count == 0 && !everything.Contains("Users")
+                && !everything.Contains("Documents") && !everything.Contains("AppData") && everything.Contains("<path>"));
             Check("timestamps are milliseconds since the take began", report.Contains("[take 1, began 09:30:00, ms since it began]") && report.Contains("+0 ms take.start trigger=hold"));
 
             // Bounds: 25 takes keep the last 20; a flood of lines stays near the 2 MB budget.

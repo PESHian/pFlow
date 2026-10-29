@@ -359,14 +359,16 @@ internal static partial class Program
             // W5: the file "Save log…" writes (the dialog's path stands in), saved next to the harness.
             string saved = Path.Combine(root, "diag-log-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant() + ".txt");
             TroubleshootingSave.ShowInExplorer = false;
-            Console.WriteLine("DIAG save: " + TroubleshootingSave.Write(saved, log, rig.Store, rig.Store.Preferences.ActivationKey));
+            Console.WriteLine("DIAG save: " + TroubleshootingSave.Write(saved, log, rig.Whisper, rig.Store, rig.Store.Preferences.ActivationKey));
             string report = File.ReadAllText(saved);
             Console.WriteLine("DIAG log file " + report.Length + " chars, " + report.Split('\n').Length + " lines, log lines " + log.Lines().Count);
-            foreach (string line in report.Split('\n').Where(l => Regex.IsMatch(l, @"^(pflow|windows|settings)\.|take\.start|typing\.(begin|field|stop|final)|capture\.detail|live\.(stop|tooSlow)|worker\.start")).Take(40)) Console.WriteLine("DIAG> " + line.TrimEnd());
+            foreach (string line in report.Split('\n').Where(l => Regex.IsMatch(l, @"^(cpu|engine|model|pflow|windows|power|settings)\.|take\.start|typing\.(begin|field|stop|final)|capture\.detail|live\.(stop|tooSlow)|worker\.start")).Take(40)) Console.WriteLine("DIAG> " + line.TrimEnd());
             foreach (string line in report.Split('\n').Where(l => l.Contains(" live.window ") || l.Contains(" typing.write ")).Take(6)) Console.WriteLine("DIAG> " + line.TrimEnd());
-            Check("the saved log has the short header, the log lines, both takes, live windows and typing writes",
+            Check("the saved log has the PC's facts (the old report's), the log lines, both takes, live windows and typing writes",
                 report.StartsWith("pFlow troubleshooting log", StringComparison.Ordinal) && report.Contains("pflow.version:") && report.Contains("windows.build:") && report.Contains("settings.liveText:")
-                && !report.Contains("cpu.name:") && report.Contains("[log]") && log.Lines().Count > 0 && Regex.Matches(report, @"\[take \d+").Count == 2 && report.Contains(" live.window ") && report.Contains(" typing.write ") && report.Contains(" worker.start "));
+                && report.Contains("cpu.name:") && report.Contains("memory:") && report.Contains("monitors:") && report.Contains("keyboard.layouts:") && report.Contains("model.liveReady:")
+                && report.Contains("pflow.installedIn:") && report.Contains("pflow.uptimeMinutes:") && report.IndexOf("cpu.name:", StringComparison.Ordinal) < report.IndexOf("[log]", StringComparison.Ordinal)
+                && report.Contains("[log]") && log.Lines().Count > 0 && Regex.Matches(report, @"\[take \d+").Count == 2 && report.Contains(" live.window ") && report.Contains(" typing.write ") && report.Contains(" worker.start "));
             string user = Environment.UserName, machine = Environment.MachineName;
             int fixtureHits = FixtureWords.Count(word => Regex.IsMatch(report, @"\b" + word + @"\b", RegexOptions.IgnoreCase));
             Console.WriteLine($"DIAG grep: fixture words {fixtureHits}, drive paths {Regex.Matches(report, @"[A-Za-z]:\\").Count}");

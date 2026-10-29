@@ -263,7 +263,7 @@ internal sealed partial class SettingsWindow : Window
         var title = Text(TroubleshootingSave.SaveTitle); title.FontWeight = FontWeights.SemiBold; title.Margin = new Thickness(0, 2, 0, 0); save.Children.Add(title);
         save.Children.Add(Muted(TroubleshootingSave.SaveDetail));
         save.Children.Add(Button(TroubleshootingSave.ButtonLabel, () => {
-            if (InsertionLog.Log is not { } log || TroubleshootingSave.Ask(this, log, store, keyboard.ActivationKey) is not string line) return;
+            if (InsertionLog.Log is not { } log || TroubleshootingSave.Ask(this, log, whisper, store, keyboard.ActivationKey) is not string line) return;
             saved.Text = line; saved.Visibility = Visibility.Visible;
         }));
         save.Children.Add(saved); p.Children.Add(save);
