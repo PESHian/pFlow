@@ -72,6 +72,9 @@ public sealed class Preferences
     // that still has it is read without it and loses it at the next save (SpeechModels.RetiredFiles).
     /// Live text choice, read once when a take starts. Same saved values as the Mac app.
     public string LiveTextMode { get; set; } = LiveTextModes.Off;
+    /// W5: Settings > Troubleshooting log, off until the person turns it on. A settings file saved before 0.1.29
+    /// has no such field and reads as off (TroubleshootingLog).
+    public bool TroubleshootingLog { get; set; }
     public int CapsulePositionVersion { get; set; }
     public double CapsuleX { get; set; } = -1;
     public double CapsuleY { get; set; } = -1;

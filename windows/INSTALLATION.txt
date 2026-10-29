@@ -24,10 +24,11 @@ editions are LTSC/Enterprise; Windows 10/older hardware is not fully tested here
    Escape stays available to cancel. Right Windows is the unchanged default.
    Settings > Updates shows one line with your version, architecture and speech
    engine (for example "x64, fast speech engine (AVX2)"): quote it when reporting.
-   If something goes wrong, Settings > Troubleshooting > Save a diagnostic report
-   puts a text file in your Downloads folder (or in %LOCALAPPDATA%\pFlow\Reports
-   when Downloads is in OneDrive or another cloud folder) and shows it in File
-   Explorer, ready to send. It holds no dictated words.
+   If something goes wrong, turn on Settings > Troubleshooting > Troubleshooting
+   log (it stays off until you do), use pFlow until it happens again, then press
+   Save log... It saves one text file (in Downloads unless you choose another
+   folder) with the steps pFlow took, ready to send. It never holds your words.
+   Turning the log off deletes it.
 6. Allow desktop microphone access in Windows Settings > Privacy & security >
    Microphone. On Windows 10, this is Settings > Privacy > Microphone.
 7. Open Notepad. Hold your chosen key, speak, and release to insert. Double-tap

@@ -61,10 +61,13 @@ internal sealed partial class Program : Application
             StaleCopies.RepointRunKey(); StaleCopies.ListenForNewerCopy(() => Dispatcher.InvokeAsync(Quit));
             StaleCopies.ListenForOpenSettings(() => Dispatcher.InvokeAsync(OpenSettings)); StaleCopies.ListenForUninstall(() => Dispatcher.InvokeAsync(QuitForUninstall));
             _ = Task.Run(Uninstaller.Register);
-            store = new StateStore(directory); whisper = new Whisper(directory);
-            InsertionLog.Path = Path.Combine(directory, "insertion.log");
-            // The diagnostic recorder's compact lines (what typing did, why it stopped) go to insertion.log too.
+            store = new StateStore(directory);
+            // W5: Settings > Troubleshooting log, off unless the person turned it on: the old always-on files go, and
+            // while it is off nothing is written anywhere (no file, no take kept in memory).
+            InsertionLog.Log = TroubleshootingLog.Start(directory, store.Preferences.TroubleshootingLog, Diagnostics.Recorder);
+            // The diagnostic recorder's compact lines (what typing did, why it stopped) go to the log too.
             Diagnostics.Recorder.Compact = InsertionLog.Append;
+            whisper = new Whisper(directory);
             textModel = new LocalTextModel(directory);
             if (whisper.OwnCopyNote is { } ownCopy) InsertionLog.Record(ownCopy);
             try { whisper.SweepPartials(); textModel.SweepPartials(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
@@ -247,10 +250,11 @@ internal sealed partial class Program : Application
                 live?.Start();
                 if (target.Placeholder) _ = CaptureAgainSoon(sessionId);
                 Set(action == TriggerAction.Continuous ? Phase.Continuous : Phase.Recording);
-                // After the microphone runs: what the field and the app look like, for the diagnostic report.
-                // Never worth a take: a field that cannot describe itself is only noted.
-                try { Diagnostics.Recorder.Event("capture.detail", DiagnosticEnvironment.Take(target)); }
-                catch (Exception error) { Diagnostics.Recorder.Event("capture.detail", new DiagField("unreadable", error.GetType().Name)); }
+                // After the microphone runs: what the field and the app look like, for the troubleshooting log (only while it
+                // is on: the facts take cross-process reads). Never worth a take: a field that cannot describe itself is only noted.
+                if (Diagnostics.Recorder.Keeping)
+                    try { Diagnostics.Recorder.Event("capture.detail", DiagnosticEnvironment.Take(target)); }
+                    catch (Exception error) { Diagnostics.Recorder.Event("capture.detail", new DiagField("unreadable", error.GetType().Name)); }
             } catch (Exception error) {
                 Cancel();
                 if (operations.Complete(sessionId)) {

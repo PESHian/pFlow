@@ -8,17 +8,19 @@ using PFlow.Core;
 using PFlow.Windows;
 
 // W027: Type-mode takes as Program runs them, with the diagnostic recorder listening.
-// --diag-takes   one take into Notepad and one into a warm Edge field; the saved report is read back
-//                and scanned (no fixture words, no paths, no account name).
+// --diag-takes   with the troubleshooting log on (W5): one take into Notepad and one into a warm Edge field; the
+//                file "Save log…" writes is read back and scanned (no fixture words, no paths, no account name),
+//                then the switch goes off: the files and the recorder's takes are gone, again after ~3 s.
 // --chrome-live  live typing in Edge (cold and warm: contenteditable body, textarea, input; password)
 //                and Chrome (body): live writes, time to first write, final text exactly once.
-// --report-button  Settings → Troubleshooting: the real button pressed through UI Automation, light and dark at
-//                420 and 900 px: the file lands on the Desktop, Explorer opens on it, the line under the button names it.
+// --troubleshooting  Settings > Troubleshooting (W5), light and dark at 420 and 900 px: off by default with no
+//                "Save log…"; the switch toggled through UI Automation turns the log on (a step line lands, Save log
+//                shows) and off (the files go at once and after the second delete). Renders of both states.
 // --slow-live    the "too slow here" rule on a starved worker: Notepad takes with the speech worker held
 //                to fewer cores (PFLOW_SLOW_CORES, e.g. "6,2,1").
 internal static partial class Program
 {
-    static bool diagTakesOnly, chromeLiveOnly, slowLiveOnly, reportButtonOnly, chromeGuardOnly, chromeReplaceOnly;
+    static bool diagTakesOnly, chromeLiveOnly, slowLiveOnly, troubleshootingOnly, chromeGuardOnly, chromeReplaceOnly;
     static readonly string[] FixtureWords = ["Saturday", "market", "square", "stalls", "honey", "pottery", "Ellis", "fountain", "samples", "plum", "bakery", "cousin", "Ruth", "jars", "Morgan", "tomato", "storm", "folding", "shed"];
 
     sealed class TypeResult
@@ -137,7 +139,7 @@ internal static partial class Program
             InsertionLog.Record("take failed: " + InsertionLog.Reason(error));
             recorder.EndTake(new DiagField("result", "failed"), new DiagField("reason", PrivateLog.Reason(error)));
             result.Status = "failed: " + error.Message; result.Report.FinalMs = final.Elapsed.TotalMilliseconds;
-            string failed = recorder.Report([]); result.Section = failed[failed.LastIndexOf("\n[take ", StringComparison.Ordinal)..];
+            string failed = recorder.Recent(); result.Section = failed[failed.LastIndexOf("\n[take ", StringComparison.Ordinal)..];
             return result;
         }
         result.Report.FinalMs = final.Elapsed.TotalMilliseconds;
@@ -145,7 +147,7 @@ internal static partial class Program
         InsertionLog.Record("take done: " + (result.Report.AudioMs / 1000).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, status=" + run.Status);
         recorder.EndTake([new DiagField("result", run.Status), .. timing.Select(t => new DiagField(t.Key, t.Value))]);
         // The take's own lines in the recorder: live writes, how many read back right, the first one's time.
-        string report = recorder.Report([]); result.Section = report[report.LastIndexOf("\n[take ", StringComparison.Ordinal)..];
+        string report = recorder.Recent(); result.Section = report[report.LastIndexOf("\n[take ", StringComparison.Ordinal)..];
         foreach (string line in result.Section.Split('\n').Where(l => l.Contains(" typing.write stage=live "))) {
             result.Writes++;
             if (line.Contains("readBackMatches=yes")) { result.Matched++; if (result.FirstWriteMs < 0) result.FirstWriteMs = double.Parse(line[1..line.IndexOf(" ms", StringComparison.Ordinal)]); }
@@ -327,6 +329,8 @@ internal static partial class Program
     static async Task DiagTakes()
     {
         var rig = Rig("diag");
+        // W5: the takes run with the troubleshooting log on, in the rig's own fictional data folder.
+        var log = TroubleshootingLog.Start(rig.Directory, true, Diagnostics.Recorder); InsertionLog.Log = log;
         string? notepadName = null; AutomationElement? notepad = null;
         try {
             await rig.Whisper.Prewarm();
@@ -352,19 +356,31 @@ internal static partial class Program
                 var e = await TypeTake("diag-edge", "medium-1.wav", rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "msedge");
                 Console.WriteLine($"DIAG edge: writes={e.Writes} matched={e.Matched} firstWrite={e.FirstWriteMs:F0}ms late={e.LateBegin} stops={string.Join(",", e.Stops)} status=[{e.Status}]");
             } finally { await ClosePage("edge", page); }
-            // The report as the button builds it, saved next to the harness (the button saves to the Desktop).
-            string report = Diagnostics.Recorder.Report(DiagnosticEnvironment.Collect(rig.Whisper, rig.Store, rig.Store.Preferences.ActivationKey));
-            string saved = Path.Combine(root, "diag-report-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant() + ".txt"); File.WriteAllText(saved, report);
-            Console.WriteLine("DIAG report " + report.Length + " chars, " + report.Split('\n').Length + " lines");
-            foreach (string line in report.Split('\n').Where(l => Regex.IsMatch(l, @"^(cpu|engine|model|pflow|windows|power|settings)\.|take\.start|typing\.(begin|field|stop|final)|capture\.detail|live\.(stop|tooSlow)|worker\.start")).Take(40)) Console.WriteLine("DIAG> " + line.TrimEnd());
+            // W5: the file "Save log…" writes (the dialog's path stands in), saved next to the harness.
+            string saved = Path.Combine(root, "diag-log-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant() + ".txt");
+            TroubleshootingSave.ShowInExplorer = false;
+            Console.WriteLine("DIAG save: " + TroubleshootingSave.Write(saved, log, rig.Store, rig.Store.Preferences.ActivationKey));
+            string report = File.ReadAllText(saved);
+            Console.WriteLine("DIAG log file " + report.Length + " chars, " + report.Split('\n').Length + " lines, log lines " + log.Lines().Count);
+            foreach (string line in report.Split('\n').Where(l => Regex.IsMatch(l, @"^(pflow|windows|settings)\.|take\.start|typing\.(begin|field|stop|final)|capture\.detail|live\.(stop|tooSlow)|worker\.start")).Take(40)) Console.WriteLine("DIAG> " + line.TrimEnd());
             foreach (string line in report.Split('\n').Where(l => l.Contains(" live.window ") || l.Contains(" typing.write ")).Take(6)) Console.WriteLine("DIAG> " + line.TrimEnd());
-            Check("the report has the environment, both takes, live windows and typing writes",
-                report.Contains("cpu.name:") && report.Contains("model.liveReady:") && Regex.Matches(report, @"\[take \d+").Count == 2 && report.Contains(" live.window ") && report.Contains(" typing.write ") && report.Contains(" worker.start "));
+            Check("the saved log has the short header, the log lines, both takes, live windows and typing writes",
+                report.StartsWith("pFlow troubleshooting log", StringComparison.Ordinal) && report.Contains("pflow.version:") && report.Contains("windows.build:") && report.Contains("settings.liveText:")
+                && !report.Contains("cpu.name:") && report.Contains("[log]") && log.Lines().Count > 0 && Regex.Matches(report, @"\[take \d+").Count == 2 && report.Contains(" live.window ") && report.Contains(" typing.write ") && report.Contains(" worker.start "));
             string user = Environment.UserName, machine = Environment.MachineName;
-            Check("the report holds no fixture word, path, account or computer name",
-                !FixtureWords.Any(word => Regex.IsMatch(report, @"\b" + word + @"\b", RegexOptions.IgnoreCase)) && !report.Contains(@":\") && !report.Contains(@"\Users")
+            int fixtureHits = FixtureWords.Count(word => Regex.IsMatch(report, @"\b" + word + @"\b", RegexOptions.IgnoreCase));
+            Console.WriteLine($"DIAG grep: fixture words {fixtureHits}, drive paths {Regex.Matches(report, @"[A-Za-z]:\\").Count}");
+            Check("the saved log holds no fixture word, path, account or computer name",
+                fixtureHits == 0 && !report.Contains(@":\") && !report.Contains(@"\Users")
                 && !Regex.IsMatch(report, @"\b" + Regex.Escape(user) + @"\b") && !report.Contains(machine, StringComparison.OrdinalIgnoreCase) && !report.Contains("pflow-fictional"));
+            // Off: the files and the recorder's takes go at once, and the files again ~3 s later.
+            var again = log.Switch(false);
+            Check("off deletes the log files and the recorder's takes at once", !Directory.Exists(log.Folder) && Diagnostics.Recorder.TakeCount == 0 && Diagnostics.Recorder.Chars == 0);
+            InsertionLog.Record("diag: a fictional late step line while off");
+            await again;
+            Check("nothing is written while off, and nothing is left after the second delete", !Directory.Exists(log.Folder) && Diagnostics.Recorder.TakeCount == 0);
         } finally {
+            InsertionLog.Log = null; TroubleshootingSave.ShowInExplorer = true;
             if (notepad != null && notepadName != null) await CloseOurNotepadTab(notepad, notepadName);
             rig.Preview.Close(); rig.Capsule.Close(); rig.Owner.Dispose(); await rig.Whisper.DisposeAsync(); try { Directory.Delete(rig.Directory, true); } catch (IOException) { }
         }
@@ -431,7 +447,7 @@ internal static partial class Program
                         string before = Shown();
                         slot.Reconcile(take, "harbor lights"); slot.Reconcile(take, "harbor lights glow");
                         await Task.Delay(200);
-                        if (Flat(Shown()) == Flat(before)) Console.WriteLine($"GUARD {take}: nothing typed; last guard: {Diagnostics.Recorder.Report([]).Split('\n').LastOrDefault(l => l.Contains("typing.guard") || l.Contains("typing.stop"))?.Trim()}");
+                        if (Flat(Shown()) == Flat(before)) Console.WriteLine($"GUARD {take}: nothing typed; last guard: {Diagnostics.Recorder.Recent().Split('\n').LastOrDefault(l => l.Contains("typing.guard") || l.Contains("typing.stop"))?.Trim()}");
                         Check($"{take}: the first settled words are typed", Flat(Shown()) == Flat(before + " harbor lights") || Flat(Shown()) == Flat(before + "harbor lights"));
                         return (slot, Shown());
                     }
@@ -619,7 +635,7 @@ internal static partial class Program
                         try { secret.SetFocus(); } catch (InvalidOperationException) { } await Task.Delay(300); Native.Send(Native.UnicodeText("Z")); await Task.Delay(500);
                         bool probe = Title(page.Window).Contains("pw len:1"); if (probe) { Native.Send(Native.Key(0x08), Native.Key(0x08, true)); await Task.Delay(300); }
                         Console.WriteLine($"GUARD password probe: a key sent to the focused password box lands there={probe}");
-                        Console.WriteLine($"GUARD password: guard=[{Diagnostics.Recorder.Report([]).Split('\n').LastOrDefault(l => l.Contains("typing.guard"))?.Trim()}]");
+                        Console.WriteLine($"GUARD password: guard=[{Diagnostics.Recorder.Recent().Split('\n').LastOrDefault(l => l.Contains("typing.guard"))?.Trim()}]");
                         Console.WriteLine($"GUARD password: focused before the batch={secretFocused} title tail=[{Title(page.Window)[^10..]}] stop={stop}");
                         Check($"a password box focused mid-take: it gets no key, typing stops ({stop})", secretFocused && untouched && stop != null && Shown() == before);
                         Check("positive control: a key sent to the focused password box does land there", probe);
@@ -670,22 +686,16 @@ internal static partial class Program
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
     [DllImport("user32.dll")] static extern bool UnloadKeyboardLayout(IntPtr layout);
 
-    static async Task ReportButton()
+    static async Task Troubleshooting()
     {
-        string directory = Path.Combine(root, "report-button-fictional-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory);
-        var (desktop, place) = DiagnosticEnvironment.ReportFolder();
-        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        Console.WriteLine($"REPORT folder: {place}");
-        Check("reports go to the ordinary local Downloads folder or pFlow's own Reports folder", place == "pFlow's Reports folder" || DiagnosticEnvironment.LocalDownloads(desktop, profile));
-        Check("Downloads under OneDrive, Dropbox, a network share or moved elsewhere is not used", !DiagnosticEnvironment.LocalDownloads(Path.Combine(profile, "OneDrive", "Downloads"), profile)
-            && !DiagnosticEnvironment.LocalDownloads(@"\\fictional-server\share\Downloads", profile) && !DiagnosticEnvironment.LocalDownloads(@"D:\Elsewhere\Downloads", profile)
-            && !DiagnosticEnvironment.LocalDownloads(Path.Combine(profile, "Dropbox", "Downloads"), profile));
-        Directory.CreateDirectory(desktop);
-        var explorersBefore = Explorers();
+        string directory = Path.Combine(root, "troubleshooting-fictional-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory);
         try {
             foreach (string theme in new[] { "light", "dark" })
             foreach (double width in new[] { 420.0, 900.0 }) {
-                var store = new StateStore(directory); store.Preferences.Theme = theme; store.Preferences.LiveTextMode = LiveTextModes.TypeInApp;
+                string tag = $"{theme} {width:F0}: ";
+                var store = new StateStore(directory); store.Preferences.Theme = theme; store.Preferences.TroubleshootingLog = false; store.SavePreferences();
+                var recorder = new DiagnosticRecorder { Compact = InsertionLog.Append }; Diagnostics.Recorder = recorder;
+                var log = TroubleshootingLog.Start(directory, false, recorder); InsertionLog.Log = log;
                 var whisper = new Whisper(directory, PackageAssets);
                 using var hook = new KeyboardHook(_ => { }) { Enabled = false };
                 var settings = new SettingsWindow(store, whisper, new LocalTextModel(directory, PackageAssets), hook, () => { }, () => false) { Width = width, Height = 760 };
@@ -695,41 +705,26 @@ internal static partial class Program
                     var heading = Descendants<System.Windows.Controls.TextBlock>(settings).First(t => t.Text == "TROUBLESHOOTING");
                     page.ScrollToVerticalOffset(page.VerticalOffset + heading.TranslatePoint(new System.Windows.Point(0, 0), page).Y - 12); settings.UpdateLayout(); await Task.Delay(300);
                     var window = AutomationElement.FromHandle(new WindowInteropHelper(settings).Handle);
-                    var button = window.FindFirst(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button), new PropertyCondition(AutomationElement.NameProperty, DiagnosticReport.ButtonLabel)));
-                    Check($"{theme} {width:F0}: the button is there for UI Automation", button != null);
-                    var files = Directory.GetFiles(desktop, "pFlow diagnostic report *.txt").ToHashSet();
-                    ((InvokePattern)button!.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-                    string? saved = null;
-                    for (int i = 0; i < 50 && saved == null; i++) { await Task.Delay(100); saved = Directory.GetFiles(desktop, "pFlow diagnostic report *.txt").FirstOrDefault(f => !files.Contains(f)); }
-                    await Task.Delay(500);
-                    var status = Descendants<System.Windows.Controls.TextBlock>(settings).FirstOrDefault(t => t.Text.StartsWith("Saved in " + place + ": ", StringComparison.Ordinal));
-                    Check($"{theme} {width:F0}: the report file is in {place} with the expected name, and the line under the button names it",
-                        saved != null && File.Exists(saved) && Regex.IsMatch(Path.GetFileName(saved), @"^pFlow diagnostic report \d{4}-\d{2}-\d{2} \d{6}\.txt$")
-                        && status != null && status.IsVisible && status.Text.EndsWith(Path.GetFileName(saved), StringComparison.Ordinal)
-                        && Descendants<System.Windows.Controls.TextBlock>(settings).Any(t => t.Text == DiagnosticReport.Explanation && t.Text.Contains(place)));
-                    string report = File.ReadAllText(saved!);
-                    Console.WriteLine($"REPORT checks: cpu={report.Contains("cpu.name:")} live={report.Contains("settings.liveText: type")} drive={report.Contains(@":\")} user[{Environment.UserName}]={Regex.IsMatch(report, @"\b" + Regex.Escape(Environment.UserName) + @"\b")} machine={report.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase)}");
-                    Check($"{theme} {width:F0}: the saved report has the PC's facts and nothing private ({report.Length} chars)", report.Contains("cpu.name:") && report.Contains("settings.liveText: type")
-                        && !report.Contains(@":\") && !Regex.IsMatch(report, @"\b" + Regex.Escape(Environment.UserName) + @"\b") && !report.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase));
-                    if (theme == "light" && width == 420) File.Copy(saved!, Path.Combine(root, "report-button-sample.txt"), true);
-                    File.Delete(saved!);
-                    ShootWindow(settings, Path.Combine(root, $"troubleshooting-clicked-{theme}-{width:F0}.png"), theme == "light");
-                } finally { settings.Close(); await whisper.DisposeAsync(); }
+                    var toggle = window.FindFirst(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox), new PropertyCondition(AutomationElement.NameProperty, TroubleshootingSave.Title)));
+                    bool SaveShown() => Descendants<System.Windows.Controls.Button>(settings).Any(b => b.Content as string == TroubleshootingSave.ButtonLabel && b.IsVisible);
+                    bool NoteSays(bool on) => Descendants<System.Windows.Controls.TextBlock>(settings).Any(t => t.Text == TroubleshootingSave.Note(on) && t.IsVisible);
+                    Check(tag + "off by default: the switch is there and off, its note says so, no Save log button, no log folder",
+                        toggle != null && ((TogglePattern)toggle.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState == ToggleState.Off && NoteSays(false) && !SaveShown() && !Directory.Exists(log.Folder));
+                    ShootWindow(settings, Path.Combine(root, $"troubleshooting-off-{theme}-{width:F0}.png"), theme == "light");
+                    ((TogglePattern)toggle!.GetCurrentPattern(TogglePattern.Pattern)).Toggle(); settings.UpdateLayout(); await Task.Delay(300);
+                    InsertionLog.Record("take: app=notepad field=Edit/Edit/Win32 insertable live=off copy=False (a fictional step line)");
+                    Check(tag + "on: saved in settings.json, a step line lands in Logs\\pFlow.log, the note changes, Save log shows",
+                        store.Preferences.TroubleshootingLog && File.ReadAllText(Path.Combine(directory, "settings.json")).Contains("\"troubleshootingLog\": true")
+                        && log.Lines().Count == 1 && NoteSays(true) && SaveShown());
+                    ShootWindow(settings, Path.Combine(root, $"troubleshooting-on-{theme}-{width:F0}.png"), theme == "light");
+                    ((TogglePattern)toggle.GetCurrentPattern(TogglePattern.Pattern)).Toggle(); settings.UpdateLayout(); await Task.Delay(300);
+                    Check(tag + "off again: the log files and the recorder's takes are gone at once, Save log hidden", !Directory.Exists(log.Folder) && recorder.Chars == 0 && !SaveShown() && !store.Preferences.TroubleshootingLog);
+                    await Task.Delay(TroubleshootingLog.ClearAgainAfter + TimeSpan.FromMilliseconds(500));
+                    Check(tag + "still gone after the second delete", !Directory.Exists(log.Folder));
+                } finally { settings.Close(); await whisper.DisposeAsync(); InsertionLog.Log = null; }
             }
-            // The File Explorer windows the button opened on the reports are closed again.
-            var opened = Explorers().Except(explorersBefore).ToList();
-            Console.WriteLine($"REPORT explorer windows opened: {opened.Count}");
-            foreach (var window in opened) PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero);
         } finally { try { Directory.Delete(directory, true); } catch (IOException) { } }
     }
-    static HashSet<IntPtr> Explorers()
-    {
-        var found = new HashSet<IntPtr>();
-        EnumWindows((window, _) => { if (LiveTextField.ClassName(window) == "CabinetWClass") found.Add(window); return true; }, IntPtr.Zero);
-        return found;
-    }
-    delegate bool EnumProc(IntPtr window, IntPtr data);
-    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr data);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
     static void ShootWindow(System.Windows.Window window, string path, bool light)
     {

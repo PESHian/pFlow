@@ -51,7 +51,7 @@ internal sealed partial class Program
             cancel.ThrowIfCancellationRequested();
             Quit(); // Existing shutdown drains the worker and leaves clipboard restoration intact.
         } catch (Exception error) {
-            if (error is not OperationCanceledException) SaveUpdateError(job, stage, error);
+            if (error is not OperationCanceledException) RecordUpdateError(job, stage, error);
             try { if (Directory.Exists(job)) File.WriteAllText(Path.Combine(job, "cancel"), "cancel"); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             if (helper == null || helper.HasExited) { try { Directory.Delete(job, true); } catch (IOException) { } }
             if (error is OperationCanceledException) throw;
@@ -68,18 +68,19 @@ internal sealed partial class Program
         foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(job, "update-install.ps1"), "-Plan", planFile }) info.ArgumentList.Add(arg);
         return info;
     }
-    internal static void SaveUpdateError(string job, UpdateStage stage, Exception error)
+    /// Why an update failed, as step lines in the troubleshooting log (W5): only while the log is on, never a file
+    /// of its own (0.1.28's last-error.txt is gone), never a path (InsertionLog scrubs every line). The installer
+    /// helper's own first lines say why it could not get ready.
+    internal static void RecordUpdateError(string job, UpdateStage stage, Exception error)
     {
+        if (InsertionLog.Log is not { On: true }) return;
+        InsertionLog.Record("update failed at " + stage + ": " + PrivateLog.Reason(error) + (error.InnerException is { } inner ? " (" + PrivateLog.Reason(inner) + ")" : ""));
         try {
-            string details = $"{DateTimeOffset.UtcNow:O}\nStage: {stage}\n{error}\n";
             string helperError = Path.Combine(job, "error.txt");
-            if (File.Exists(helperError)) {
-                using var reader = new StreamReader(helperError); char[] buffer = new char[12288];
-                int count = reader.ReadBlock(buffer, 0, buffer.Length); details += new string(buffer, 0, count);
-            }
-            // One bounded local file survives cleanup; no dictation or clipboard data is logged.
-            File.WriteAllText(Path.Combine(Path.GetDirectoryName(job)!, "last-error.txt"), details[..Math.Min(details.Length, 16384)]);
-        } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (File.Exists(helperError))
+                foreach (string line in File.ReadLines(helperError).Select(line => line.Trim()).Where(line => line.Length > 0).Take(4))
+                    InsertionLog.Record("update installer: " + line[..Math.Min(line.Length, 200)]);
+        } catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { }
     }
 }
 

@@ -25,18 +25,22 @@ internal sealed class LiveKeyField : ILiveTextField
     readonly int[] runtimeId;
     readonly IntPtr window, control;
     readonly bool elevated;
+    /// W3: the field held only an empty editor's placeholder when the take began (EditorPlaceholder): it is read and
+    /// selected as an empty field would be, so the placeholder neither stops typing nor gets a space next to it.
+    readonly EditorPlaceholder.Start? emptyEditor;
     public string LineBreak => " ";
     public string Method => "keys";
     public bool AppendOnly => true;
     public bool ReadyToWrite => !new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }.Any(key => Native.GetAsyncKeyState(key) < 0);
 
     /// Internal for the native checks of Collapse; the app makes one only through Create.
-    internal LiveKeyField(AutomationElement element, IntPtr window, IntPtr control, bool elevated) { this.element = element; runtimeId = element.GetRuntimeId(); this.window = window; this.control = control; this.elevated = elevated; }
+    internal LiveKeyField(AutomationElement element, IntPtr window, IntPtr control, bool elevated, EditorPlaceholder.Start? emptyEditor = null)
+    { this.element = element; runtimeId = element.GetRuntimeId(); this.window = window; this.control = control; this.elevated = elevated; this.emptyEditor = emptyEditor; }
 
     /// The focused field when it is a readable, editable text field in a web page in Chrome or Edge (an
     /// edit control under the page's document, so never the address bar or other browser controls) with
     /// only a caret (no selection); otherwise null with the reason.
-    internal static LiveKeyField? Create(AutomationElement element, IntPtr window, uint process, string program, out string why)
+    internal static LiveKeyField? Create(AutomationElement element, IntPtr window, uint process, string program, EditorPlaceholder.Start? emptyEditor, out string why)
     {
         try {
             var current = element.Current; IntPtr control = LiveTextField.FocusedControl(window);
@@ -50,7 +54,7 @@ internal sealed class LiveKeyField : ILiveTextField
                 : Composing(window, control) ? "an input method that composes text is active"
                 : !element.TryGetCurrentPattern(TextPattern.Pattern, out _) ? "no text pattern" : "ok";
             if (why != "ok") return null;
-            var field = new LiveKeyField(element, window, control, LiveTextField.TargetAboveUs(process));
+            var field = new LiveKeyField(element, window, control, LiveTextField.TargetAboveUs(process), emptyEditor);
             var caret = field.Selection();
             if (caret is not { Length: 0 }) { why = caret == null ? LiveStartRetry.CaretUnreadable : "text is selected"; return null; }
             return field;
@@ -73,7 +77,17 @@ internal sealed class LiveKeyField : ILiveTextField
         bool secure = false;
         try { secure = element.Current.IsPassword; } catch (Exception error) when (error is ElementNotAvailableException or COMException) { same = false; }
         string? value = same ? Value() : null;
-        return new LiveFieldState(app, same ? LiveFieldState.Target : "other", secure, !elevated, value, same && value != null ? Selection() : null);
+        var state = new LiveFieldState(app, same ? LiveFieldState.Target : "other", secure, !elevated, value, same && value != null ? Selection() : null);
+        return emptyEditor == null ? state : EditorPlaceholder.Seen(state, emptyEditor.Text);
+    }
+
+    /// The field's text and caret as pFlow sees them (with an empty editor's placeholder set aside, W3).
+    (string? Value, TextSpan? Selection) Shown()
+    {
+        string? value = Value(); TextSpan? selection = value == null ? null : Selection();
+        if (emptyEditor == null || value == null) return (value, selection);
+        var view = EditorPlaceholder.Seen(value, selection, emptyEditor.Text);
+        return (view.Value, view.Selection);
     }
 
     public bool CanWriteRanges()
@@ -96,7 +110,7 @@ internal sealed class LiveKeyField : ILiveTextField
         string expected = value[..range.Start] + text + value[range.Start..];
         if (!SendChecked(Native.UnicodeText(text))) return false;
         var caret = new TextSpan(range.Start + text.Length, 0);
-        return Until(() => Value() == expected && Selection() == caret, 800 + 15 * text.Length);
+        return Until(() => Shown() is var shown && shown.Value == expected && shown.Selection == caret, 800 + 15 * text.Length);
     }
 
     /// An empty range: no keys, the caret is already where the last write left it; this only checks.
@@ -105,21 +119,25 @@ internal sealed class LiveKeyField : ILiveTextField
     /// shows there; then read back. Any doubt ends the selection again (Collapse) and returns false.
     public bool Select(TextSpan range)
     {
-        if (range.Length == 0) return Until(() => Selection() == range, 300);
+        if (range.Length == 0) return Until(() => Shown().Selection == range, 300);
         // From here to the first key of the finished text, any key or click of the person's refuses the replace.
         watch?.Stop(); watch = InputWatch.Start();
         string? why = aborted ? "typing already stopped" : Unsafe();
         if (why != null) { Diagnostics.Recorder.Event("typing.guard", new DiagField("stopped", why), new DiagField("stage", "select own words")); return false; }
         try {
             var pattern = (TextPattern)element.GetCurrentPattern(TextPattern.Pattern); var document = pattern.DocumentRange;
-            if (Value() is not string value || range.Start + range.Length > value.Length) return false;
+            if (Value() is not string raw) return false;
+            // The range is in what pFlow sees; in the field it starts after an empty editor's leading placeholder (W3).
+            string value = emptyEditor == null ? raw : EditorPlaceholder.Seen(raw, null, emptyEditor.Text).Value;
+            if (range.Start + range.Length > value.Length) return false;
+            var at = emptyEditor == null ? range : EditorPlaceholder.FieldRange(range, raw, emptyEditor.Text);
             var span = document.Clone();
             span.MoveEndpointByRange(TextPatternRangeEndpoint.End, document, TextPatternRangeEndpoint.Start);
-            if (span.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, range.Start + range.Length) != range.Start + range.Length
-                || span.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, range.Start) != range.Start) return false;
-            if (span.GetText(-1).Replace('\u00A0', ' ') != value.Substring(range.Start, range.Length)) return false;
+            if (span.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, at.Start + at.Length) != at.Start + at.Length
+                || span.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, at.Start) != at.Start) return false;
+            if (span.GetText(-1).Replace('\u00A0', ' ') != raw.Substring(at.Start, at.Length)) return false;
             span.Select();
-            if (Until(() => Selection() == range && Value() == value, 500)) return true;
+            if (Until(() => Shown() is var shown && shown.Selection == range && shown.Value == value, 500)) return true;
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException or ArgumentException) { }
         Collapse();
         return false;

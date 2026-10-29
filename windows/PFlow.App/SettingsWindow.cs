@@ -242,13 +242,34 @@ internal sealed partial class SettingsWindow : Window
         p = Section(root, "Updates"); p.Children.Add(Text("pFlow " + UpdateWindow.CurrentVersion + " · " + whisper.EngineDescription));
         p.Children.Add(Button("Check for updates", () => this.checkUpdates?.Invoke()));
         p.Children.Add(Text("Checks GitHub only when you ask. Settings and History are kept during updates."));
-        p = Section(root, "Troubleshooting"); p.Children.Add(Text(DiagnosticReport.Explanation));
-        var reportSaved = Text(""); reportSaved.FontSize = 12; reportSaved.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); reportSaved.Visibility = Visibility.Collapsed;
-        p.Children.Add(Button(DiagnosticReport.ButtonLabel, () => { reportSaved.Text = DiagnosticReport.Save(whisper, store, keyboard.ActivationKey); reportSaved.Visibility = Visibility.Visible; }));
-        p.Children.Add(reportSaved);
+        Troubleshooting(Section(root, "Troubleshooting"));
         p = Section(root, "Privacy"); p.Children.Add(Text("Recordings are deleted after processing. Settings and History stay in your Windows user folder. Model downloads need the internet; recording and transcription do not. No cloud model or account is used."));
         return root;
     }
+    /// W5, the Mac's Settings > Troubleshooting: one switch, off by default; "Save log…" only while it is on.
+    /// Turning it off deletes the log at once (TroubleshootingLog.Switch).
+    void Troubleshooting(StackPanel p)
+    {
+        bool on = store.Preferences.TroubleshootingLog;
+        var note = Muted(TroubleshootingSave.Note(on));
+        var save = new StackPanel { Visibility = on ? Visibility.Visible : Visibility.Collapsed };
+        var saved = Muted(""); saved.Visibility = Visibility.Collapsed;
+        Check(p, TroubleshootingSave.Title, on, x => {
+            store.Preferences.TroubleshootingLog = x; InsertionLog.Log?.Switch(x);
+            note.Text = TroubleshootingSave.Note(x); save.Visibility = x ? Visibility.Visible : Visibility.Collapsed; saved.Visibility = Visibility.Collapsed;
+        });
+        p.Children.Add(note);
+        var rule = new Border { Height = 1, Margin = new Thickness(0, 10, 0, 6) }; rule.SetResourceReference(Border.BackgroundProperty, "PeshBorder"); save.Children.Add(rule);
+        var title = Text(TroubleshootingSave.SaveTitle); title.FontWeight = FontWeights.SemiBold; title.Margin = new Thickness(0, 2, 0, 0); save.Children.Add(title);
+        save.Children.Add(Muted(TroubleshootingSave.SaveDetail));
+        save.Children.Add(Button(TroubleshootingSave.ButtonLabel, () => {
+            if (InsertionLog.Log is not { } log || TroubleshootingSave.Ask(this, log, store, keyboard.ActivationKey) is not string line) return;
+            saved.Text = line; saved.Visibility = Visibility.Visible;
+        }));
+        save.Children.Add(saved); p.Children.Add(save);
+    }
+    /// A secondary line: smaller, in the muted ink.
+    static TextBlock Muted(string value) { var line = Text(value); line.FontSize = 12; line.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); return line; }
     void SetStartup(bool enabled)
     {
         using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");

@@ -1,9 +1,10 @@
 using PFlow.Core;
 
-// The diagnostic recorder (Settings → Save a diagnostic report): a fictional take runs through the real
-// live-typing session and live-window rules with the recorder listening, and the saved report must say
-// what happened (windows, verdicts, writes, why typing stopped) without a single dictated word, window
-// title, path or account name. Plus its bounds (20 takes, about 2 MB).
+// The diagnostic recorder and the troubleshooting log (W5: Settings > Troubleshooting log, "Save log…"): a fictional
+// take runs through the real live-typing session and live-window rules with the log on and the recorder listening,
+// and the saved file must say what happened (windows, verdicts, writes, why typing stopped) without a single dictated
+// word, window title, path or account name, in the log file or the file "Save log…" writes. Plus the recorder's
+// bounds (20 takes, about 2 MB).
 internal static class DiagnosticChecks
 {
     static int passed;
@@ -100,16 +101,21 @@ internal static class DiagnosticChecks
         var saved = Diagnostics.Recorder;
         long now = 0;
         var recorder = new DiagnosticRecorder(() => now, () => new DateTimeOffset(2026, 10, 23, 9, 30, 0, TimeSpan.FromHours(-5)));
-        var compact = new List<string>(); recorder.Compact = compact.Add;
+        string folder = Path.Combine(Path.GetTempPath(), "pflow-diagnostics-fictional-" + Guid.NewGuid().ToString("N"));
+        var log = TroubleshootingLog.Start(folder, true, recorder, () => new DateTimeOffset(2026, 10, 23, 9, 30, 0, TimeSpan.FromHours(-5)));
+        var compact = new List<string>(); recorder.Compact = line => { compact.Add(line); log.Append(line); };
+        // As InsertionLog.Record: the recorder keeps the line with its take and the log writes it.
+        void Record(string line) { recorder.Log(line); log.Append(line); }
         Diagnostics.Recorder = recorder;
         try {
             string[] fixture = ["Marigold", "lighthouse", "keeper", "Tessaly", "Quorvane", "copper", "kettle"];
             const string title = "Quorvane budget draft - Notepad", path = @"C:\Users\Tessaly Marigold\Documents\quorvane notes.txt";
             recorder.Event("worker.start", new DiagField("result", "ready"), new DiagField("ms", 1840));
-            recorder.Log("insert failed: IOException: Could not open '" + path + "'");
+            Record("insert failed: IOException: Could not open '" + path + "'");
             recorder.BeginTake(new DiagField("trigger", "hold"), new DiagField("key", "right-ctrl"), new DiagField("liveText", "type"));
-            recorder.Log("take: app=notepad field=Document/RichEditD2DPT/Win32 insertable live=type copy=False");
-            recorder.Log("insert failed: IOException: The file " + path + " is in use");
+            Record("take: app=notepad field=Document/RichEditD2DPT/Win32 insertable live=type copy=False");
+            Record("insert failed: IOException: The file " + path + " is in use");
+            Record("take failed: " + PrivateLog.Reason(new IOException("Could not read " + path)));
             // Live windows through the real speed rule: one quick, then two slow ones in a row end live words.
             var session = new LiveSession(3, clock: () => now);
             var pcm = new short[16_000 * 3]; for (int i = 0; i < pcm.Length; i++) pcm[i] = (short)(i % 40 < 20 ? 6000 : -6000);
@@ -152,17 +158,22 @@ internal static class DiagnosticChecks
             AppendOnly();
             recorder.EndTake(new DiagField("result", "Inserted"));
 
-            string report = recorder.Report([new DiagField("cpu.name", "Fictional Core 5 125U"), new DiagField("pflow.installedIn", path)]);
-            string everything = report + string.Join("\n", compact);
+            string report = log.Report([new DiagField("pflow.version", "0.1.29"), new DiagField("windows.build", "26100.4061"), new DiagField("settings.liveText", "type"), new DiagField("fictional.folder", path)]);
+            string logFile = string.Join("\n", Directory.GetFiles(log.Folder).Select(File.ReadAllText));
+            string everything = report + string.Join("\n", compact) + logFile;
+            Check("the saved file: what it is, the short header, the log lines, then pFlow's events and the takes",
+                report.StartsWith("pFlow troubleshooting log" + Environment.NewLine, StringComparison.Ordinal)
+                && report.Contains("pflow.version: 0.1.29") && report.Contains("fictional.folder: \"<path>") && report.IndexOf("[log]", StringComparison.Ordinal) < report.IndexOf("[pFlow, ms since it started]", StringComparison.Ordinal)
+                && report.Contains("-05:00 take: app=notepad field=Document/RichEditD2DPT/Win32 insertable live=type copy=False") && report.Contains("-05:00 diag take 1 +0 ms take.start trigger=hold"));
             Console.WriteLine("DIAGNOSTIC REPORT EXCERPT:\n" + string.Join("\n", report.Split('\n').Where(l => l.Contains("typing.") || l.Contains("live.window")).Take(8)));
             Check("the report names why typing stopped and how the read-back differed (numbers only)",
                 stop == LiveStop.Uncertain && report.Contains("typing.stop reason=Uncertain stage=live writeAccepted=yes") && report.Contains("firstDifferenceAt="));
             Check("the report keeps every live window with its verdict", report.Split('\n').Count(l => l.Contains(" live.window ")) == 3 && report.Contains("tookMs=7000 limitMs=6000 slow=yes slowInARow=1"));
             Check("the report keeps each write with its method, size and read-back", report.Contains("typing.write stage=live method=\"range write\"") && report.Contains("readBackMatches=no") && report.Contains("method=keys"));
             Check("the report says a held key paused typing and the end-of-take replace", report.Contains("typing.wait") && report.Contains("mode=\"replace own words\""));
-            Check("the take's summary counts its steps in insertion.log", compact.Any(l => l.StartsWith("diag take 1 ") && l.Contains("take.end") && l.Contains("live.window=3") && l.Contains("typing.write=")));
-            Check("insertion.log gets the decisions, not every window", compact.Any(l => l.Contains("typing.stop")) && !compact.Any(l => l.Contains(" live.window ")));
-            Check("no fixture word appears in the report or the log lines", !fixture.Any(word => everything.Contains(word, StringComparison.OrdinalIgnoreCase)));
+            Check("the take's summary counts its steps in the log", compact.Any(l => l.StartsWith("diag take 1 ") && l.Contains("take.end") && l.Contains("live.window=3") && l.Contains("typing.write=")));
+            Check("the log gets the decisions, not every window", compact.Any(l => l.Contains("typing.stop")) && !compact.Any(l => l.Contains(" live.window ")) && logFile.Contains("typing.stop") && !logFile.Contains(" live.window "));
+            Check("no fixture word appears in the saved file, the log lines or the log file", !fixture.Any(word => everything.Contains(word, StringComparison.OrdinalIgnoreCase)));
             Check("no window title, path or account name appears", !everything.Contains(title) && !everything.Contains(@"C:\") && !everything.Contains("Users")
                 && !everything.Contains("Documents") && everything.Contains("<path>"));
             Check("timestamps are milliseconds since the take began", report.Contains("[take 1, began 09:30:00, ms since it began]") && report.Contains("+0 ms take.start trigger=hold"));
@@ -177,7 +188,7 @@ internal static class DiagnosticChecks
                 && PrivateLog.AppLabel("QuorvaneLedger") == "other" && PrivateLog.AppLabel(null) == "other");
             Check("Japanese, Chinese and Korean input languages compose text; English and German do not",
                 InputLanguages.Composes(0x0411) && InputLanguages.Composes(0x0804) && InputLanguages.Composes(0x0404) && InputLanguages.Composes(0x0412) && !InputLanguages.Composes(0x0409) && !InputLanguages.Composes(0x0407));
-        } finally { Diagnostics.Recorder = saved; }
+        } finally { Diagnostics.Recorder = saved; if (Directory.Exists(folder)) Directory.Delete(folder, true); }
         Console.WriteLine($"{passed} diagnostic checks passed.");
     }
 }

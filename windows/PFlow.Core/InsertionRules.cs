@@ -25,6 +25,14 @@ public sealed record OwnedWords(int Start, string Text)
         if (Start < 0 || Start + Text.Length > fieldText.Length) return "the field is shorter than pFlow's words";
         return Plain(fieldText.Substring(Start, Text.Length)) == Plain(Text) ? null : "the selected text is not pFlow's words";
     }
+    /// As above, in a field that began as an empty editor's placeholder (W3): the field and its selection as pFlow
+    /// sees them (EditorPlaceholder.Seen), the coordinates its live words were typed and selected in.
+    public string? Mismatch(string fieldText, int selectionStart, int selectionLength, EditorPlaceholder.Start? emptyEditor)
+    {
+        if (emptyEditor == null) return Mismatch(fieldText, selectionStart, selectionLength);
+        var view = EditorPlaceholder.Seen(fieldText, new TextSpan(selectionStart, selectionLength), emptyEditor.Text);
+        return Mismatch(view.Value, view.Selection!.Value.Start, view.Selection.Value.Length);
+    }
     static string Plain(string text) => text.Replace(' ', ' ');
 }
 
