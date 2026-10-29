@@ -11,7 +11,7 @@ using Forms = System.Windows.Forms;
 
 // "Type in the current app" on Windows, in the signed-in session, against
 // fields the test owns (a WinForms edit and rich edit in a separate host
-// process, a throwaway Notepad tab, a local Edge page). Transcript updates are
+// process, a throwaway Notepad tab, a local Edge page, VS Code when installed). Transcript updates are
 // scripted or come from fictional narration through the live path; no
 // microphone and no key events into other apps.
 internal static partial class Program
@@ -296,8 +296,7 @@ internal static partial class Program
 
             await Stops(host, notepad, notepadEdit);
             await Browser(directory, matrix);
-            Console.WriteLine("LIVE Electron editor NOT RUN: no VS Code, Cursor or other Electron editor is installed on this VM.");
-            matrix.Add("Electron (VS Code): absent on this VM, NOT RUN");
+            await VsCodeInline(matrix);
             await TypingWithNarration(directory, host, notepad);
             Check("live typing never touched the clipboard", Native.GetClipboardSequenceNumber() == clipboard);
             foreach (string line in matrix) Console.WriteLine("LIVE matrix: " + line);
