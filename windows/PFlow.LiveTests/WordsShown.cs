@@ -75,12 +75,7 @@ internal static partial class Program
                         () => { string title = Title(page.Window); return Task.FromResult(title.Length > page.Name.Length + 3 ? title[(page.Name.Length + 3)..] : ""); }, pipeline, rig, tallies, browser == "chrome" ? "chrome" : "msedge");
                 } finally { await ClosePage(browser, page); }
             }
-        } finally {
-            QuitHost(hostDir);
-            if (notepad != null) await CloseOurNotepadTab(notepad, name);
-            rig.Preview.Close(); rig.Capsule.Close(); rig.Owner.Dispose(); await rig.Whisper.DisposeAsync();
-            await Task.Delay(500); try { Directory.Delete(directory, true); } catch (IOException) { }
-        }
+        } finally { await CleanUp(hostDir, notepad, name, rig); }
         foreach (var t in tallies) {
             Console.WriteLine($"CARDS total {t.Target}: takes={t.Takes} cards={t.Cards} cardsWithWordsOnce={t.CardsWithWords} cardsWithoutWords={t.CardsWithout} noCardButMissing={t.NoCardMissing} statuses=[{string.Join(" | ", t.Statuses.Distinct())}]");
             Check($"W9 {t.Target}: no Copy card where the field shows the finished text once ({t.CardsWithWords} of {t.Takes})", t.CardsWithWords == 0);
@@ -160,16 +155,27 @@ internal static partial class Program
             }
             string? electron = new[] { @"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe", @"%ProgramFiles%\Microsoft VS Code\Code.exe" }.Select(Environment.ExpandEnvironmentVariables).FirstOrDefault(File.Exists);
             Console.WriteLine(electron == null ? "SHOWN electron NOT RUN: no Electron editor (VS Code) is installed on this VM" : "SHOWN electron present but not driven by this harness (NOT RUN): " + Path.GetFileName(electron));
-        } finally {
-            QuitHost(hostDir);
-            if (notepad != null) await CloseOurNotepadTab(notepad, name);
-            rig.Preview.Close(); rig.Capsule.Close(); rig.Owner.Dispose(); await rig.Whisper.DisposeAsync();
-            await Task.Delay(500); try { Directory.Delete(directory, true); } catch (IOException) { }
-        }
+        } finally { await CleanUp(hostDir, notepad, name, rig); }
         foreach (var t in tallies) {
             Console.WriteLine($"SHOWN total {t.Target}: takes={t.Takes} typingStarted={t.Started} (afterLook={t.StartedAfterLook}, late={t.StartedLate}) inCard={t.InCard} visibleBeforeRelease={t.VisibleBeforeRelease} cards={t.Cards}");
             Check($"W10 {t.Target}: live words visible somewhere before the key is released in every take ({t.VisibleBeforeRelease}/{t.Takes})", t.VisibleBeforeRelease == t.Takes);
         }
+    }
+
+    /// After a run, whether it passed or stopped: every step runs, and one that fails is printed, never thrown, so
+    /// the run reports its own first error (an error thrown here would replace it). A host never started is skipped.
+    static async Task CleanUp(string hostDir, AutomationElement? notepad, string name,
+        (StateStore Store, Whisper Whisper, LocalTextModel Text, LivePreview Preview, Capsule Capsule, System.Windows.Interop.HwndSource Owner, string Directory) rig)
+    {
+        async Task Quietly(string step, Func<Task> work)
+        {
+            try { await work(); } catch (Exception error) { Console.WriteLine($"CLEANUP {step} failed: {error.GetType().Name} (the run's own result stands)"); }
+        }
+        await Quietly("host", () => { if (Directory.Exists(hostDir)) QuitHost(hostDir); return Task.CompletedTask; });
+        if (notepad != null) await Quietly("notepad tab", () => CloseOurNotepadTab(notepad, name));
+        await Quietly("windows", () => { rig.Preview.Close(); rig.Capsule.Close(); rig.Owner.Dispose(); return Task.CompletedTask; });
+        await Quietly("speech worker", async () => await rig.Whisper.DisposeAsync());
+        await Quietly("folder", async () => { await Task.Delay(500); try { Directory.Delete(rig.Directory, true); } catch (IOException) { } });
     }
 
     static bool NoLooks => harnessArgs.Contains("--no-looks") || Environment.GetEnvironmentVariable("PFLOW_NO_LOOKS") == "1";
