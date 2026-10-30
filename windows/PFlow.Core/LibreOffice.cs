@@ -19,8 +19,14 @@ public static class LibreOfficeField
     public static bool Applies(string? program) => string.Equals(program, Program, StringComparison.OrdinalIgnoreCase);
 
     /// What a pass found: the field or null, whether the field was found by its caret (no object said FOCUSED),
-    /// whether the deadline stopped the pass (then nothing is known), how many objects it looked at, and why.
-    public readonly record struct Pass<T>(T? Field, bool ByCaret, bool Stopped, int Objects, string Why) where T : class;
+    /// whether the deadline stopped the pass (then nothing is known), how many objects it looked at, why, and how many
+    /// objects could not be read (gone while the pass ran: LibreOffice rebuilds parts of a window it is still starting).
+    public readonly record struct Pass<T>(T? Field, bool ByCaret, bool Stopped, int Objects, string Why, int Unreadable = 0) where T : class
+    {
+        /// The pass did not see the whole window, so it could not say that nothing is focused: the deadline stopped it,
+        /// or it found no field while some objects could not be read. Then nothing is known (LooksAgain may look again).
+        public bool Unfinished => Stopped || (Field == null && Unreadable > 0);
+    }
     public const string Focused = "a focused object", CaretInDocument = "the caret in the only document", NoDocument = "no document and nothing focused",
         NoCaret = "no caret in the document and nothing focused";
 
@@ -33,25 +39,34 @@ public static class LibreOfficeField
     ///   inside it whose caret offset is 0 or more (the caret paragraph) is the field, found by its caret;
     /// - anything else, or the pass cut short: no field, with the reason.
     /// `caret` is the object's IAccessibleText caret offset, or null when it has none; it is asked only inside a document.
+    /// A call that fails with an error `gone` accepts marks that one object unreadable: it is skipped and counted, a
+    /// FOCUSED object elsewhere is still the field, but with nothing FOCUSED the pass is unfinished and finds no field.
     public static Pass<T> Find<T>(T window, Func<T, IReadOnlyList<T>?> children, Func<T, int> role, Func<T, int> state, Func<T, int?> caret,
-        CallDeadline deadline, int budget = Budget) where T : class
+        CallDeadline deadline, int budget = Budget, Func<Exception, bool>? gone = null) where T : class
     {
         var queue = new Queue<(T Node, bool InDocument)>(); queue.Enqueue((window, false));
-        int objects = 0, documents = 0, carets = 0; T? caretObject = null;
+        int objects = 0, documents = 0, carets = 0, unreadable = 0; T? caretObject = null;
         while (queue.Count > 0) {
             var (node, inDocument) = queue.Dequeue();
-            if (deadline.Over) return new(null, false, true, objects, WeakFieldRule.TooSlow);
-            if (objects == budget) return new(null, false, false, objects, "more than " + budget + " objects");
+            if (deadline.Over) return new(null, false, true, objects, WeakFieldRule.TooSlow, unreadable);
+            if (objects == budget) return new(null, false, false, objects, "more than " + budget + " objects", unreadable);
             objects++;
-            int kind = role(node);
-            if ((state(node) & WeakFieldRule.StateFocused) != 0) return new(node, false, false, objects, Focused);
-            bool document = kind == WeakFieldRule.RoleDocument;
+            bool document, hasCaret; IReadOnlyList<T>? list = null;
+            try {
+                int kind = role(node);
+                if ((state(node) & WeakFieldRule.StateFocused) != 0) return new(node, false, false, objects, Focused, unreadable);
+                document = kind == WeakFieldRule.RoleDocument;
+                hasCaret = inDocument && caret(node) is >= 0;
+                if (kind is not (RoleMenuBar or RoleMenu or RoleMenuItem)) {
+                    if (deadline.Over) return new(null, false, true, objects, WeakFieldRule.TooSlow, unreadable);
+                    list = children(node);
+                }
+            } catch (Exception error) when (gone?.Invoke(error) == true) { unreadable++; continue; }
             if (document) documents++;
-            if (inDocument && caret(node) is >= 0) { carets++; caretObject = node; }
-            if (kind is RoleMenuBar or RoleMenu or RoleMenuItem) continue;
-            if (deadline.Over) return new(null, false, true, objects, WeakFieldRule.TooSlow);
-            if (children(node) is { } list) foreach (var child in list) queue.Enqueue((child, inDocument || document));
+            if (hasCaret) { carets++; caretObject = node; }
+            if (list != null) foreach (var child in list) queue.Enqueue((child, inDocument || document));
         }
+        if (unreadable > 0) return new(null, false, false, objects, unreadable + (unreadable == 1 ? " object" : " objects") + " could not be read and nothing focused", unreadable);
         if (documents != 1) return new(null, false, false, objects, documents == 0 ? NoDocument : documents + " documents and nothing focused");
         if (carets != 1) return new(null, false, false, objects, carets == 0 ? NoCaret : carets + " objects with a caret in the document and nothing focused");
         return new(caretObject, true, false, objects, CaretInDocument);
@@ -60,10 +75,11 @@ public static class LibreOfficeField
     /// Where a look found the person: the front window, its process and its focused control (window handles as numbers).
     public readonly record struct Spot(long Window, long Process, long Control);
 
-    /// The look at the take's start ran out of time in a LibreOffice window (the pass is longest on first contact):
-    /// one more look when the take ends, before delivery, stands in for it, and only at the very same window, process
-    /// and focused control. Its answer becomes the target and delivery checks it as every target is checked. A start
-    /// refused for any other reason, any other app, or anything moved: no second look (History and the card).
-    public static bool LooksAgain(bool office, bool ranOutOfTime, Spot atStart, Spot now) =>
-        office && ranOutOfTime && atStart.Window != 0 && atStart.Control != 0 && atStart == now;
+    /// The look at the take's start could not finish in a LibreOffice window (Pass.Unfinished: it ran out of time, or
+    /// LibreOffice was still rebuilding the window it had just opened): one more look when the take ends, before
+    /// delivery, stands in for it, and only at the very same window, process and focused control. Its answer becomes the
+    /// target and delivery checks it as every target is checked. A start refused for any other reason, any other app,
+    /// or anything moved: no second look (History and the card).
+    public static bool LooksAgain(bool office, bool unfinished, Spot atStart, Spot now) =>
+        office && unfinished && atStart.Window != 0 && atStart.Control != 0 && atStart == now;
 }
