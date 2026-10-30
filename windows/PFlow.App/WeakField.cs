@@ -109,7 +109,10 @@ internal sealed class WeakField
                 role = acc.get_accRole(child) is int r ? r : 0;
                 state = acc.get_accState(child) is int s ? s : 0;
             }
-        } catch (Exception error) when (error is COMException or InvalidCastException or ArgumentException or UnauthorizedAccessException) { acc = null; }
+        } catch (Exception error) when (error is COMException or InvalidCastException or ArgumentException or UnauthorizedAccessException) {
+            // In LibreOffice an object gone mid-look (the field dropped right after it was confirmed) leaves the look unfinished.
+            acc = null; unfinished = office;
+        }
         if (uiaPassword) { why = "password"; return new(Kinds.PasteOnly, control, acc, null, role, state, true); }
         if (stopped || deadline.Over) { why = WeakFieldRule.TooSlow; unfinished = office; return null; }
         if (passWhy != null) { why = passWhy; return null; }
