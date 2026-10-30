@@ -128,6 +128,8 @@ internal static partial class Program
         result.Typed = typing && slot.Typed(session);
         InsertionLog.Record("live: windows=" + result.Report.Windows + " typed=" + result.Typed);
         string wav = Path.Combine(directory, name + ".wav"); File.Copy(Path.Combine(root, audio), wav, true);
+        // W11, as Program.Finish: LibreOffice's look at the start ran out of time: one more look now, at the same spot.
+        target = target.AtTakeEnd();
         var timing = new Dictionary<string, double>();
         var pipeline = new DictationPipeline(store, whisper, textModel) { Timing = (key, ms) => timing[key] = ms };
         var final = Stopwatch.StartNew();

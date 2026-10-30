@@ -159,6 +159,8 @@ internal static partial class Program
     }
     static async Task Run()
     {
+        if (harnessArgs.Contains("--writer-first")) { await WriterFirstContact(); return; }
+        if (harnessArgs.Contains("--copy-button")) { await CopyButtonStates(); return; }
         if (keysOnly) { await Keys(); return; }
         if (heldOnly) { await Held(); return; }
         if (cardsOnly) { await Cards(); return; }
