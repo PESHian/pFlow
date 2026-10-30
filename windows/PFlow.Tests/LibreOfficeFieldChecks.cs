@@ -19,6 +19,8 @@ internal static class LibreOfficeFieldChecks
         public readonly Dictionary<string, (int Role, int State)> Facts = new();
         public readonly Dictionary<string, int> Carets = new();
         public readonly HashSet<string> Opened = new();
+        /// Objects gone while the pass runs: reading them fails (a fictional error the pass is told counts as gone).
+        public readonly HashSet<string> Gone = new();
         public long Now; public int Cost;
         public Tree Add(string parent, string name, int role, int state = 0, int? caret = null)
         {
@@ -27,8 +29,9 @@ internal static class LibreOfficeFieldChecks
         }
         public LibreOfficeField.Pass<string> Find(int budget = LibreOfficeField.Budget, int deadlineMs = CallDeadline.Default) =>
             LibreOfficeField.Find("window", n => { Now += Cost; Opened.Add(n); return Kids.TryGetValue(n, out var k) ? k : []; },
-                n => { Now += Cost; return Facts.TryGetValue(n, out var f) ? f.Role : Client; }, n => { Now += Cost; return Facts.TryGetValue(n, out var f) ? f.State : 0; },
-                n => { Now += Cost; return Carets.TryGetValue(n, out int c) ? c : null; }, new CallDeadline(deadlineMs, () => Now).Start(), budget);
+                n => { Now += Cost; if (Gone.Contains(n)) throw new TimeoutException("fictional: gone"); return Facts.TryGetValue(n, out var f) ? f.Role : Client; },
+                n => { Now += Cost; return Facts.TryGetValue(n, out var f) ? f.State : 0; },
+                n => { Now += Cost; return Carets.TryGetValue(n, out int c) ? c : null; }, new CallDeadline(deadlineMs, () => Now).Start(), budget, error => error is TimeoutException);
     }
 
     /// Writer as the probe saw it at first contact (document focused): menu bar, two toolbars, the document with three
@@ -111,9 +114,19 @@ internal static class LibreOfficeFieldChecks
         {
             var t = Writer(); t.Cost = 5;
             var found = t.Find();
-            Check("deadline over (5 ms a call, 300 ms): the pass stops, refused, nothing claimed", found is { Field: null, Stopped: true, Why: WeakFieldRule.TooSlow } && t.Now <= 320);
+            Check("deadline over (5 ms a call, 300 ms): the pass stops, refused, unfinished, nothing claimed", found is { Field: null, Stopped: true, Unfinished: true, Why: WeakFieldRule.TooSlow } && t.Now <= 320);
             var quick = Writer(); quick.Cost = 0;
             Check("deadline: a quick app's pass is not stopped", quick.Find() is { Stopped: false, Field: "caret-para" });
+        }
+        {
+            // LibreOffice rebuilding a window it has just opened (measured: E_FAIL from one object in 5 of 12 fresh starts).
+            var t = Writer(); t.Gone.Add("panel3");
+            var found = t.Find();
+            Check("an object gone during the pass, nothing FOCUSED: no field, unfinished (the caret paragraph is never taken on a partial view)",
+                found is { Field: null, Stopped: false, Unreadable: 1, Unfinished: true } && found.Why == "1 object could not be read and nothing focused");
+            var focused = Writer(); focused.Gone.Add("panel3"); focused.Add("formatting", "stylebox", Combo, Focused);
+            Check("an object gone during the pass, and a FOCUSED object elsewhere: that object is the field", focused.Find() is { Field: "stylebox", Unfinished: false });
+            Check("a pass that saw the whole window is finished, with or without a field", !Writer().Find().Unfinished && !Writer().Find(budget: 20).Unfinished);
         }
         {
             var found = Writer().Find(budget: 20);
@@ -147,8 +160,8 @@ internal static class LibreOfficeFieldChecks
 
         // The second look at the take's end.
         var spot = new LibreOfficeField.Spot(0x1001, 4321, 0x1001);
-        Check("second look: the start ran out of time in LibreOffice, same window, process and control: allowed", LibreOfficeField.LooksAgain(true, true, spot, spot));
-        Check("second look: the start was refused for another reason (two carets, no document): not allowed", !LibreOfficeField.LooksAgain(true, false, spot, spot));
+        Check("second look: the start could not finish in LibreOffice (out of time, or objects gone), same window, process and control: allowed", LibreOfficeField.LooksAgain(true, true, spot, spot));
+        Check("second look: the start finished and was refused (two carets, no document): not allowed", !LibreOfficeField.LooksAgain(true, false, spot, spot));
         Check("second look: another app that ran out of time (Notepad++ busy): not allowed", !LibreOfficeField.LooksAgain(false, true, spot, spot));
         Check("second look: another window, process or focused control: not allowed", !LibreOfficeField.LooksAgain(true, true, spot, spot with { Window = 0x2002 })
             && !LibreOfficeField.LooksAgain(true, true, spot, spot with { Process = 99 }) && !LibreOfficeField.LooksAgain(true, true, spot, spot with { Control = 0x3003 }));

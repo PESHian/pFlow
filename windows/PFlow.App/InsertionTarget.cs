@@ -45,8 +45,8 @@ internal sealed class InsertionTarget : IInsertionTarget
     OwnedWords? own;
     /// An app UI Automation cannot read (WeakField): read and checked its own way, or pasted unchecked.
     readonly WeakField? weak;
-    /// W11: the window is LibreOffice's, and its look for the field ran out of time (AtTakeEnd looks once more).
-    readonly bool office, ranOutOfTime;
+    /// W11: the window is LibreOffice's, and its look for the field could not finish (AtTakeEnd looks once more).
+    readonly bool office, unfinished;
     /// W3: the field held only an empty editor's placeholder when it was captured (EditorPlaceholder): it counts as
     /// empty, so pFlow's words must then be all of it, exactly once. Decided once, the first time it is needed (it may
     /// ask the page for its classes), from the text captured; an end-of-take capture carries the take's decision.
@@ -84,10 +84,10 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// Why the field cannot take text, for the log; null when it can.
     internal string? Refusal { get; }
     InsertionTarget(AutomationElement e, string text, int start, int length, bool readable, string? refusal, WeakField? weak = null, string? blocked = null, bool hidden = false,
-        bool office = false, bool ranOutOfTime = false)
+        bool office = false, bool unfinished = false)
     {
         element = e; runtimeId = e.GetRuntimeId(); before = text; this.start = start; this.length = length; this.readable = readable; Refusal = refusal; this.weak = weak; this.blocked = blocked; this.hidden = hidden;
-        this.office = office; this.ranOutOfTime = ranOutOfTime;
+        this.office = office; this.unfinished = unfinished;
         foreground = Native.GetForegroundWindow(); Native.GetWindowThreadProcessId(foreground, out processId); control = LiveTextField.FocusedControl(foreground);
         placeholder = blocked == null && !readable && refusal != null && ChromiumFocused();
         if (placeholder) { Refusal = refusal + "; Chromium placeholder pane"; Knock(); }
@@ -248,7 +248,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         string refusal = focusable ? "no text pattern" : "disabled or not keyboard-focusable";
         // An app UI Automation cannot read (LibreOffice, Notepad++): its own accessibility or messages, else a
         // checked paste. Never in a Chromium window (browsers, Electron apps), which keep their own path.
-        var weak = WeakField.Find(front, e, ChromiumWindow(front), out string why, out bool office);
+        var weak = WeakField.Find(front, e, ChromiumWindow(front), out string why, out bool office, out bool unfinished);
         if (weak is { Protected: true }) throw new InvalidOperationException("Dictation is off in password fields.");
         if (weak != null) {
             var state = weak.State();
@@ -256,21 +256,21 @@ internal sealed class InsertionTarget : IInsertionTarget
         }
         if (why != WeakFieldRule.InChromium) refusal += "; " + why;
         // Unsupported fields still permit dictation, but can never receive input or clipboard data.
-        return new(e, "", 0, 0, false, refusal, office: office, ranOutOfTime: why == WeakFieldRule.TooSlow);
+        return new(e, "", 0, 0, false, refusal, office: office, unfinished: unfinished);
     }
-    /// W11: LibreOffice's first contact. When this capture's look ran out of time in a LibreOffice window, one more look
+    /// W11: LibreOffice's first contact. When this capture's look could not finish in a LibreOffice window, one more look
     /// when the take ends, before delivery: at the same window, process and focused control (LibreOfficeField.LooksAgain)
     /// its answer is the take's target, and delivery checks it as it checks every target (Validate). Otherwise this
     /// capture stays (History and the card). Program.Finish asks, and the live checks' take, which mirrors it.
     internal InsertionTarget AtTakeEnd()
     {
-        if (!office || !ranOutOfTime) return this;
+        if (!office || !unfinished) return this;
         InsertionTarget again;
         try { again = Capture(); }
         catch (Exception error) when (error is InvalidOperationException or ElementNotAvailableException or COMException) {
             InsertionLog.Record("take end: LibreOffice look again refused: " + InsertionLog.Reason(error)); return this;
         }
-        bool allowed = LibreOfficeField.LooksAgain(office, ranOutOfTime, Spot, again.Spot);
+        bool allowed = LibreOfficeField.LooksAgain(office, unfinished, Spot, again.Spot);
         InsertionLog.Record("take end: LibreOffice looked again: " + (!allowed ? "another window, process or focused control; kept the start" : again.CanInsert ? "field " + again.Kind : "not insertable: " + again.Refusal));
         return allowed ? again : this;
     }

@@ -54,10 +54,11 @@ internal sealed class WeakField
     /// (`office`) whose accFocus gives nothing (its bridge on first contact), one breadth-first pass over the window
     /// finds the field (LibreOfficeField.Find); other apps keep the depth-first walk.
     internal static WeakField? Find(IntPtr window, AutomationElement focused, bool chromium, out string why, int budget = CallDeadline.Default) =>
-        Find(window, focused, chromium, out why, out _, budget);
-    internal static WeakField? Find(IntPtr window, AutomationElement focused, bool chromium, out string why, out bool office, int budget = CallDeadline.Default)
+        Find(window, focused, chromium, out why, out _, out _, budget);
+    /// `unfinished`: in a LibreOffice window, its pass could not see the whole window (LibreOfficeField.Pass.Unfinished).
+    internal static WeakField? Find(IntPtr window, AutomationElement focused, bool chromium, out string why, out bool office, out bool unfinished, int budget = CallDeadline.Default)
     {
-        office = false;
+        office = false; unfinished = false;
         if (chromium) { why = WeakFieldRule.Decide(default(WeakFacts) with { Chromium = true }).Why; return null; }
         IntPtr control = LiveTextField.FocusedControl(window);
         if (control == IntPtr.Zero) { why = "no focused control"; return null; }
@@ -85,13 +86,21 @@ internal sealed class WeakField
             if (!stopped && acc != null && child == 0 && (StateOf(acc) & WeakFieldRule.StateFocused) == 0) {
                 if (office && root != null) {
                     // W11: LibreOffice's bridge on first contact knows no focus: the first FOCUSED object breadth first, else
-                    // the caret in its only document. Its own reason when it finds neither.
+                    // the caret in its only document (on a thread of its own: PassApart). Its own reason when it finds neither.
                     var clock = Stopwatch.StartNew();
-                    var pass = LibreOfficeField.Find(root, Children, RoleOf, StateOf, CaretOf, deadline);
-                    LastPass = new(clock.Elapsed.TotalMilliseconds, pass.Objects, pass.Why);
-                    InsertionLog.Record("LibreOffice pass: " + pass.Why + ", " + pass.Objects + " objects, " + clock.ElapsedMilliseconds + " ms");
-                    stopped = pass.Stopped; byCaret = pass.ByCaret; acc = pass.Field;
-                    if (acc == null && !stopped) passWhy = "LibreOffice: " + pass.Why;
+                    var (pass, foundRole) = PassApart(control, deadline);
+                    stopped = pass.Stopped; byCaret = pass.ByCaret; acc = null; string outcome = pass.Why;
+                    if (pass.Field is { } found) {
+                        // The same object read again from this thread: still focused, or still holding the caret, same role.
+                        acc = Follow(root, found.Path, deadline);
+                        if (acc == null || RoleOf(acc) != foundRole || !(byCaret ? CaretOf(acc) is >= 0 : (StateOf(acc) & WeakFieldRule.StateFocused) != 0)) {
+                            acc = null; stopped = deadline.Over; outcome = stopped ? WeakFieldRule.TooSlow : "the window changed during the look";
+                        }
+                    }
+                    LastPass = new(clock.Elapsed.TotalMilliseconds, pass.Objects, outcome);
+                    InsertionLog.Record("LibreOffice pass: " + outcome + ", " + pass.Objects + " objects, " + clock.ElapsedMilliseconds + " ms");
+                    // A field found and then not confirmed from this thread is an unfinished look too.
+                    if (acc == null && !stopped) { passWhy = "LibreOffice: " + outcome; unfinished = pass.Unfinished || pass.Field != null; }
                 } else if (AccessibleWalk.FocusedBelow(acc, Children, a => (StateOf(a) & WeakFieldRule.StateFocused) != 0, deadline, out stopped) is { } below) acc = below;
             }
             if (acc != null && !stopped) {
@@ -100,7 +109,7 @@ internal sealed class WeakField
             }
         } catch (Exception error) when (error is COMException or InvalidCastException or ArgumentException or UnauthorizedAccessException) { acc = null; }
         if (uiaPassword) { why = "password"; return new(Kinds.PasteOnly, control, acc, null, role, state, true); }
-        if (stopped || deadline.Over) { why = WeakFieldRule.TooSlow; return null; }
+        if (stopped || deadline.Over) { why = WeakFieldRule.TooSlow; unfinished = office; return null; }
         if (passWhy != null) { why = passWhy; return null; }
         bool scintilla = LiveTextField.BaseClass(control).Equals("Scintilla", StringComparison.OrdinalIgnoreCase);
         IAccessibleText? readable = null; int selections = 0; bool readOnly = false, uiaEditable = false;
@@ -126,6 +135,46 @@ internal sealed class WeakField
     }
 
     static int StateOf(IAccessible a) => a.get_accState(0) is int s ? s : 0;
+
+    sealed record Node(IAccessible Object, int[] Path);
+    /// W11: the LibreOffice pass (LibreOfficeField.Find) on a thread of its own, in the multithreaded apartment. From pFlow's
+    /// UI thread (a single-threaded apartment) each call into LibreOffice costs about twice as much (W11 probe, one fresh
+    /// Writer window, 435 objects: 311-319 ms from a single-threaded apartment, 146-195 ms from the multithreaded one), and
+    /// the pass over a fresh Writer window has to fit the 300 ms limit. The field comes back as its child positions down
+    /// from the window's object, with its role, for Follow. Joined within the deadline: a pass still running then counts as
+    /// stopped (it stops itself at its next look at the deadline, and its answer is dropped).
+    static (LibreOfficeField.Pass<Node> Pass, int Role) PassApart(IntPtr control, CallDeadline deadline)
+    {
+        (LibreOfficeField.Pass<Node> Pass, int Role)? result = null; string failure = "no window object";
+        var thread = new Thread(() => {
+            try {
+                var iid = IAccessibleId;
+                int hr = AccessibleObjectFromWindow(control, OBJID_CLIENT, ref iid, out object top);
+                if (hr != 0 || top is not IAccessible window) { failure = "no window object (0x" + hr.ToString("x") + ")"; return; }
+                // An object LibreOffice dropped while the pass ran answers E_FAIL: that object is counted as gone.
+                var pass = LibreOfficeField.Find(new Node(window, []), n => Children(n.Object)?.Select((child, i) => new Node(child, [.. n.Path, i])).ToList(),
+                    n => RoleOf(n.Object), n => StateOf(n.Object), n => CaretOf(n.Object), deadline, gone: error => error is COMException or InvalidCastException);
+                result = (pass, pass.Field is { } found ? RoleOf(found.Object) : 0);
+            } catch (Exception error) when (error is COMException or InvalidCastException or ArgumentException or UnauthorizedAccessException) {
+                failure = error.GetType().Name + " 0x" + error.HResult.ToString("x");
+            }
+        }) { IsBackground = true, Name = "pFlow LibreOffice pass" };
+        thread.SetApartmentState(ApartmentState.MTA);
+        thread.Start();
+        if (!thread.Join((int)Math.Min(int.MaxValue, deadline.Remaining + 100L))) return (new(null, false, true, 0, WeakFieldRule.TooSlow), 0);
+        return result ?? (new(null, false, false, 0, "the window could not be read: " + failure), 0);
+    }
+    /// The object at `path` (child positions, as Children lists them) down from `root`, read from this thread; null when it
+    /// is gone or the deadline is over.
+    static IAccessible? Follow(IAccessible root, int[] path, CallDeadline deadline)
+    {
+        var current = root;
+        foreach (int i in path) {
+            if (deadline.Over || Children(current) is not { } kids || i >= kids.Count) return null;
+            current = kids[i];
+        }
+        return current;
+    }
     static int RoleOf(IAccessible a) => a.get_accRole(0) is int r ? r : 0;
     /// The object's IAccessible2 caret offset, or null when it has no text or no caret answer.
     static int? CaretOf(IAccessible a) => TextOf(a) is { } t && t.get_caretOffset(out int caret) == 0 ? caret : null;
