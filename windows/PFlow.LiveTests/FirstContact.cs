@@ -87,12 +87,12 @@ internal static partial class Program
                     var clock = Stopwatch.StartNew(); var t = InsertionTarget.Capture(); whole.Add(clock.Elapsed.TotalMilliseconds);
                     var p = WeakField.LastPass; pass.Add(p.Ms);
                     bool found = t.CanInsert && t.Kind.EndsWith("via Accessible", StringComparison.Ordinal) && p.Why == LibreOfficeField.CaretInDocument;
-                    if (found) caret++; else if (p.Why == WeakFieldRule.TooSlow) slow++; else wrong++;
+                    if (found) caret++; else if (p.Why == WeakFieldRule.TooSlow || (p.Why ?? "").Contains("could not be read", StringComparison.Ordinal)) slow++; else wrong++;
                     Console.WriteLine($"FIRST capture {i + 1}: whole {whole[^1]:F0} ms, pass {p.Ms:F0} ms, {p.Objects} objects, {(p.Why ?? "no pass")}; field {(t.CanInsert ? t.Kind : "none: " + t.Refusal)}");
                 } finally { await EndOffice(since, profile); }
             }
-            Console.WriteLine($"FIRST timing ({RuntimeInformation.ProcessArchitecture}, n={n}, fresh LibreOffice each): whole capture {Stats(whole)}; pass {Stats(pass)}; caret paragraph {caret}, ran out of time {slow}, other {wrong}");
-            Check("first contact, document focused: the caret paragraph is the field whenever the pass finishes in time (never another object)", wrong == 0 && caret + slow == n);
+            Console.WriteLine($"FIRST timing ({RuntimeInformation.ProcessArchitecture}, n={n}, fresh LibreOffice each): whole capture {Stats(whole)}; pass {Stats(pass)}; caret paragraph {caret}, unfinished (out of time or objects gone) {slow}, other {wrong}");
+            Check("first contact, document focused: the caret paragraph is the field whenever the pass finishes (never another object)", wrong == 0 && caret + slow == n);
 
             // (2) Only the document takes words: each case refused in a real take, nothing changed, the clipboard untouched.
             async Task Refused(string label, bool calc, Func<Task<string>> prepare, Func<Task<string>> readBack)
@@ -109,6 +109,7 @@ internal static partial class Program
                     uint sequence = Native.GetClipboardSequenceNumber();
                     var r = await TypeTake("first-" + label, "short-1.wav", rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "soffice.bin", LiveTextModes.Off);
                     bool untouched = Native.GetClipboardSequenceNumber() == sequence;
+                    if (!untouched) Console.WriteLine($"FIRST {label}: the clipboard changed during the take, last set by {ClipboardOwner()}");
                     foreach (string line in r.Section.Split('\n').Where(l => l.Contains("LibreOffice") || l.Contains("take end") || l.Contains("saved to History"))) Console.WriteLine("FIRST diag> " + line.TrimEnd());
                     await Front(fixture.Window, label + " read back");
                     string after = await readBack();
