@@ -15,7 +15,7 @@ using PFlow.Windows;
 //                 and what was found. (2) Only the document takes words: the find box focused (Ctrl+F, a fictional search
 //                 typed), the paragraph style box focused (Ctrl+F11) and Calc with a cell selected (not editing) are each
 //                 refused in a real take: nothing changes (read back with keys and the app's own copy, never through
-//                 pFlow's reader), the clipboard untouched during the take.
+//                 pFlow's reader), and this process (where pFlow's code runs) never sets the clipboard during the take.
 // --copy-button   The Copy card's Copy at rest, hovered, pressed, and showing "Copied" while hovered, with the real pointer,
 //                 dark and light, the default accent and a dark custom accent (white ink), read from the screen: the fill
 //                 (the button's most common colour), the text (the label pixel with the most contrast against it), their
@@ -73,6 +73,11 @@ internal static partial class Program
         try {
             await rig.Whisper.Prewarm();
             Console.WriteLine($"FIRST engine '{rig.Whisper.EngineDescription}', {RuntimeInformation.ProcessArchitecture}");
+            // Positive control for the clipboard check below: a change this process makes is seen as this process's.
+            using (var control = new ClipboardChanges()) {
+                SetClipboard("pflow fictional listener control"); await Task.Delay(400);
+                Check("the clipboard listener names this process for a change this process makes", control.ByThisProcess);
+            }
 
             // (1) First contact, document focused: the capture and the pass, a fresh LibreOffice each time.
             var whole = new List<double>(); var pass = new List<double>(); int caret = 0, slow = 0, wrong = 0;
@@ -107,9 +112,14 @@ internal static partial class Program
                     string before = await prepare();
                     SetClipboard(marker); await QuietClipboard();
                     uint sequence = Native.GetClipboardSequenceNumber();
-                    var r = await TypeTake("first-" + label, "short-1.wav", rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "soffice.bin", LiveTextModes.Off);
-                    bool untouched = Native.GetClipboardSequenceNumber() == sequence;
-                    if (!untouched) Console.WriteLine($"FIRST {label}: the clipboard changed during the take, last set by {ClipboardOwner()}");
+                    TypeResult r; bool untouched;
+                    using (var changes = new ClipboardChanges()) {
+                        r = await TypeTake("first-" + label, "short-1.wav", rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "soffice.bin", LiveTextModes.Off);
+                        await Task.Delay(300);
+                        // The VM's clipboard agent sets the clipboard on its own now and then: only a change this process made counts.
+                        untouched = !changes.ByThisProcess;
+                        if (Native.GetClipboardSequenceNumber() != sequence) Console.WriteLine($"FIRST {label}: clipboard changes during the take: {changes.Owners.Count} ({string.Join(", ", changes.Owners)})");
+                    }
                     foreach (string line in r.Section.Split('\n').Where(l => l.Contains("LibreOffice") || l.Contains("take end") || l.Contains("saved to History"))) Console.WriteLine("FIRST diag> " + line.TrimEnd());
                     await Front(fixture.Window, label + " read back");
                     string after = await readBack();
@@ -135,6 +145,20 @@ internal static partial class Program
             rig.Preview.Close(); rig.Capsule.Close(); rig.Owner.Dispose(); await rig.Whisper.DisposeAsync();
             try { System.Windows.Forms.Clipboard.Clear(); } catch (ExternalException) { }
         }
+    }
+
+    /// Every clipboard change while it listens, with the program that made it (GetClipboardOwner as the change arrives).
+    sealed class ClipboardChanges : IDisposable
+    {
+        const int WM_CLIPBOARDUPDATE = 0x031D;
+        readonly HwndSource window = new(new HwndSourceParameters("pFlow fictional clipboard listener") { ParentWindow = new IntPtr(-3) });
+        public readonly List<string> Owners = new();
+        public ClipboardChanges() { window.AddHook(Hook); AddClipboardFormatListener(window.Handle); }
+        IntPtr Hook(IntPtr hwnd, int message, IntPtr w, IntPtr l, ref bool handled) { if (message == WM_CLIPBOARDUPDATE) Owners.Add(ClipboardOwner()); return IntPtr.Zero; }
+        public bool ByThisProcess => Owners.Any(o => o.StartsWith("this process", StringComparison.Ordinal));
+        public void Dispose() { RemoveClipboardFormatListener(window.Handle); window.Dispose(); }
+        [DllImport("user32.dll")] static extern bool AddClipboardFormatListener(IntPtr window);
+        [DllImport("user32.dll")] static extern bool RemoveClipboardFormatListener(IntPtr window);
     }
 
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
