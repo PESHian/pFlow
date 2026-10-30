@@ -9,6 +9,7 @@ if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); LiveInlineC
 if (args.Contains("--words-shown-only")) { await WordsShownChecks.Run(); return; }
 if (args.Contains("--clipboard-only")) { ClipboardHoldChecks.Run(); ClipboardFormatChecks.Run(); return; }
 if (args.Contains("--installed-only")) { InstalledChecks.Run(); InsertionRuleChecks.Run(); return; }
+if (args.Contains("--w11-only")) { LibreOfficeFieldChecks.Run(); return; }
 if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideChecks.Run(); return; }
 if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); return; }
 if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
@@ -29,6 +30,7 @@ ScrollGlideChecks.Run();
 DiagnosticChecks.Run();
 InstalledChecks.Run();
 InsertionRuleChecks.Run();
+LibreOfficeFieldChecks.Run();
 WaveformChecks.Run();
 IdentityChecks.Run();
 await TroubleshootingLogChecks.Run();
