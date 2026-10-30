@@ -191,17 +191,19 @@ internal static partial class Program
                                                   ("short-3.wav", LiveTextModes.TypeInApp), ("medium-2.wav", LiveTextModes.TypeInApp), ("short-4.wav", LiveTextModes.TypeInApp) }) {
                 string take = "writer-" + mode + "-" + Path.GetFileNameWithoutExtension(audio);
                 await Front(writer.Window, take);
-                SetClipboard(marker);
-                // W11: every clipboard change during the take and the clipboard at each step of pFlow's paste (numbers and program names only).
+                // W11: every clipboard change from the marker on and the clipboard at each step of pFlow's paste (numbers, program
+                // names, and which of the harness's own fictional texts the clipboard held: never its content).
+                string Which(string text) => text == marker ? "the marker" : text == control ? "the history control" : text.Length == 0 ? "no text" : "other text";
                 var clipSteps = new List<string>();
-                InsertionTarget.ClipboardStep = (step, installed) => clipSteps.Add($"{step} {DateTime.Now:HH:mm:ss.fff} seq {Native.GetClipboardSequenceNumber()} (words on at {installed}) owner {ClipboardOwner()}, open by {ClipboardHolder()}");
                 TypeResult r;
                 using (var changes = new ClipboardChanges()) {
-                    uint startSequence = Native.GetClipboardSequenceNumber();
+                    SetClipboard(marker);
+                    uint startSequence = Native.GetClipboardSequenceNumber(); string before = Which(ClipboardText());
+                    InsertionTarget.ClipboardStep = (step, installed) => clipSteps.Add($"{step} {DateTime.Now:HH:mm:ss.fff} seq {Native.GetClipboardSequenceNumber()} (words on at {installed}) owner {ClipboardOwner()}, open by {ClipboardHolder()}");
                     r = await TypeTake(take, audio, rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "soffice.bin", mode);
                     await Task.Delay(300);
                     InsertionTarget.ClipboardStep = null;
-                    Console.WriteLine($"CLIP {take}: capture {r.CaptureMs:F0} ms; start seq {startSequence}; steps: {string.Join(" | ", clipSteps)}; changes: {string.Join(" | ", changes.Changes)}");
+                    Console.WriteLine($"CLIP {take}: capture {r.CaptureMs:F0} ms; held before the take: {before} (seq {startSequence}); after: {Which(ClipboardText())}; steps: {string.Join(" | ", clipSteps)}; changes from the marker on: {string.Join(" | ", changes.Changes)}");
                 }
                 takes++;
                 if (takes == 1) foreach (string line in r.Section.Split('\n').Where(l => Regex.IsMatch(l, "capture\\.detail|typing\\.field|insert|result"))) Console.WriteLine("WRITER diag> " + line.TrimEnd());
