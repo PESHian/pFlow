@@ -153,8 +153,14 @@ internal static partial class Program
         const int WM_CLIPBOARDUPDATE = 0x031D;
         readonly HwndSource window = new(new HwndSourceParameters("pFlow fictional clipboard listener") { ParentWindow = new IntPtr(-3) });
         public readonly List<string> Owners = new();
+        /// Each change as "sequence owner at hh:mm:ss.fff".
+        public readonly List<string> Changes = new();
         public ClipboardChanges() { window.AddHook(Hook); AddClipboardFormatListener(window.Handle); }
-        IntPtr Hook(IntPtr hwnd, int message, IntPtr w, IntPtr l, ref bool handled) { if (message == WM_CLIPBOARDUPDATE) Owners.Add(ClipboardOwner()); return IntPtr.Zero; }
+        IntPtr Hook(IntPtr hwnd, int message, IntPtr w, IntPtr l, ref bool handled)
+        {
+            if (message == WM_CLIPBOARDUPDATE) { string owner = ClipboardOwner(); Owners.Add(owner); Changes.Add(Native.GetClipboardSequenceNumber() + " " + owner + " at " + DateTime.Now.ToString("HH:mm:ss.fff")); }
+            return IntPtr.Zero;
+        }
         public bool ByThisProcess => Owners.Any(o => o.StartsWith("this process", StringComparison.Ordinal));
         public void Dispose() { RemoveClipboardFormatListener(window.Handle); window.Dispose(); }
         [DllImport("user32.dll")] static extern bool AddClipboardFormatListener(IntPtr window);
