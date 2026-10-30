@@ -264,17 +264,18 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// capture stays (History and the card). Program.Finish asks, and the live checks' take, which mirrors it.
     internal InsertionTarget AtTakeEnd()
     {
-        if (!office || !unfinished) return this;
-        InsertionTarget again;
-        try { again = Capture(); }
-        catch (Exception error) when (error is InvalidOperationException or ElementNotAvailableException or COMException) {
-            InsertionLog.Record("take end: LibreOffice look again refused: " + InsertionLog.Reason(error)); return this;
-        }
-        bool allowed = LibreOfficeField.LooksAgain(office, unfinished, Spot, again.Spot);
-        InsertionLog.Record("take end: LibreOffice looked again: " + (!allowed ? "another window, process or focused control; kept the start" : again.CanInsert ? "field " + again.Kind : "not insertable: " + again.Refusal));
-        return allowed ? again : this;
+        // The spot is checked before any read, and any error in the look keeps this start (LibreOfficeField.AtTakeEnd).
+        var chosen = LibreOfficeField.AtTakeEnd(office, unfinished, Spot, this, SpotNow, () => Capture(), t => t.Spot, line => InsertionLog.Record("take end: LibreOffice " + line));
+        if (!ReferenceEquals(chosen, this)) InsertionLog.Record("take end: LibreOffice looked again: " + (chosen.CanInsert ? "field " + chosen.Kind : "not insertable: " + chosen.Refusal));
+        return chosen;
     }
     LibreOfficeField.Spot Spot => new(foreground.ToInt64(), processId, control.ToInt64());
+    /// The spot now, read as the constructor reads it, from cheap calls only.
+    static LibreOfficeField.Spot SpotNow()
+    {
+        IntPtr front = Native.GetForegroundWindow(); Native.GetWindowThreadProcessId(front, out uint process);
+        return new(front.ToInt64(), process, LiveTextField.FocusedControl(front).ToInt64());
+    }
     /// A terminal, a remote or virtual machine window (one list: NoTypePlaces), or an app running above pFlow
     /// (Windows drops pFlow's keys into it without a word): the status the take ends with, or null.
     static string? Blocked(IntPtr front, AutomationElement e)

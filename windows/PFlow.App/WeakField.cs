@@ -92,10 +92,12 @@ internal sealed class WeakField
                     stopped = pass.Stopped; byCaret = pass.ByCaret; acc = null; string outcome = pass.Why;
                     if (pass.Field is { } found) {
                         // The same object read again from this thread: still focused, or still holding the caret, same role.
-                        acc = Follow(root, found.Path, deadline);
-                        if (acc == null || RoleOf(acc) != foundRole || !(byCaret ? CaretOf(acc) is >= 0 : (StateOf(acc) & WeakFieldRule.StateFocused) != 0)) {
-                            acc = null; stopped = deadline.Over; outcome = stopped ? WeakFieldRule.TooSlow : "the window changed during the look";
-                        }
+                        // An object on the way that is gone meanwhile (E_FAIL) is the window changing too: unfinished, below.
+                        try {
+                            acc = Follow(root, found.Path, deadline);
+                            if (acc != null && (RoleOf(acc) != foundRole || !(byCaret ? CaretOf(acc) is >= 0 : (StateOf(acc) & WeakFieldRule.StateFocused) != 0))) acc = null;
+                        } catch (Exception error) when (error is COMException or InvalidCastException) { acc = null; }
+                        if (acc == null) { stopped = deadline.Over; outcome = stopped ? WeakFieldRule.TooSlow : "the window changed during the look"; }
                     }
                     LastPass = new(clock.Elapsed.TotalMilliseconds, pass.Objects, outcome);
                     InsertionLog.Record("LibreOffice pass: " + outcome + ", " + pass.Objects + " objects, " + clock.ElapsedMilliseconds + " ms");
@@ -122,7 +124,7 @@ internal sealed class WeakField
             uiaEditable = (c.ControlType == ControlType.Edit || c.ControlType == ControlType.Document) && c.IsEnabled && c.IsKeyboardFocusable && c.HasKeyboardFocus
                 && !(focused.TryGetCurrentPattern(ValuePattern.Pattern, out var value) && ((ValuePattern)value).Current.IsReadOnly);
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { }
-        if (deadline.Over) { why = WeakFieldRule.TooSlow; return null; }
+        if (deadline.Over) { why = WeakFieldRule.TooSlow; unfinished = office; return null; }
         var (kind, secret, reason) = WeakFieldRule.Decide(new WeakFacts(false, uiaPassword, acc != null, child != 0, role, state, scintilla, readOnly, readable != null, uiaEditable, selections, byCaret));
         why = reason;
         if (secret) return new(Kinds.PasteOnly, control, acc, null, role, state, true);
@@ -154,8 +156,13 @@ internal sealed class WeakField
                 // An object LibreOffice dropped while the pass ran answers E_FAIL: that object is counted as gone.
                 var pass = LibreOfficeField.Find(new Node(window, []), n => Children(n.Object)?.Select((child, i) => new Node(child, [.. n.Path, i])).ToList(),
                     n => RoleOf(n.Object), n => StateOf(n.Object), n => CaretOf(n.Object), deadline, gone: error => error is COMException or InvalidCastException);
-                result = (pass, pass.Field is { } found ? RoleOf(found.Object) : 0);
-            } catch (Exception error) when (error is COMException or InvalidCastException or ArgumentException or UnauthorizedAccessException) {
+                // The field gone before its role was read: role -1 (RoleOf never answers it) fails the check on the UI thread,
+                // so the look is unfinished.
+                int role = -1;
+                if (pass.Field is { } found) try { role = RoleOf(found.Object); } catch (Exception error) when (error is COMException or InvalidCastException) { }
+                result = (pass, role);
+            } catch (Exception error) {
+                // Any error: an error left unhandled on this thread would end pFlow.
                 failure = error.GetType().Name + " 0x" + error.HResult.ToString("x");
             }
         }) { IsBackground = true, Name = "pFlow LibreOffice pass" };

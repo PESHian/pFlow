@@ -167,6 +167,24 @@ internal static class LibreOfficeFieldChecks
             && !LibreOfficeField.LooksAgain(true, true, spot, spot with { Process = 99 }) && !LibreOfficeField.LooksAgain(true, true, spot, spot with { Control = 0x3003 }));
         Check("second look: no window or no focused control at the start: not allowed", !LibreOfficeField.LooksAgain(true, true, spot with { Window = 0 }, spot with { Window = 0 })
             && !LibreOfficeField.LooksAgain(true, true, spot with { Control = 0 }, spot with { Control = 0 }));
+
+        // The take's end (W11 review): the spot before any read, and an error in the look keeps the start.
+        var logged = new List<string>(); int looks = 0;
+        string End(LibreOfficeField.Spot now, Func<string> look, bool unfinishedStart = true) => LibreOfficeField.AtTakeEnd(true, unfinishedStart, spot, "start", () => now,
+            () => { looks++; return look(); }, t => t == "moved" ? spot with { Control = 0x3003 } : spot, logged.Add);
+        Check("take end: same spot, the look answers: its answer is the target", End(spot, () => "again") == "again" && looks == 1);
+        looks = 0;
+        Check("take end: another window, process or focused control: the start, and the look never runs", End(spot with { Window = 0x2002 }, () => "again") == "start"
+            && End(spot with { Process = 99 }, () => "again") == "start" && End(spot with { Control = 0x3003 }, () => "again") == "start" && looks == 0);
+        Check("take end: any error in the look (a busy app's timeout, a bad argument, a COM error, an unknown one) keeps the start, never fails the take",
+            End(spot, () => throw new TimeoutException()) == "start" && End(spot, () => throw new ArgumentException()) == "start"
+            && End(spot, () => throw new System.Runtime.InteropServices.COMException()) == "start" && End(spot, () => throw new NotImplementedException()) == "start");
+        Check("take end: the look's answer is at another spot: the start", End(spot, () => "moved") == "start");
+        looks = 0;
+        Check("take end: a start that finished, or another app: no look at all", End(spot, () => "again", unfinishedStart: false) == "start"
+            && LibreOfficeField.AtTakeEnd(false, true, spot, "start", () => spot, () => { looks++; return "again"; }, _ => spot, logged.Add) == "start" && looks == 0);
+        Check("take end: the log has fixed words and the error's type only", logged.Count == 8 && logged.All(l => l.StartsWith("look again skipped:") || l.StartsWith("look again refused:") || l.StartsWith("looked again:"))
+            && logged.Count(l => l.StartsWith("look again refused: TimeoutException")) == 1);
         Console.WriteLine($"{passed} LibreOffice field checks passed.");
     }
 }
