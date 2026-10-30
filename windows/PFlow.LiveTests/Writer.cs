@@ -192,7 +192,17 @@ internal static partial class Program
                 string take = "writer-" + mode + "-" + Path.GetFileNameWithoutExtension(audio);
                 await Front(writer.Window, take);
                 SetClipboard(marker);
-                var r = await TypeTake(take, audio, rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "soffice.bin", mode);
+                // W11: every clipboard change during the take and the clipboard at each step of pFlow's paste (numbers and program names only).
+                var clipSteps = new List<string>();
+                InsertionTarget.ClipboardStep = (step, installed) => clipSteps.Add($"{step} {DateTime.Now:HH:mm:ss.fff} seq {Native.GetClipboardSequenceNumber()} (words on at {installed}) owner {ClipboardOwner()}, open by {ClipboardHolder()}");
+                TypeResult r;
+                using (var changes = new ClipboardChanges()) {
+                    uint startSequence = Native.GetClipboardSequenceNumber();
+                    r = await TypeTake(take, audio, rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "soffice.bin", mode);
+                    await Task.Delay(300);
+                    InsertionTarget.ClipboardStep = null;
+                    Console.WriteLine($"CLIP {take}: capture {r.CaptureMs:F0} ms; start seq {startSequence}; steps: {string.Join(" | ", clipSteps)}; changes: {string.Join(" | ", changes.Changes)}");
+                }
                 takes++;
                 if (takes == 1) foreach (string line in r.Section.Split('\n').Where(l => Regex.IsMatch(l, "capture\\.detail|typing\\.field|insert|result"))) Console.WriteLine("WRITER diag> " + line.TrimEnd());
                 string saved = await SavedText(writer.Window, file, take);

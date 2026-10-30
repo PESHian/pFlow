@@ -25,6 +25,8 @@ internal static partial class Program
 
     sealed class TypeResult
     {
+        /// W11: how long the take's first capture took (ms).
+        public double CaptureMs = -1;
         public int Writes, Matched; public double FirstWriteMs = -1;
         public List<LiveStop> Stops = []; public string Status = "", Final = "", FieldWhy = "", Section = "";
         public string? Refused; public bool Typed, LateBegin; public TakeReport Report = new();
@@ -42,7 +44,9 @@ internal static partial class Program
         // Program hides the card when a take ends; an Off take after a Type take starts with it hidden.
         if (mode == LiveTextModes.Off) preview.Clear();
         recorder.BeginTake(new DiagField("trigger", "hold"), new DiagField("key", store.Preferences.ActivationKey), new DiagField("liveText", mode));
+        var captureClock = Stopwatch.StartNew();
         var target = InsertionTarget.Capture();
+        result.CaptureMs = captureClock.Elapsed.TotalMilliseconds;
         // Never a window the check does not own: the take stops before anything is typed if focus is elsewhere.
         if (expectApp != null && !string.Equals(target.ApplicationName, expectApp, StringComparison.OrdinalIgnoreCase)) {
             recorder.EndTake(new DiagField("result", "wrong window"));
