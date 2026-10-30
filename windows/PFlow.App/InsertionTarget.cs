@@ -501,6 +501,10 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// The one paste: checks before and after the clipboard is set, Ctrl+V, the result's own check, then the
     /// person's clipboard back (one rule: ClipboardReturn): kept words when they asked for them; when `keepOurs`
     /// says the app may still read the clipboard, back once the app answers again (`answers`), never dropped.
+    /// W11 test seam: called at each clipboard step of a paste ("put", "checked", "pasted", "restore", "restored"), with the
+    /// sequence number the clipboard had when pFlow's words went on (after "restored": when the person's copy went back).
+    /// The live checks log there who changed and who held the clipboard. Never set by the app.
+    internal static Action<string, uint>? ClipboardStep { get; set; }
     async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, Func<bool> answers, CancellationToken cancel)
     {
         using var clipboardLifetime = lease;
@@ -509,12 +513,16 @@ internal sealed class InsertionTarget : IInsertionTarget
             Log(log);
             // The clipboard first (it may wait for a busy clipboard), then every check, then Ctrl+V with no wait between.
             lease.Put(text, rtf);
+            ClipboardStep?.Invoke("put", lease.InstalledSequence);
             Validate(); cancel.ThrowIfCancellationRequested();
+            ClipboardStep?.Invoke("checked", lease.InstalledSequence);
             Ready(keys: false);
             lease.DispatchPaste();
+            ClipboardStep?.Invoke("pasted", lease.InstalledSequence);
             // Do not retry an uncertain paste. Restoration does not shorten when cancellation arrives.
             return await confirm();
         } finally {
+            ClipboardStep?.Invoke("restore", lease.InstalledSequence);
             switch (ClipboardReturn.After(keepClipboard, keepOurs())) {
                 case ClipboardReturn.Plan.KeepWords: lease.Keep(); break;
                 case ClipboardReturn.Plan.WhenAppAnswers:
@@ -524,6 +532,7 @@ internal sealed class InsertionTarget : IInsertionTarget
                 default:
                     bool restored = lease.Restore();
                     for (int i = 0; !restored && i < 10; i++) { await Task.Delay(50); restored = lease.Restore(); }
+                    ClipboardStep?.Invoke("restored", lease.InstalledSequence);
                     if (!restored) throw new InvalidOperationException("Clipboard restore was blocked. Keep pFlow open and check your clipboard.");
                     break;
             }
