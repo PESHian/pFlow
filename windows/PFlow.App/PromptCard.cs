@@ -81,7 +81,7 @@ internal sealed class PromptCard : Window
         hint.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted");
 
         copy = new Button { Content = InsertionPrompt.Copy, MinHeight = TouchButton, MinWidth = 120, FontWeight = FontWeights.SemiBold, BorderThickness = new Thickness(0), Margin = new Thickness(0, 12, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
-        copy.SetResourceReference(Button.BackgroundProperty, "PeshAccent"); copy.SetResourceReference(Button.ForegroundProperty, "PeshAccentInk");
+        copy.SetResourceReference(StyleProperty, "AccentButton");
         System.Windows.Automation.AutomationProperties.SetName(copy, "Copy dictated words");
         copy.Click += (_, _) => CopyWords();
         secondary = new Button { MinHeight = TouchButton, MinWidth = 120, Margin = new Thickness(10, 12, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
