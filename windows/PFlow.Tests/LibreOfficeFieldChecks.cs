@@ -177,14 +177,14 @@ internal static class LibreOfficeFieldChecks
         Check("take end: another window, process or focused control: the start, and the look never runs", End(spot with { Window = 0x2002 }, () => "again") == "start"
             && End(spot with { Process = 99 }, () => "again") == "start" && End(spot with { Control = 0x3003 }, () => "again") == "start" && looks == 0);
         Check("take end: any error in the look (a busy app's timeout, a bad argument, a COM error, an unknown one) keeps the start, never fails the take",
-            End(spot, () => throw new TimeoutException()) == "start" && End(spot, () => throw new ArgumentException()) == "start"
+            End(spot, () => throw new TimeoutException(@"C:\Users\Someone\Documents\fiction.odt did not answer")) == "start" && End(spot, () => throw new ArgumentException()) == "start"
             && End(spot, () => throw new System.Runtime.InteropServices.COMException()) == "start" && End(spot, () => throw new NotImplementedException()) == "start");
         Check("take end: the look's answer is at another spot: the start", End(spot, () => "moved") == "start");
         looks = 0;
         Check("take end: a start that finished, or another app: no look at all", End(spot, () => "again", unfinishedStart: false) == "start"
             && LibreOfficeField.AtTakeEnd(false, true, spot, "start", () => spot, () => { looks++; return "again"; }, _ => spot, logged.Add) == "start" && looks == 0);
         Check("take end: the log has fixed words and the error's type only", logged.Count == 8 && logged.All(l => l.StartsWith("look again skipped:") || l.StartsWith("look again refused:") || l.StartsWith("looked again:"))
-            && logged.Count(l => l.StartsWith("look again refused: TimeoutException")) == 1);
+            && logged.Count(l => l.StartsWith("look again refused: TimeoutException")) == 1 && !logged.Any(l => l.Contains("fiction.odt") || l.Contains(@"C:\Users")));
         Console.WriteLine($"{passed} LibreOffice field checks passed.");
     }
 }
