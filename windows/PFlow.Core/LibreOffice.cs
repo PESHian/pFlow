@@ -82,4 +82,19 @@ public static class LibreOfficeField
     /// or anything moved: no second look (History and the card).
     public static bool LooksAgain(bool office, bool unfinished, Spot atStart, Spot now) =>
         office && unfinished && atStart.Window != 0 && atStart.Control != 0 && atStart == now;
+
+    /// The take's end (InsertionTarget.AtTakeEnd): the spot first, from cheap calls, so another window is never read; then
+    /// the look, whose answer must still be at that spot. Any error in the look keeps the start, so the words still reach
+    /// History and the card (W11 review: an error that left here failed the take, and its recording was deleted before it
+    /// was written down). `log` gets fixed words and the error's scrubbed reason.
+    public static T AtTakeEnd<T>(bool office, bool unfinished, Spot atStart, T start, Func<Spot> now, Func<T> look, Func<T, Spot> spotOf, Action<string> log)
+    {
+        if (!office || !unfinished) return start;
+        if (!LooksAgain(office, unfinished, atStart, now())) { log("look again skipped: another window, process or focused control; kept the start"); return start; }
+        T again;
+        try { again = look(); }
+        catch (Exception error) { log("look again refused: " + PrivateLog.Reason(error)); return start; }
+        if (LooksAgain(office, unfinished, atStart, spotOf(again))) return again;
+        log("looked again: another window, process or focused control; kept the start"); return start;
+    }
 }
