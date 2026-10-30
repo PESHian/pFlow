@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Windows.Automation;
 using Accessibility;
@@ -49,21 +50,28 @@ internal sealed class WeakField
 
     /// The focused field behind `window`'s focused control, or null with the reason (one decision:
     /// WeakFieldRule.Decide). The calls into the app share one deadline (CallDeadline, 300 ms): when it runs
-    /// out, nothing is known, and the field is refused rather than written to unchecked.
-    internal static WeakField? Find(IntPtr window, AutomationElement focused, bool chromium, out string why, int budget = CallDeadline.Default)
+    /// out, nothing is known, and the field is refused rather than written to unchecked. In a LibreOffice window
+    /// (`office`) whose accFocus gives nothing (its bridge on first contact), one breadth-first pass over the window
+    /// finds the field (LibreOfficeField.Find); other apps keep the depth-first walk.
+    internal static WeakField? Find(IntPtr window, AutomationElement focused, bool chromium, out string why, int budget = CallDeadline.Default) =>
+        Find(window, focused, chromium, out why, out _, budget);
+    internal static WeakField? Find(IntPtr window, AutomationElement focused, bool chromium, out string why, out bool office, int budget = CallDeadline.Default)
     {
+        office = false;
         if (chromium) { why = WeakFieldRule.Decide(default(WeakFacts) with { Chromium = true }).Why; return null; }
         IntPtr control = LiveTextField.FocusedControl(window);
         if (control == IntPtr.Zero) { why = "no focused control"; return null; }
+        Native.GetWindowThreadProcessId(window, out uint process);
+        office = LibreOfficeField.Applies(Path.GetFileName(InsertionTarget.ProgramFile(process)));
         var deadline = new CallDeadline(budget).Start();
         if (!Responding(control, deadline)) { why = "the app is not responding"; return null; }
         bool uiaPassword = false;
         try { uiaPassword = focused.Current.IsPassword; } catch (Exception error) when (error is ElementNotAvailableException or COMException) { }
         // MSAA's focused object: down from the control's client object through accFocus.
-        IAccessible? acc = null; int child = 0, role = 0, state = 0; bool stopped = false;
+        IAccessible? acc = null, root = null; int child = 0, role = 0, state = 0; bool stopped = false, byCaret = false; string? passWhy = null;
         try {
             var iid = IAccessibleId;
-            if (AccessibleObjectFromWindow(control, OBJID_CLIENT, ref iid, out object root) == 0) acc = root as IAccessible;
+            if (AccessibleObjectFromWindow(control, OBJID_CLIENT, ref iid, out object top) == 0) acc = root = top as IAccessible;
             for (int depth = 0; acc != null && depth < 12; depth++) {
                 if (deadline.Over) { stopped = true; break; }
                 object? next;
@@ -75,7 +83,16 @@ internal sealed class WeakField
             // Some apps answer accFocus only after their focus events reached the bridge (LibreOffice's dialogs):
             // then the focused object is found by its FOCUSED state, a bounded walk down from the client.
             if (!stopped && acc != null && child == 0 && (StateOf(acc) & WeakFieldRule.StateFocused) == 0) {
-                if (AccessibleWalk.FocusedBelow(acc, Children, a => (StateOf(a) & WeakFieldRule.StateFocused) != 0, deadline, out stopped) is { } below) acc = below;
+                if (office && root != null) {
+                    // W11: LibreOffice's bridge on first contact knows no focus: the first FOCUSED object breadth first, else
+                    // the caret in its only document. Its own reason when it finds neither.
+                    var clock = Stopwatch.StartNew();
+                    var pass = LibreOfficeField.Find(root, Children, RoleOf, StateOf, CaretOf, deadline);
+                    LastPass = new(clock.Elapsed.TotalMilliseconds, pass.Objects, pass.Why);
+                    InsertionLog.Record("LibreOffice pass: " + pass.Why + ", " + pass.Objects + " objects, " + clock.ElapsedMilliseconds + " ms");
+                    stopped = pass.Stopped; byCaret = pass.ByCaret; acc = pass.Field;
+                    if (acc == null && !stopped) passWhy = "LibreOffice: " + pass.Why;
+                } else if (AccessibleWalk.FocusedBelow(acc, Children, a => (StateOf(a) & WeakFieldRule.StateFocused) != 0, deadline, out stopped) is { } below) acc = below;
             }
             if (acc != null && !stopped) {
                 role = acc.get_accRole(child) is int r ? r : 0;
@@ -83,7 +100,8 @@ internal sealed class WeakField
             }
         } catch (Exception error) when (error is COMException or InvalidCastException or ArgumentException or UnauthorizedAccessException) { acc = null; }
         if (uiaPassword) { why = "password"; return new(Kinds.PasteOnly, control, acc, null, role, state, true); }
-        if (stopped || deadline.Over) { why = "the app took too long to answer"; return null; }
+        if (stopped || deadline.Over) { why = WeakFieldRule.TooSlow; return null; }
+        if (passWhy != null) { why = passWhy; return null; }
         bool scintilla = LiveTextField.BaseClass(control).Equals("Scintilla", StringComparison.OrdinalIgnoreCase);
         IAccessibleText? readable = null; int selections = 0; bool readOnly = false, uiaEditable = false;
         try {
@@ -95,8 +113,8 @@ internal sealed class WeakField
             uiaEditable = (c.ControlType == ControlType.Edit || c.ControlType == ControlType.Document) && c.IsEnabled && c.IsKeyboardFocusable && c.HasKeyboardFocus
                 && !(focused.TryGetCurrentPattern(ValuePattern.Pattern, out var value) && ((ValuePattern)value).Current.IsReadOnly);
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { }
-        if (deadline.Over) { why = "the app took too long to answer"; return null; }
-        var (kind, secret, reason) = WeakFieldRule.Decide(new WeakFacts(false, uiaPassword, acc != null, child != 0, role, state, scintilla, readOnly, readable != null, uiaEditable, selections));
+        if (deadline.Over) { why = WeakFieldRule.TooSlow; return null; }
+        var (kind, secret, reason) = WeakFieldRule.Decide(new WeakFacts(false, uiaPassword, acc != null, child != 0, role, state, scintilla, readOnly, readable != null, uiaEditable, selections, byCaret));
         why = reason;
         if (secret) return new(Kinds.PasteOnly, control, acc, null, role, state, true);
         return kind switch {
@@ -108,6 +126,12 @@ internal sealed class WeakField
     }
 
     static int StateOf(IAccessible a) => a.get_accState(0) is int s ? s : 0;
+    static int RoleOf(IAccessible a) => a.get_accRole(0) is int r ? r : 0;
+    /// The object's IAccessible2 caret offset, or null when it has no text or no caret answer.
+    static int? CaretOf(IAccessible a) => TextOf(a) is { } t && t.get_caretOffset(out int caret) == 0 ? caret : null;
+    /// The last LibreOffice pass (LibreOfficeField.Find): its time, the objects it looked at and its outcome, for the
+    /// live checks' timing. Numbers and fixed reasons only.
+    internal static (double Ms, int Objects, string Why) LastPass { get; set; }
 
     /// The object's children that are objects themselves (at most 500), or null.
     static IReadOnlyList<IAccessible>? Children(IAccessible parent)

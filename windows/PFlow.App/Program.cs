@@ -316,6 +316,9 @@ internal sealed partial class Program : Application
             }
             if (seconds < 0.3) { CancelTyping(takeTyping); Set(Phase.Canceled); return; }
             Cue(false);
+            // W11: LibreOffice's look at the start ran out of time: one more look now, before delivery, at the same spot.
+            var atEnd = originalTarget.AtTakeEnd();
+            if (!ReferenceEquals(atEnd, originalTarget)) { originalTarget = atEnd; target = atEnd; }
             processing = true; var pipeline = new DictationPipeline(store, whisper, textModel) { Timing = (name, ms) => timing[name] = ms };
             var result = await pipeline.Run(path, seconds, originalTarget, folder, capsule.Handle, Set, cancellation.Token, liveWords, TypingFor(takeTyping));
             InsertionLog.Record("take done: " + seconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, status=" + result.Status);
