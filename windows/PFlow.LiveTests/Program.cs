@@ -49,7 +49,7 @@ internal static partial class Program
         statisticsOnly = args.Contains("--statistics-only");
         templateCatalogOnly = args.Contains("--template-catalog-only");
         edgeOnly = args.Contains("--edge-only");
-        micOnly = args.Contains("--microphone");
+        micOnly = args.Contains("--microphone"); listenOnly = args.Contains("--listen");
         secureOnly = args.Contains("--secure-only");
         appearanceOnly = args.Contains("--appearance-only");
         appearanceRenderOnly = args.Contains("--appearance-render-only");
@@ -70,6 +70,8 @@ internal static partial class Program
         liveTextOnly = args.Contains("--live-text-only"); liveFocusOnly = args.Contains("--live-focus-only"); inlineOnly = args.Contains("--inline-only"); inlineElevatedOnly = args.Contains("--inline-elevated");
         workerSafetyOnly = args.Contains("--worker-safety-only"); extendedLatencyOnly = args.Contains("--extended-latency-only"); insertionLatencyOnly = args.Contains("--insertion-latency-only"); warmLatencyOnly = args.Contains("--warm-latency-only"); speechOnly = args.Contains("--speech-only");
         if (keysOnly || heldOnly || cardsOnly || clipboardImageOnly || liveShownOnly || writerOnly || imePasteOnly || chromeReplaceOnly || chromeGuardOnly || troubleshootingOnly || placeholdersOnly || diagTakesOnly || chromeLiveOnly || slowLiveOnly || scrollFramesOnly || ownerStateOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        // W11c: --listen hosts pFlow's own Program as this process's application (Listen.cs).
+        if (listenOnly) _ = new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         if (waveformsOnly) {
             var application = Application.Current;
@@ -220,6 +222,7 @@ internal static partial class Program
         if (appearanceRenderOnly) { await AppearanceRenders(); return; }
         if (appearanceColorsOnly) { await AppearanceColorContrast(); return; }
         if (micOnly) { await Microphone(); return; }
+        if (listenOnly) { await Listen(); return; }
         if (secureOnly) { await SecureField(); return; }
         using var owner = new HwndSource(new HwndSourceParameters("pFlow live fixture clipboard owner") { Width = 10, Height = 10 });
         InsertionTarget? priorTarget = null;
@@ -873,8 +876,10 @@ internal static partial class Program
         string directory = Path.Combine(root, "microphone-fictional-" + Guid.NewGuid()); Directory.CreateDirectory(directory);
         try {
             Check("Windows microphone device exists", WaveRecorder.waveInGetNumDevs() > 0);
+            // W11c: VB-Cable's output only (Listen.cs); otherwise no microphone is opened.
+            if (MicrophoneRefusal() is string refusal) { Console.WriteLine("MICROPHONE NOT RUN (microphone rule): " + refusal); return; }
             string path = Path.Combine(directory, "capture.wav");
-            using var capture = new WaveRecorder(path); double maximum = 0;
+            using var capture = new WaveRecorder(); capture.Keep(path); double maximum = 0;
             for (int i = 0; i < 30; i++) { await Task.Delay(100); maximum = Math.Max(maximum, capture.Level); }
             double seconds = capture.Stop();
             Check("microphone captured PCM frames", seconds >= 2.5 && new FileInfo(path).Length > 80000);
@@ -882,8 +887,8 @@ internal static partial class Program
                 Check("capture produced a WAV file", new string(reader.ReadChars(4)) == "RIFF");
             }
             Console.WriteLine($"Microphone seconds={seconds:F2}; waveform peak={maximum:F4}. Physical speech accuracy remains a user test.");
-            using (var canceled = new WaveRecorder(Path.Combine(directory, "canceled.wav"))) { await Task.Delay(200); }
-            Check("microphone reopened and canceled", true);
+            using (var canceled = new WaveRecorder()) { await Task.Delay(200); }
+            Check("microphone reopened and canceled; never kept, it left no file", Directory.GetFiles(directory).Length == 1);
         } finally { Directory.Delete(directory, true); }
     }
 }
