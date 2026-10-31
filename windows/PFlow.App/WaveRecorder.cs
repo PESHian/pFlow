@@ -31,6 +31,11 @@ internal sealed class WaveRecorder : IDisposable
     public double Level { get; private set; }
     public double DurationSeconds => Math.Max(0, Interlocked.Read(ref kept) / 32000.0);
     public string? Path { get; private set; }
+    /// W11d: when the microphone started listening (Environment.TickCount64), read just before it starts, so nothing it
+    /// hears is from earlier. TakeStart.KeptBytes counts the take's audio from here.
+    public long OpenedAt { get; private set; }
+    /// What `Stop` cut from the end, in bytes (TakeStart.KeptBytes), for the timing record.
+    public long Cut { get; private set; }
     // Live text gets a copy of each block on the writer thread (the held ones where `Keep` runs), never on the audio callback.
     Action<byte[]>? live;
     /// W11c: opens the microphone and listens at once (at the key press, before the field lookup). What it hears stays in
@@ -57,7 +62,7 @@ internal sealed class WaveRecorder : IDisposable
                 Check(result);
             }
             worker = new Thread(Consume) { IsBackground = true, Name = "pFlow microphone writer" }; worker.Start();
-            Check(waveInStart(input));
+            OpenedAt = Environment.TickCount64; Check(waveInStart(input));
         } catch { Dispose(); throw; }
     }
     /// The take goes ahead: its file is made, and the audio heard since the microphone opened goes into it and to the live
@@ -89,7 +94,9 @@ internal sealed class WaveRecorder : IDisposable
             try {
                 var header = Marshal.PtrToStructure<Header>(pointer);
                 if (header.Recorded > 0) {
-                    var bytes = new byte[header.Recorded]; Marshal.Copy(header.Data, bytes, 0, bytes.Length); audio.Add(bytes);
+                    var bytes = new byte[header.Recorded]; Marshal.Copy(header.Data, bytes, 0, bytes.Length);
+                    // W11d: a start that has held 10 s has hung (HeldAudio.LimitBytes): the microphone stops listening.
+                    if (!audio.Add(bytes)) lock (sync) stopping = true;
                     double sum = 0; for (int i = 0; i + 1 < bytes.Length; i += 2) { double v = BitConverter.ToInt16(bytes, i) / 32768.0; sum += v * v; }
                     double rms = Math.Sqrt(sum / Math.Max(1, bytes.Length / 2));
                     Level = AudioLevels.FromRms(rms);
@@ -113,12 +120,18 @@ internal sealed class WaveRecorder : IDisposable
         dataReady.Set();
         if (worker != null && !worker.Join(5000)) throw new IOException("The microphone is still stopping. Keep pFlow open.");
     }
-    public double Stop()
+    /// Stops the microphone and finishes the file. `keepBytes` (TakeStart.KeptBytes): what the take keeps from the
+    /// microphone's opening on; anything heard later is cut from the file, so it is never transcribed.
+    public double Stop(long keepBytes = long.MaxValue)
     {
         if (disposed) return 0;
         Drain();
         if (file == null) { Dispose(); return 0; }
         lock (sync) {
+            if (Interlocked.Read(ref kept) > keepBytes) {
+                long keep = Math.Max(0, keepBytes) & ~1L; Cut = Interlocked.Read(ref kept) - keep;
+                file.SetLength(44 + keep); Interlocked.Exchange(ref kept, keep);
+            }
             double seconds = DurationSeconds; long length = file.Length - 44;
             file.Position = 0;
             using (var writer = new BinaryWriter(file, System.Text.Encoding.ASCII, true)) {
