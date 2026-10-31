@@ -18,7 +18,8 @@ using TriggerAction = PFlow.Core.TriggerAction;
 // tag (KeyboardHook.PersonTag), so the real low-level hook and router see it. Fictional speech plays into VB-Cable from
 // the key press. Microphone rule: before anything opens a microphone, VB-Cable's output must be the only recording
 // device (and so the default); otherwise every check here is NOT RUN and no microphone is opened.
-// --listen [writer] [notepad] [refusals] [tap] [--runs N]   (all four when none is named; Writer N runs, default 1)
+// --listen [writer] [notepad] [refusals] [tap] [takeend] [--runs N]   (all five when none is named; Writer N runs, default 1)
+// W11f: takeend (TakeEnd.cs) runs last; --listen --hang-premise opens no microphone (Hang.cs).
 internal static partial class Program
 {
     static bool listenOnly;
@@ -153,6 +154,15 @@ internal static partial class Program
                 return (Read("microphoneOpenMs"), Read("captureMs"), Read("holdMs"));
             } catch (Exception error) when (error is IOException or JsonException) { return (-1, -1, -1); }
         }
+        /// W11f: one number from that record, or -1 when the record or the number is missing.
+        public double Timed(string name)
+        {
+            try {
+                using var json = JsonDocument.Parse(File.ReadAllText(TimingFile));
+                return json.RootElement.TryGetProperty(name, out var value) ? value.GetDouble() : -1;
+            } catch (Exception error) when (error is IOException or JsonException) { return -1; }
+        }
+        public string TimingFile => Path.Combine(Directory, "last-processing-times.json");
         public bool LeftOnDisk => System.IO.Directory.EnumerateDirectories(Directory, "recording-*").Any() || System.IO.Directory.EnumerateFiles(Directory, "*.wav", SearchOption.AllDirectories).Any();
     }
 
@@ -178,7 +188,9 @@ internal static partial class Program
 
     static async Task Listen()
     {
-        string[] sets = ["writer", "notepad", "refusals", "tap"];
+        // W11f: the fictional hang app's premise opens no microphone, so it runs without the microphone rule (Hang.cs).
+        if (harnessArgs.Contains("--hang-premise")) { await HangPremise(); return; }
+        string[] sets = ["writer", "notepad", "refusals", "tap", "takeend"];
         var chosen = sets.Where(harnessArgs.Contains).ToList(); if (chosen.Count == 0) chosen = [.. sets];
         if (chosen.Contains("tap") && !chosen.Contains("writer")) Console.WriteLine("LISTEN tap NOT RUN: the tap check runs in Writer; name writer as well.");
         int runs = Array.IndexOf(harnessArgs, "--runs") is int at and >= 0 ? int.Parse(harnessArgs[at + 1]) : 1;
@@ -260,6 +272,7 @@ internal static partial class Program
                 } finally { secure.Close(); }
                 await Refused(pflow, cable, "pFlow's own window in front", async () => { pflow.Capsule.Reveal(); await Task.Delay(400); Front(new WindowInteropHelper(pflow.Capsule).Handle); await Task.Delay(400); }, "own window");
             }
+            if (chosen.Contains("takeend")) await TakeEnd(pflow, cable, arch);
             foreach (var (app, values) in opens.Where(o => o.Value.Count > 0)) {
                 var sorted = values.OrderBy(v => v).ToList();
                 Console.WriteLine($"LISTEN key press to microphone open {arch} {app}: n={sorted.Count} min {sorted[0]:F0} median {sorted[sorted.Count / 2]:F0} max {sorted[^1]:F0} ms (aim under 30 ms: {(sorted[^1] < 30 ? "met" : "NOT met")})");

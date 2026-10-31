@@ -41,6 +41,7 @@ internal static partial class Program
     [STAThread] static int Main(string[] args)
     {
         if (args.Length == 3 && args[1] == "--inline-host") return InlineHost(args[2]);
+        if (args.Length == 3 && args[1] == "--hang-host") return HangHost(args[2]);
         // --touch-scroll: the VM has no touch digitizer, so the finger is a synthetic pointer device, which only WPF's
         // WM_POINTER stack receives (set before any WPF type loads). The app itself keeps WPF's default touch stack.
         if (args.Contains("--touch-scroll")) AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport", true);
