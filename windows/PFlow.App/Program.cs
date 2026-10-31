@@ -22,6 +22,11 @@ internal sealed partial class Program : Application
     // W10: where this take's live words show (LiveWordsPlace, the one rule LiveTextModes.ShowsCard).
     readonly LiveWordsPlace place = new();
     long takeStarted;
+    // W11c: a take's start, from the key press until it records (TakeStart); when its key went down and its stop came
+    // (KeyboardHook.ActionTime), which the 0.3 s minimum counts; key press to microphone open and to the field lookup's answer.
+    readonly TakeStart starting = new();
+    long takePressed, takeStopped;
+    double microphoneOpenMs, captureMs;
     bool previewUp, lookPending;
     // Fix round 1: while a held key keeps the words out of the app, it is asked again every 200 ms (in silence no
     // transcript update comes to notice the key went up). Runs only then.
@@ -210,36 +215,50 @@ internal sealed partial class Program : Application
     void Cue(bool start)
     {
         if (!store.Preferences.Sounds) return;
-        // Quiet generated PCM cues; no system notification sound or network dependency.
-        using var memory = new MemoryStream(); using (var writer = new BinaryWriter(memory, System.Text.Encoding.ASCII, true)) {
-            const int rate = 16000, count = 1120;
+        // Quiet generated PCM cues (CueSound); no system notification sound or network dependency.
+        var memory = new MemoryStream(); using (var writer = new BinaryWriter(memory, System.Text.Encoding.ASCII, true)) {
+            const int rate = CueSound.Rate, count = CueSound.Count;
             writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); writer.Write(36 + count * 2); writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));
             writer.Write(16); writer.Write((short)1); writer.Write((short)1); writer.Write(rate); writer.Write(rate * 2); writer.Write((short)2); writer.Write((short)16);
             writer.Write(System.Text.Encoding.ASCII.GetBytes("data")); writer.Write(count * 2);
-            for (int i = 0; i < count; i++) writer.Write((short)(Math.Sin(2 * Math.PI * (start ? 660 : 440) * i / rate) * 1000 * Math.Sin(Math.PI * i / count)));
+            foreach (short sample in CueSound.Pcm(start)) writer.Write(sample);
         }
-        memory.Position = 0; using var player = new System.Media.SoundPlayer(memory); player.PlaySync();
+        void Play() { using (memory) { memory.Position = 0; using var player = new System.Media.SoundPlayer(memory); player.PlaySync(); } }
+        // W11c: the start sound plays at the key press, while pFlow already listens, on a thread of its own so the field
+        // lookup never waits for it; a sound that cannot play never stops the take. The words stay the same with it
+        // (checked with fictional recordings: the sound mixed into their first 0.5 s).
+        if (start) _ = Task.Run(() => { try { Play(); } catch (Exception) { } });
+        else Play();
     }
     void OnTrigger(TriggerAction action)
     {
         if (quitting || updateApplying || keyboard.Capturing) return;
+        long at = keyboard.ActionTime > 0 ? keyboard.ActionTime : Environment.TickCount64;
+        // W11c: a take is still starting (COM calls in its field lookup can pump messages): nothing starts or shows now;
+        // the start does what the action asks once it is over (TakeStart).
+        if (starting.Starting) { starting.Arrived(action, at); return; }
         if (action == TriggerAction.Cancel) { Cancel(); return; }
         if (action is TriggerAction.Start or TriggerAction.Continuous) {
             stopDelay?.Cancel();
             if (recorder != null) { Set(action == TriggerAction.Continuous ? Phase.Continuous : Phase.Recording); return; }
             if (operations.Busy) { keyboard.Reset(); return; }
+            // W11c: listening starts at the key press, before the field lookup, so the first word is never cut off. Until
+            // the lookup lets the take go ahead, what the microphone hears stays in memory (WaveRecorder.Keep): a refused
+            // or failed start stops the microphone and drops it, and nothing reaches disk, History or the log.
+            starting.Begin(); WaveRecorder? listening = null;
             try {
                 Diagnostics.Recorder.BeginTake(new DiagField("trigger", action == TriggerAction.Continuous ? triggerSource == "key" ? "double tap (hands-free)" : triggerSource : "hold"),
                     new DiagField("key", store.Preferences.ActivationKey), new DiagField("liveText", LiveTextModes.Resolve(store.Preferences.LiveTextMode)));
                 if (!whisper.FilesPresent) throw new InvalidOperationException("Install the Whisper model in Settings first. The complete Windows package must include its engine.");
+                sessionId = operations.Start(); takePressed = at; takeStopped = 0;
+                listening = new WaveRecorder(); microphoneOpenMs = Environment.TickCount64 - at;
+                Cue(true);
                 // Captured first: hiding the card could activate another window, which must never become the target.
-                target = InsertionTarget.Capture();
+                target = InsertionTarget.Capture(); captureMs = Environment.TickCount64 - at;
                 prompt.Dismiss();
                 InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + (target.CanInsert ? " insertable" : " not insertable: " + target.Refusal) + " live=" + LiveTextModes.Resolve(store.Preferences.LiveTextMode) + " copy=" + store.Preferences.CopyDictationToClipboard);
-                sessionId = operations.Start();
                 session = new CancellationTokenSource(TimeSpan.FromHours(2));
                 sessionDirectory = Path.Combine(store.DirectoryPath, "recording-" + Guid.NewGuid()); Directory.CreateDirectory(sessionDirectory);
-                Cue(true);
                 string mode = takeMode = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
                 typing.Abandon(); typingSession = null;
                 takeStarted = Environment.TickCount64; place.Begin(takeStarted); previewUp = false; keyCheck?.Stop();
@@ -268,7 +287,9 @@ internal sealed partial class Program : Application
                         preview.SetNote(refused is LiveStop stop ? LiveInlineText.PreviewNote(stop) : target.TypingNote);
                     }
                 }
-                recorder = new WaveRecorder(Path.Combine(sessionDirectory, "audio.wav"), live == null ? null : live.Append);
+                // The take goes ahead: the audio heard since the key press goes to its file and live words first, once each.
+                listening.Keep(Path.Combine(sessionDirectory, "audio.wav"), live == null ? null : live.Append);
+                recorder = listening; listening = null;
                 live?.Start();
                 if (target.Placeholder) _ = CaptureAgainSoon(sessionId);
                 Set(action == TriggerAction.Continuous ? Phase.Continuous : Phase.Recording);
@@ -278,6 +299,10 @@ internal sealed partial class Program : Application
                     try { Diagnostics.Recorder.Event("capture.detail", DiagnosticEnvironment.Take(target)); }
                     catch (Exception error) { Diagnostics.Recorder.Event("capture.detail", new DiagField("unreadable", error.GetType().Name)); }
             } catch (Exception error) {
+                // Refused (a password field, pFlow's own window, no cursor) or failed: the microphone stops and what it
+                // heard is gone; nothing was written. The key's actions during the start have nothing left to do.
+                starting.End();
+                try { listening?.Dispose(); } catch (IOException) { /* Still stopping; its audio was dropped first (WaveRecorder.Dispose). */ }
                 Cancel();
                 if (operations.Complete(sessionId)) {
                     session?.Dispose(); session = null; sessionId = 0;
@@ -286,11 +311,24 @@ internal sealed partial class Program : Application
                 }
                 Diagnostics.Recorder.EndTake(new DiagField("result", "could not start"), new DiagField("reason", PrivateLog.Reason(error)));
                 Failure(error);
+                return;
             }
-        } else if (action == TriggerAction.Stop && recorder != null) DelayedFinish();
+            AfterStart();
+        } else if (action == TriggerAction.Stop && recorder != null) DelayedFinish(at);
     }
-    async void DelayedFinish()
+    /// W11c: the take records; the key's actions that arrived while it started are done now (TakeStart).
+    void AfterStart()
     {
+        var (after, stopped) = starting.End();
+        if (after == TriggerAction.None) return;
+        InsertionLog.Record("take: the key's " + after.ToString().ToLowerInvariant() + " during the start, done now");
+        if (after == TriggerAction.Cancel) Cancel();
+        else if (after == TriggerAction.Stop) DelayedFinish(stopped);
+        else Set(after == TriggerAction.Continuous ? Phase.Continuous : Phase.Recording);
+    }
+    async void DelayedFinish(long stopped)
+    {
+        takeStopped = stopped;
         stopDelay?.Cancel(); var delay = stopDelay = new CancellationTokenSource();
         var elapsed = Stopwatch.StartNew();
         try { await Task.Delay(310, delay.Token); await Finish(elapsed); }
@@ -302,11 +340,12 @@ internal sealed partial class Program : Application
         if (recorder == null || target == null || session == null) return;
         var active = recorder; recorder = null; var originalTarget = target; var cancellation = session; string folder = sessionDirectory!; long owner = sessionId;
         var takeLive = live; string? liveWords = null; string? takeTyping = typingSession;
-        double seconds = 0; bool processing = false;
-        var timing = new Dictionary<string, double> { ["releaseDelayMs"] = elapsed.Elapsed.TotalMilliseconds };
+        double seconds = 0; bool processing = false, tooShort = false; long pressed = takePressed, stopped = takeStopped;
+        var timing = new Dictionary<string, double> { ["releaseDelayMs"] = elapsed.Elapsed.TotalMilliseconds,
+            ["microphoneOpenMs"] = microphoneOpenMs, ["captureMs"] = captureMs, ["holdMs"] = stopped - pressed };
         string outcome = "unfinished";
         try {
-            var stop = Stopwatch.StartNew(); string path = active.Path; seconds = active.Stop(); timing["microphoneStopMs"] = stop.Elapsed.TotalMilliseconds;
+            var stop = Stopwatch.StartNew(); string path = active.Path!; seconds = active.Stop(); timing["microphoneStopMs"] = stop.Elapsed.TotalMilliseconds;
             if (takeLive != null) {
                 // Live windows end before the final pass, so it never waits behind them.
                 stop.Restart(); liveWords = await takeLive.Stop(); timing["liveStopMs"] = stop.Elapsed.TotalMilliseconds;
@@ -314,7 +353,8 @@ internal sealed partial class Program : Application
                 // Type mode: whether live words reached the app (the note says why when they stopped).
                 InsertionLog.Record("live: windows=" + takeLive.Session.Inferences + " typed=" + (takeTyping != null && typing.Typed(takeTyping)));
             }
-            if (seconds < 0.3) { CancelTyping(takeTyping); Set(Phase.Canceled); return; }
+            // W11c: the hold counts, from the key press to the stop, never the field lookup (TakeStart.TooShort).
+            if (tooShort = TakeStart.TooShort(pressed, stopped, seconds)) { CancelTyping(takeTyping); Set(Phase.Canceled); return; }
             Cue(false);
             // W11: LibreOffice's look at the start could not finish: one more look now, before delivery, at the same spot.
             var atEnd = originalTarget.AtTakeEnd();
@@ -346,7 +386,7 @@ internal sealed partial class Program : Application
             }
             // One private, overwritten timing record. No words, audio, paths, or application names.
             try { store.Write("last-processing-times.json", timing); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            Diagnostics.Recorder.EndTake([new DiagField("result", seconds < 0.3 && !processing ? "too short" : outcome), .. timing.Select(t => new DiagField(t.Key, t.Value))]);
+            Diagnostics.Recorder.EndTake([new DiagField("result", tooShort ? "too short" : outcome), .. timing.Select(t => new DiagField(t.Key, t.Value))]);
         }
     }
     /// Chromium answered the take's first capture with its placeholder pane and was
@@ -429,6 +469,8 @@ internal sealed partial class Program : Application
     }
     void Cancel()
     {
+        // W11c: while a take starts, the start cancels itself once it is over (TakeStart).
+        if (starting.Starting) { starting.Arrived(TriggerAction.Cancel, Environment.TickCount64); return; }
         stopDelay?.Cancel(); session?.Cancel(); CancelTyping(typingSession);
         if (recorder != null) Diagnostics.Recorder.EndTake(new DiagField("result", "canceled while recording"));
         if (recorder != null) {

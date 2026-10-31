@@ -20,19 +20,24 @@ internal sealed class WaveRecorder : IDisposable
     readonly AutoResetEvent dataReady = new(false);
     Thread? worker;
     int outstanding;
-    readonly FileStream file;
+    // W11c: what the microphone hears waits here, in memory only, until `Keep` (HeldAudio).
+    readonly HeldAudio audio = new();
+    FileStream? file;
+    long kept;
     IntPtr input;
     volatile bool stopping;
     bool disposed;
     Exception? failure;
     public double Level { get; private set; }
-    public double DurationSeconds => Math.Max(0, (file.Length - 44) / 32000.0);
-    public string Path { get; }
-    // Live text gets a copy of each block on the writer thread, never on the audio callback.
-    readonly Action<byte[]>? live;
-    public WaveRecorder(string path, Action<byte[]>? live = null)
+    public double DurationSeconds => Math.Max(0, Interlocked.Read(ref kept) / 32000.0);
+    public string? Path { get; private set; }
+    // Live text gets a copy of each block on the writer thread (the held ones where `Keep` runs), never on the audio callback.
+    Action<byte[]>? live;
+    /// W11c: opens the microphone and listens at once (at the key press, before the field lookup). What it hears stays in
+    /// memory until `Keep` names the take's file; `Dispose` without `Keep` stops the microphone and drops it, so nothing
+    /// reaches disk.
+    public WaveRecorder()
     {
-        Path = path; this.live = live; file = new(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None); file.Write(new byte[44]);
         callback = Receive;
         var format = new Format { Tag = 1, Channels = 1, Rate = 16000, BytesPerSecond = 32000, Align = 2, Bits = 16 };
         try {
@@ -50,11 +55,26 @@ internal sealed class WaveRecorder : IDisposable
             Check(waveInStart(input));
         } catch { Dispose(); throw; }
     }
+    /// The take goes ahead: its file is made, and the audio heard since the microphone opened goes into it and to the live
+    /// words first, each block once and in order (HeldAudio.Keep); every later block follows.
+    public void Keep(string path, Action<byte[]>? live = null)
+    {
+        if (disposed || file != null) throw new InvalidOperationException("The microphone is not listening for a take.");
+        file = new(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None); file.Write(new byte[44]);
+        Path = path; this.live = live;
+        audio.Keep(Write);
+    }
+    void Write(byte[] bytes)
+    {
+        file!.Write(bytes); Interlocked.Add(ref kept, bytes.Length);
+        // Live words are display only; a problem there must never stop the recording.
+        try { live?.Invoke(bytes); } catch (Exception) { }
+    }
     static void Check(uint code) { if (code != 0) throw new InvalidOperationException($"Microphone could not start (Windows audio error {code}). Check Windows microphone access."); }
     void Receive(IntPtr handle, uint message, UIntPtr instance, IntPtr p1, IntPtr p2)
     {
         if (message != 0x3C0) return;
-        // Wave callbacks may signal work. Audio/file APIs run only on the worker.
+        // Wave callbacks only signal work: no audio or file call runs here.
         completed.Enqueue(p1); dataReady.Set();
     }
     void Consume()
@@ -64,9 +84,7 @@ internal sealed class WaveRecorder : IDisposable
             try {
                 var header = Marshal.PtrToStructure<Header>(pointer);
                 if (header.Recorded > 0) {
-                    var bytes = new byte[header.Recorded]; Marshal.Copy(header.Data, bytes, 0, bytes.Length); file.Write(bytes);
-                    // Live words are display only; a problem there must never stop the recording.
-                    try { live?.Invoke(bytes); } catch (Exception) { }
+                    var bytes = new byte[header.Recorded]; Marshal.Copy(header.Data, bytes, 0, bytes.Length); audio.Add(bytes);
                     double sum = 0; for (int i = 0; i + 1 < bytes.Length; i += 2) { double v = BitConverter.ToInt16(bytes, i) / 32768.0; sum += v * v; }
                     double rms = Math.Sqrt(sum / Math.Max(1, bytes.Length / 2));
                     Level = AudioLevels.FromRms(rms);
@@ -94,6 +112,7 @@ internal sealed class WaveRecorder : IDisposable
     {
         if (disposed) return 0;
         Drain();
+        if (file == null) { Dispose(); return 0; }
         lock (sync) {
             double seconds = DurationSeconds; long length = file.Length - 44;
             file.Position = 0;
@@ -109,12 +128,14 @@ internal sealed class WaveRecorder : IDisposable
     }
     public void Dispose()
     {
-        if (disposed) return; Drain();
+        if (disposed) return;
+        // Nothing more is kept from here; a take that never went ahead loses what was held.
+        audio.Drop(); Drain();
         if (input != IntPtr.Zero) {
             foreach (var b in buffers) waveInUnprepareHeader(input, b.Header, (uint)Marshal.SizeOf<Header>());
             waveInClose(input); input = IntPtr.Zero;
         }
         foreach (var b in buffers) { Marshal.FreeHGlobal(b.Header); Marshal.FreeHGlobal(b.Buffer); }
-        buffers.Clear(); file.Dispose(); dataReady.Dispose(); disposed = true;
+        buffers.Clear(); file?.Dispose(); dataReady.Dispose(); disposed = true;
     }
 }
