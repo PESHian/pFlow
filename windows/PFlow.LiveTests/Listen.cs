@@ -63,10 +63,10 @@ internal static partial class Program
 
     /// The microphone rule. Null when VB-Cable's output is the only recording device Windows has active (and so the
     /// default, for WinMM and for Windows); otherwise why every microphone check is NOT RUN. Nothing is opened here.
-    static string? MicrophoneRefusal()
+    static string? MicrophoneRefusal(bool print = true)
     {
         var capture = Endpoints("Capture");
-        foreach (var endpoint in capture) Console.WriteLine($"LISTEN recording device {(endpoint.Active ? "ACTIVE" : "inactive")}: {Short(endpoint.Properties)}");
+        if (print) foreach (var endpoint in capture) Console.WriteLine($"LISTEN recording device {(endpoint.Active ? "ACTIVE" : "inactive")}: {Short(endpoint.Properties)}");
         var active = capture.Where(endpoint => endpoint.Active).ToList();
         if (active.Count != 1 || !active[0].Properties.Contains("CABLE Output")) return active.Count + " active recording devices, " + active.Count(endpoint => endpoint.Properties.Contains("CABLE Output")) + " of them VB-Cable's";
         uint count = WaveRecorder.waveInGetNumDevs(); var caps = new WaveInCaps();
@@ -74,6 +74,12 @@ internal static partial class Program
         string defaultCapture = DefaultEndpoint(1);
         if (!defaultCapture.EndsWith(active[0].Id, StringComparison.OrdinalIgnoreCase)) return "the default recording device is not VB-Cable's output";
         return null;
+    }
+    /// Before every take (W11c review): pFlow opens Windows' default recording device, so the rule is read again each
+    /// time; when it no longer holds, the run stops and nothing more is opened.
+    static void MicrophoneRuleHolds()
+    {
+        if (MicrophoneRefusal(print: false) is string why) throw new Exception("STOPPED (microphone rule): " + why + ". Nothing more was opened; the checks left are NOT RUN.");
     }
     /// VB-Cable's input as a WinMM playback device, or -1.
     static int CableInput()
@@ -158,6 +164,7 @@ internal static partial class Program
     static async Task<string?> ListenTake(Hosted pflow, int cable, string audio)
     {
         int before = pflow.Store.History.Count;
+        MicrophoneRuleHolds();
         Native.Send(Person(ListenKey, false, ListenExtended));
         using (var play = new CablePlay(cable, Path.Combine(root, audio))) {
             await play.Wait(); await Task.Delay(400);
@@ -173,6 +180,7 @@ internal static partial class Program
     {
         string[] sets = ["writer", "notepad", "refusals", "tap"];
         var chosen = sets.Where(harnessArgs.Contains).ToList(); if (chosen.Count == 0) chosen = [.. sets];
+        if (chosen.Contains("tap") && !chosen.Contains("writer")) Console.WriteLine("LISTEN tap NOT RUN: the tap check runs in Writer; name writer as well.");
         int runs = Array.IndexOf(harnessArgs, "--runs") is int at and >= 0 ? int.Parse(harnessArgs[at + 1]) : 1;
         string arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
         if (MicrophoneRefusal() is string refusal) { Console.WriteLine("LISTEN NOT RUN (microphone rule): " + refusal + ". No microphone was opened."); return; }
@@ -213,12 +221,13 @@ internal static partial class Program
                     if (chosen.Contains("tap") && run == runs) {
                         await Front(writer.Window, "Writer tap");
                         string before = await SavedText(writer.Window, file, "Writer before the tap"); int history = pflow.Store.History.Count;
+                        MicrophoneRuleHolds();
                         Native.Send(Person(ListenKey, false, ListenExtended)); await Task.Delay(150); Native.Send(Person(ListenKey, true, ListenExtended));
                         for (int i = 0; i < 40 && (pflow.Field("recorder") != null || pflow.Phase is Phase.Recording or Phase.Processing); i++) await Task.Delay(100);
                         await Task.Delay(1500);
                         string after = await SavedText(writer.Window, file, "Writer after the tap"); var timing = pflow.Timing();
-                        Console.WriteLine($"LISTEN tap {arch}: hold {timing.HoldMs:F0} ms, field lookup {timing.CaptureMs:F0} ms; History {history} -> {pflow.Store.History.Count}; document changed: {after != before}; left on disk: {pflow.LeftOnDisk}");
-                        Check($"Writer {arch}: a 0.15 s tap is not a take (nothing in History or the document, nothing left on disk)", pflow.Store.History.Count == history && after == before && !pflow.LeftOnDisk && timing.HoldMs is >= 0 and < TakeStart.MinimumMs);
+                        Console.WriteLine($"LISTEN tap {arch}: hold {timing.HoldMs:F0} ms, field lookup {timing.CaptureMs:F0} ms; History {history} -> {pflow.Store.History.Count}; document changed: {after != before}; left on disk: {pflow.LeftOnDisk}; microphones open: {WaveRecorder.OpenNow}");
+                        Check($"Writer {arch}: a 0.15 s tap is not a take (nothing in History or the document, nothing left on disk, the microphone closed)", pflow.Store.History.Count == history && after == before && !pflow.LeftOnDisk && WaveRecorder.OpenNow == 0 && timing.HoldMs is >= 0 and < TakeStart.MinimumMs);
                     }
                 } finally { Kill(writer.Process); await Task.Delay(1000); }
             }
@@ -271,15 +280,16 @@ internal static partial class Program
         var phases = new List<Phase>(); bool watching = true;
         var watch = new Thread(() => { while (Volatile.Read(ref watching)) { var now = pflow.Phase; lock (phases) if (phases.Count == 0 || phases[^1] != now) phases.Add(now); Thread.Sleep(1); } }) { IsBackground = true };
         watch.Start();
+        MicrophoneRuleHolds();
         Native.Send(Person(ListenKey, false, ListenExtended));
         using (var play = new CablePlay(cable, Path.Combine(root, "short-1.wav"))) { await Task.Delay(1200); }
         Native.Send(Person(ListenKey, true, ListenExtended));
         await Task.Delay(1500); Volatile.Write(ref watching, false); watch.Join();
         var said = pflow.Log.Lines().Skip(lines).ToList();
         bool shownEarly; lock (phases) shownEarly = phases.Any(p => p is Phase.Recording or Phase.Continuous or Phase.Processing or Phase.Inserting);
-        Console.WriteLine($"LISTEN refused ({what}): phases {string.Join(">", phases)}; History {history} -> {pflow.Store.History.Count}, file same: {pflow.HistoryFile == hash}; left on disk: {pflow.LeftOnDisk}; recording: {pflow.Recording}; log: {string.Join(" / ", said.Select(l => l.Length > 90 ? l[..90] : l))}");
+        Console.WriteLine($"LISTEN refused ({what}): phases {string.Join(">", phases)}; History {history} -> {pflow.Store.History.Count}, file same: {pflow.HistoryFile == hash}; left on disk: {pflow.LeftOnDisk}; recording: {pflow.Recording}; microphones open: {WaveRecorder.OpenNow}; log: {string.Join(" / ", said.Select(l => l.Length > 90 ? l[..90] : l))}");
         Check($"{what}: refused with its reason; History unchanged, no session folder or audio file, the microphone closed, no pFlow window before the refusal",
-            pflow.Store.History.Count == history && pflow.HistoryFile == hash && !pflow.LeftOnDisk && !pflow.Recording && !shownEarly
+            pflow.Store.History.Count == history && pflow.HistoryFile == hash && !pflow.LeftOnDisk && !pflow.Recording && WaveRecorder.OpenNow == 0 && !shownEarly
             && said.Any(l => l.Contains("could not start") && l.Contains(reason)) && !said.Any(l => l.Contains("take: app=")) && pflow.Phase == Phase.Failed);
         pflow.Prompt.Dismiss(); await Task.Delay(300);
     }
