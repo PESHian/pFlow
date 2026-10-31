@@ -34,6 +34,9 @@ internal sealed class KeyboardHook : IDisposable
     /// W11c: when the key event behind the action being run happened (Environment.TickCount64's clock), or 0 outside one.
     /// A take's 0.3 s minimum counts the key itself: the field lookup at a take's start can hold its actions back.
     public long ActionTime { get; private set; }
+    /// W11f: when this hook saw that key event (Environment.TickCount64), or 0 outside one. The router's double-tap window
+    /// counts from here, so the wait after a stop does too (TakeStart.FinishWaitMs).
+    public long ActionSeen { get; private set; }
     public event Action<uint, uint>? PhysicalKey;
     public event Action<KeyCapture, ActivationKey?, string?>? KeyCaptured;
     public KeyboardHook(Action<TriggerAction> action, string? activationKey = ActivationKeys.DefaultId,
@@ -56,11 +59,16 @@ internal sealed class KeyboardHook : IDisposable
         if (capture?.Drained == true) capture = null;
     }
     void Report(KeyCapture owner, ActivationKey? key, string? issue) => Application.Current.Dispatcher.BeginInvoke(() => KeyCaptured?.Invoke(owner,key,issue));
-    void Post(TriggerAction value, long at = 0)
+    void Post(TriggerAction value, long at = 0, long seen = 0)
     {
         if (value == TriggerAction.None) return;
-        if (at == 0) at = Environment.TickCount64;
-        Application.Current.Dispatcher.BeginInvoke(() => { long outer = ActionTime; ActionTime = at; try { action(value); } finally { ActionTime = outer; } });
+        long now = Environment.TickCount64;
+        if (at == 0) at = now;
+        if (seen == 0) seen = now;
+        Application.Current.Dispatcher.BeginInvoke(() => {
+            long outer = ActionTime, outerSeen = ActionSeen; ActionTime = at; ActionSeen = seen;
+            try { action(value); } finally { ActionTime = outer; ActionSeen = outerSeen; }
+        });
     }
     /// When a key event happened, from its own timestamp: the hook itself can run late while pFlow's thread is busy.
     static long EventTime(Native.HookKey key, long now)
@@ -118,7 +126,7 @@ internal sealed class KeyboardHook : IDisposable
             (heldBackTimer ??= new(TimeSpan.FromMilliseconds(20), System.Windows.Threading.DispatcherPriority.Send, (_, _) => { var action = heldBack; long pressed = heldBackAt; DropHeldBack(); Post(action, pressed); }, Application.Current.Dispatcher)).Start();
             return route.Consume;
         }
-        Post(route.Action, at); return route.Consume;
+        Post(route.Action, at, time); return route.Consume;
     }
     void DropHeldBack() { heldBack = TriggerAction.None; heldBackTimer?.Stop(); }
     /// The selected activation key, as a low-level hook sees it (InputWatch, on its own thread: reads the selection only).
