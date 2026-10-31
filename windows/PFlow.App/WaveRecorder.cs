@@ -36,12 +36,17 @@ internal sealed class WaveRecorder : IDisposable
     /// W11c: opens the microphone and listens at once (at the key press, before the field lookup). What it hears stays in
     /// memory until `Keep` names the take's file; `Dispose` without `Keep` stops the microphone and drops it, so nothing
     /// reaches disk.
+    /// Microphones open in this process now, for the live checks: a refused start must leave none open (W11c review).
+    internal static int OpenNow => Volatile.Read(ref openNow);
+    static int openNow;
+    bool counted;
     public WaveRecorder()
     {
         callback = Receive;
         var format = new Format { Tag = 1, Channels = 1, Rate = 16000, BytesPerSecond = 32000, Align = 2, Bits = 16 };
         try {
             Check(waveInOpen(out input, uint.MaxValue, ref format, callback, UIntPtr.Zero, 0x30000));
+            Interlocked.Increment(ref openNow); counted = true;
             for (int i = 0; i < 4; i++) {
                 var data = Marshal.AllocHGlobal(3200); var header = Marshal.AllocHGlobal(Marshal.SizeOf<Header>());
                 Marshal.StructureToPtr(new Header { Data = data, Length = 3200 }, header, false);
@@ -135,6 +140,7 @@ internal sealed class WaveRecorder : IDisposable
             foreach (var b in buffers) waveInUnprepareHeader(input, b.Header, (uint)Marshal.SizeOf<Header>());
             waveInClose(input); input = IntPtr.Zero;
         }
+        if (counted) { counted = false; Interlocked.Decrement(ref openNow); }
         foreach (var b in buffers) { Marshal.FreeHGlobal(b.Header); Marshal.FreeHGlobal(b.Buffer); }
         buffers.Clear(); file?.Dispose(); dataReady.Dispose(); disposed = true;
     }

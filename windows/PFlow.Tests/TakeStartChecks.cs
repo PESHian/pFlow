@@ -86,6 +86,8 @@ internal static class TakeStartChecks
             Check("a double tap during the start: the take goes on, hands-free", start.End().Action == TriggerAction.Continuous);
             start.Begin(); start.Arrived(TriggerAction.Stop, 1080); start.Arrived(TriggerAction.Start, 1500);
             Check("pressed again after a stop during the start: the take goes on, held", start.End().Action == TriggerAction.Start);
+            start.Begin(); start.Arrived(TriggerAction.Stop, 1080); start.Arrived(TriggerAction.Start, 1200); start.Arrived(TriggerAction.Stop, 1400);
+            Check("released, pressed and released again during the start: the take stops, at the second release's own time", start.End() == (TriggerAction.Stop, 1400L));
             start.Begin(); start.Arrived(TriggerAction.Cancel, 1100); start.Arrived(TriggerAction.Stop, 1150); start.Arrived(TriggerAction.Continuous, 1200);
             Check("a cancel during the start wins over anything after it", start.End().Action == TriggerAction.Cancel);
             start.Arrived(TriggerAction.Stop, 2000);
