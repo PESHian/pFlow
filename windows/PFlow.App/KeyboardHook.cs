@@ -14,6 +14,7 @@ internal sealed class KeyboardHook : IDisposable
     uint lastDown;
     // Left Ctrl chosen: what its press started, held back until the next key event (at most 20 ms), see ProcessKey.
     TriggerAction heldBack;
+    long heldBackAt;
     System.Windows.Threading.DispatcherTimer? heldBackTimer;
     public bool Enabled { get => router.Enabled; set {
         if (value != router.Enabled) CancelKeyCapture();
@@ -30,6 +31,9 @@ internal sealed class KeyboardHook : IDisposable
     /// Test seam: input a program sends with this extra-info tag counts as the person's (the live checks cannot make
     /// input Windows does not mark as injected). 0, the default, counts no injected input at all.
     internal static nuint PersonTag { get; set; }
+    /// W11c: when the key event behind the action being run happened (Environment.TickCount64's clock), or 0 outside one.
+    /// A take's 0.3 s minimum counts the key itself: the field lookup at a take's start can hold its actions back.
+    public long ActionTime { get; private set; }
     public event Action<uint, uint>? PhysicalKey;
     public event Action<KeyCapture, ActivationKey?, string?>? KeyCaptured;
     public KeyboardHook(Action<TriggerAction> action, string? activationKey = ActivationKeys.DefaultId,
@@ -52,7 +56,18 @@ internal sealed class KeyboardHook : IDisposable
         if (capture?.Drained == true) capture = null;
     }
     void Report(KeyCapture owner, ActivationKey? key, string? issue) => Application.Current.Dispatcher.BeginInvoke(() => KeyCaptured?.Invoke(owner,key,issue));
-    void Post(TriggerAction value) { if (value != TriggerAction.None) Application.Current.Dispatcher.BeginInvoke(() => action(value)); }
+    void Post(TriggerAction value, long at = 0)
+    {
+        if (value == TriggerAction.None) return;
+        if (at == 0) at = Environment.TickCount64;
+        Application.Current.Dispatcher.BeginInvoke(() => { long outer = ActionTime; ActionTime = at; try { action(value); } finally { ActionTime = outer; } });
+    }
+    /// When a key event happened, from its own timestamp: the hook itself can run late while pFlow's thread is busy.
+    static long EventTime(Native.HookKey key, long now)
+    {
+        uint age = unchecked((uint)now - key.Time);
+        return key.Time != 0 && age < 5000 ? now - age : now;
+    }
     IntPtr OnKey(int code, IntPtr wp, IntPtr lp)
     {
         if (code < 0) return Native.CallNextHookEx(hook, code, wp, lp);
@@ -87,9 +102,10 @@ internal sealed class KeyboardHook : IDisposable
         // Where the mark is missing, a Left Ctrl press that starts a take is held back until this next event: a Right Alt
         // with that Ctrl's timestamp makes it AltGr's after all, so neither the start nor the cancel it brings is posted
         // (the router's replay gives Windows the Ctrl back, so the character still types).
-        var waited = heldBack; DropHeldBack();
+        var waited = heldBack; long waitedAt = heldBackAt; DropHeldBack();
         bool altGrAfterAll = waited != TriggerAction.None && altGr && !injected;
-        if (!altGrAfterAll) Post(waited);
+        if (!altGrAfterAll) Post(waited, waitedAt);
+        long at = EventTime(key, time);
         var route = router.Process(code,down,injected,time,Held,key.Scan,extended);
         if (route.Replay is { } selected) {
             // Replay the original physical scan for learned keys, retaining layout/numpad identity.
@@ -98,11 +114,11 @@ internal sealed class KeyboardHook : IDisposable
         }
         if (altGrAfterAll && route.Action == TriggerAction.Cancel) return route.Consume;
         if (route.Action is TriggerAction.Start or TriggerAction.Continuous && code == 0xA2 && down && !injected && router.Selected.VirtualKey == 0xA2) {
-            heldBack = route.Action;
-            (heldBackTimer ??= new(TimeSpan.FromMilliseconds(20), System.Windows.Threading.DispatcherPriority.Send, (_, _) => { var action = heldBack; DropHeldBack(); Post(action); }, Application.Current.Dispatcher)).Start();
+            heldBack = route.Action; heldBackAt = at;
+            (heldBackTimer ??= new(TimeSpan.FromMilliseconds(20), System.Windows.Threading.DispatcherPriority.Send, (_, _) => { var action = heldBack; long pressed = heldBackAt; DropHeldBack(); Post(action, pressed); }, Application.Current.Dispatcher)).Start();
             return route.Consume;
         }
-        Post(route.Action); return route.Consume;
+        Post(route.Action, at); return route.Consume;
     }
     void DropHeldBack() { heldBack = TriggerAction.None; heldBackTimer?.Stop(); }
     /// The selected activation key, as a low-level hook sees it (InputWatch, on its own thread: reads the selection only).
