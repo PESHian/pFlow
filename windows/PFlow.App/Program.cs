@@ -25,7 +25,8 @@ internal sealed partial class Program : Application
     // W11c: a take's start, from the key press until it records (TakeStart); when its key went down (KeyboardHook.ActionTime),
     // which the 0.3 s minimum counts; key press to microphone open and to the field lookup's answer.
     readonly TakeStart starting = new();
-    long takePressed;
+    // W11f: when this take's start was over; only a stop from before then can cut the take (TakeStart.KeptBytes).
+    long takePressed, startOver;
     double microphoneOpenMs, captureMs;
     bool previewUp, lookPending;
     // Fix round 1: while a held key keeps the words out of the app, it is asked again every 200 ms (in silence no
@@ -234,9 +235,11 @@ internal sealed partial class Program : Application
     {
         if (quitting || updateApplying || keyboard.Capturing) return;
         long at = keyboard.ActionTime > 0 ? keyboard.ActionTime : Environment.TickCount64;
+        // W11f: when the key hook saw it; the double-tap window counts from there (Trigger.DoubleTapMs).
+        long seen = keyboard.ActionSeen > 0 ? keyboard.ActionSeen : Environment.TickCount64;
         // W11c: a take is still starting (COM calls in its field lookup can pump messages): nothing starts or shows now;
         // the start does what the action asks once it is over (TakeStart).
-        if (starting.Starting) { starting.Arrived(action, at); return; }
+        if (starting.Starting) { starting.Arrived(action, at, seen); return; }
         if (action == TriggerAction.Cancel) { Cancel(); return; }
         if (action is TriggerAction.Start or TriggerAction.Continuous) {
             stopDelay?.Cancel();
@@ -319,18 +322,20 @@ internal sealed partial class Program : Application
     /// W11c: the take records; the key's actions that arrived while it started are done now (TakeStart).
     void AfterStart()
     {
-        var (after, stopped) = starting.End();
+        startOver = Environment.TickCount64;
+        var (after, stopped, seen) = starting.End();
         if (after == TriggerAction.None) return;
         InsertionLog.Record("take: the key's " + after.ToString().ToLowerInvariant() + " during the start, done now");
         if (after == TriggerAction.Cancel) Cancel();
-        // W11d: 310 ms after the stop itself, or now when that is past (TakeStart.FinishWaitMs).
-        else if (after == TriggerAction.Stop) DelayedFinish(stopped, TakeStart.FinishWaitMs(stopped, Environment.TickCount64));
+        // W11d: StopWaitMs after the stop, or now when that is past; W11f: counted from when the key hook saw it
+        // (TakeStart.FinishWaitMs), and the cut keeps the stop's own time.
+        else if (after == TriggerAction.Stop) DelayedFinish(stopped, TakeStart.FinishWaitMs(seen, Environment.TickCount64));
         else Set(after == TriggerAction.Continuous ? Phase.Continuous : Phase.Recording);
     }
     /// The take ends `wait` ms from now, unless the key goes down again first (a double tap, or held again: every press
-    /// cancels stopDelay), and keeps no audio from later than its stop's own time `stopped` plus 310 ms. W11d: only a stop
-    /// whose wait ran out with no press after it reaches Finish, and it brings its own time, so a take is never cut at a
-    /// stop that a later press took back.
+    /// cancels stopDelay); a stop from before the start was over keeps no audio from later than its own time `stopped`
+    /// plus StopWaitMs (TakeStart.KeptBytes). W11d: only a stop whose wait ran out with no press after it reaches Finish,
+    /// and it brings its own time, so a take is never cut at a stop that a later press took back.
     async void DelayedFinish(long stopped, int wait)
     {
         stopDelay?.Cancel(); var delay = stopDelay = new CancellationTokenSource();
@@ -356,9 +361,10 @@ internal sealed partial class Program : Application
             ["microphoneOpenMs"] = microphoneOpenMs, ["captureMs"] = captureMs, ["holdMs"] = stopped - pressed };
         string outcome = "unfinished";
         try {
-            // W11d: nothing heard later than the stop plus 310 ms is kept, however long the field lookup ran (TakeStart.KeptBytes).
-            var stop = Stopwatch.StartNew(); string path = active.Path!; seconds = active.Stop(TakeStart.KeptBytes(active.OpenedAt, stopped));
-            timing["microphoneStopMs"] = stop.Elapsed.TotalMilliseconds; timing["audioCutMs"] = active.Cut / (double)TakeStart.BytesPerMs;
+            // W11d: nothing heard later than the stop plus StopWaitMs is kept, however long the field lookup ran; W11f: only
+            // when the stop came before the start was over (TakeStart.KeptBytes), so a long take keeps its whole recording.
+            var stop = Stopwatch.StartNew(); string path = active.Path!; seconds = active.Stop(TakeStart.KeptBytes(active.OpenedAt, stopped, startOver));
+            timing["microphoneStopMs"] = stop.Elapsed.TotalMilliseconds; timing["audioCutMs"] = active.Cut / (double)RecordingFormat.BytesPerMs;
             if (takeLive != null) {
                 // Live windows end before the final pass, so it never waits behind them.
                 stop.Restart(); liveWords = await takeLive.Stop(); timing["liveStopMs"] = stop.Elapsed.TotalMilliseconds;
@@ -483,7 +489,7 @@ internal sealed partial class Program : Application
     void Cancel()
     {
         // W11c: while a take starts, the start cancels itself once it is over (TakeStart).
-        if (starting.Starting) { starting.Arrived(TriggerAction.Cancel, Environment.TickCount64); return; }
+        if (starting.Starting) { long now = Environment.TickCount64; starting.Arrived(TriggerAction.Cancel, now, now); return; }
         stopDelay?.Cancel(); session?.Cancel(); CancelTyping(typingSession);
         if (recorder != null) Diagnostics.Recorder.EndTake(new DiagField("result", "canceled while recording"));
         if (recorder != null) {

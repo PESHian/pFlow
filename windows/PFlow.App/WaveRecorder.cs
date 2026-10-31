@@ -29,7 +29,7 @@ internal sealed class WaveRecorder : IDisposable
     bool disposed;
     Exception? failure;
     public double Level { get; private set; }
-    public double DurationSeconds => Math.Max(0, Interlocked.Read(ref kept) / 32000.0);
+    public double DurationSeconds => Math.Max(0, Interlocked.Read(ref kept) / (double)RecordingFormat.BytesPerSecond);
     public string? Path { get; private set; }
     /// W11d: when the microphone started listening (Environment.TickCount64), read just before it starts, so nothing it
     /// hears is from earlier. TakeStart.KeptBytes counts the take's audio from here.
@@ -48,7 +48,8 @@ internal sealed class WaveRecorder : IDisposable
     public WaveRecorder()
     {
         callback = Receive;
-        var format = new Format { Tag = 1, Channels = 1, Rate = 16000, BytesPerSecond = 32000, Align = 2, Bits = 16 };
+        var format = new Format { Tag = 1, Channels = RecordingFormat.Channels, Rate = RecordingFormat.SampleRate, BytesPerSecond = RecordingFormat.BytesPerSecond,
+            Align = RecordingFormat.BlockAlign, Bits = RecordingFormat.Bits };
         try {
             Check(waveInOpen(out input, uint.MaxValue, ref format, callback, UIntPtr.Zero, 0x30000));
             Interlocked.Increment(ref openNow); counted = true;
@@ -96,7 +97,9 @@ internal sealed class WaveRecorder : IDisposable
                 if (header.Recorded > 0) {
                     var bytes = new byte[header.Recorded]; Marshal.Copy(header.Data, bytes, 0, bytes.Length);
                     // W11d: a start that has held 10 s has hung (HeldAudio.LimitBytes): the microphone stops listening.
-                    if (!audio.Add(bytes)) lock (sync) stopping = true;
+                    // W11f: the device stops as well and gives back every buffer, so Windows no longer shows the
+                    // microphone in use while the lookup hangs on; it closes when the start ends (Dispose).
+                    if (!audio.Add(bytes)) lock (sync) { if (!stopping) { stopping = true; waveInReset(input); } }
                     double sum = 0; for (int i = 0; i + 1 < bytes.Length; i += 2) { double v = BitConverter.ToInt16(bytes, i) / 32768.0; sum += v * v; }
                     double rms = Math.Sqrt(sum / Math.Max(1, bytes.Length / 2));
                     Level = AudioLevels.FromRms(rms);
@@ -136,7 +139,8 @@ internal sealed class WaveRecorder : IDisposable
             file.Position = 0;
             using (var writer = new BinaryWriter(file, System.Text.Encoding.ASCII, true)) {
             writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); writer.Write((uint)(length + 36)); writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));
-            writer.Write(16u); writer.Write((ushort)1); writer.Write((ushort)1); writer.Write(16000u); writer.Write(32000u); writer.Write((ushort)2); writer.Write((ushort)16);
+            writer.Write(16u); writer.Write((ushort)1); writer.Write((ushort)RecordingFormat.Channels); writer.Write((uint)RecordingFormat.SampleRate);
+            writer.Write((uint)RecordingFormat.BytesPerSecond); writer.Write((ushort)RecordingFormat.BlockAlign); writer.Write((ushort)RecordingFormat.Bits);
             writer.Write(System.Text.Encoding.ASCII.GetBytes("data")); writer.Write((uint)length); writer.Flush();
             }
             file.Flush(true);
