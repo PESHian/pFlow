@@ -22,10 +22,10 @@ internal sealed partial class Program : Application
     // W10: where this take's live words show (LiveWordsPlace, the one rule LiveTextModes.ShowsCard).
     readonly LiveWordsPlace place = new();
     long takeStarted;
-    // W11c: a take's start, from the key press until it records (TakeStart); when its key went down and its stop came
-    // (KeyboardHook.ActionTime), which the 0.3 s minimum counts; key press to microphone open and to the field lookup's answer.
+    // W11c: a take's start, from the key press until it records (TakeStart); when its key went down (KeyboardHook.ActionTime),
+    // which the 0.3 s minimum counts; key press to microphone open and to the field lookup's answer.
     readonly TakeStart starting = new();
-    long takePressed, takeStopped;
+    long takePressed;
     double microphoneOpenMs, captureMs;
     bool previewUp, lookPending;
     // Fix round 1: while a held key keeps the words out of the app, it is asked again every 200 ms (in silence no
@@ -250,7 +250,7 @@ internal sealed partial class Program : Application
                 Diagnostics.Recorder.BeginTake(new DiagField("trigger", action == TriggerAction.Continuous ? triggerSource == "key" ? "double tap (hands-free)" : triggerSource : "hold"),
                     new DiagField("key", store.Preferences.ActivationKey), new DiagField("liveText", LiveTextModes.Resolve(store.Preferences.LiveTextMode)));
                 if (!whisper.FilesPresent) throw new InvalidOperationException("Install the Whisper model in Settings first. The complete Windows package must include its engine.");
-                sessionId = operations.Start(); takePressed = at; takeStopped = 0;
+                sessionId = operations.Start(); takePressed = at;
                 listening = new WaveRecorder(); microphoneOpenMs = Environment.TickCount64 - at;
                 Cue(true);
                 // Captured first: hiding the card could activate another window, which must never become the target.
@@ -314,7 +314,7 @@ internal sealed partial class Program : Application
                 return;
             }
             AfterStart();
-        } else if (action == TriggerAction.Stop && recorder != null) DelayedFinish(at);
+        } else if (action == TriggerAction.Stop && recorder != null) DelayedFinish(at, TakeStart.StopWaitMs);
     }
     /// W11c: the take records; the key's actions that arrived while it started are done now (TakeStart).
     void AfterStart()
@@ -323,29 +323,42 @@ internal sealed partial class Program : Application
         if (after == TriggerAction.None) return;
         InsertionLog.Record("take: the key's " + after.ToString().ToLowerInvariant() + " during the start, done now");
         if (after == TriggerAction.Cancel) Cancel();
-        else if (after == TriggerAction.Stop) DelayedFinish(stopped);
+        // W11d: 310 ms after the stop itself, or now when that is past (TakeStart.FinishWaitMs).
+        else if (after == TriggerAction.Stop) DelayedFinish(stopped, TakeStart.FinishWaitMs(stopped, Environment.TickCount64));
         else Set(after == TriggerAction.Continuous ? Phase.Continuous : Phase.Recording);
     }
-    async void DelayedFinish(long stopped)
+    /// The take ends `wait` ms from now, unless the key goes down again first (a double tap, or held again: every press
+    /// cancels stopDelay), and keeps no audio from later than its stop's own time `stopped` plus 310 ms. W11d: only a stop
+    /// whose wait ran out with no press after it reaches Finish, and it brings its own time, so a take is never cut at a
+    /// stop that a later press took back.
+    async void DelayedFinish(long stopped, int wait)
     {
-        takeStopped = stopped;
         stopDelay?.Cancel(); var delay = stopDelay = new CancellationTokenSource();
         var elapsed = Stopwatch.StartNew();
-        try { await Task.Delay(310, delay.Token); await Finish(elapsed); }
+        try {
+            // No wait left: key actions already on their way (a second press) still go first.
+            if (wait > 0) await Task.Delay(wait, delay.Token);
+            else await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Input);
+            // A press that came after the wait ran out but before this ran took the stop back too.
+            delay.Token.ThrowIfCancellationRequested();
+            await Finish(elapsed, stopped);
+        }
         catch (OperationCanceledException) { }
         catch (Exception error) { Failure(error); }
     }
-    async Task Finish(Stopwatch elapsed)
+    async Task Finish(Stopwatch elapsed, long stopped)
     {
         if (recorder == null || target == null || session == null) return;
         var active = recorder; recorder = null; var originalTarget = target; var cancellation = session; string folder = sessionDirectory!; long owner = sessionId;
         var takeLive = live; string? liveWords = null; string? takeTyping = typingSession;
-        double seconds = 0; bool processing = false, tooShort = false; long pressed = takePressed, stopped = takeStopped;
+        double seconds = 0; bool processing = false, tooShort = false; long pressed = takePressed;
         var timing = new Dictionary<string, double> { ["releaseDelayMs"] = elapsed.Elapsed.TotalMilliseconds,
             ["microphoneOpenMs"] = microphoneOpenMs, ["captureMs"] = captureMs, ["holdMs"] = stopped - pressed };
         string outcome = "unfinished";
         try {
-            var stop = Stopwatch.StartNew(); string path = active.Path!; seconds = active.Stop(); timing["microphoneStopMs"] = stop.Elapsed.TotalMilliseconds;
+            // W11d: nothing heard later than the stop plus 310 ms is kept, however long the field lookup ran (TakeStart.KeptBytes).
+            var stop = Stopwatch.StartNew(); string path = active.Path!; seconds = active.Stop(TakeStart.KeptBytes(active.OpenedAt, stopped));
+            timing["microphoneStopMs"] = stop.Elapsed.TotalMilliseconds; timing["audioCutMs"] = active.Cut / (double)TakeStart.BytesPerMs;
             if (takeLive != null) {
                 // Live windows end before the final pass, so it never waits behind them.
                 stop.Restart(); liveWords = await takeLive.Stop(); timing["liveStopMs"] = stop.Elapsed.TotalMilliseconds;
