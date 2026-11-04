@@ -102,6 +102,24 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
         setFrameOrigin(origin)
     }
 
+    /// The capsule becoming the template name chip, or back: it grows or shrinks around its
+    /// center and stays on its screen. Not a drag, so the saved spot is untouched.
+    func resizeKeepingCenter() {
+        positioning = true
+        dragSize = nil
+        defer { positioning = false }
+        contentView?.layoutSubtreeIfNeeded()
+        let size = contentView?.fittingSize ?? frame.size
+        guard size.width > 0, size.height > 0, size != frame.size else { return }
+        var origin = NSPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
+        if let bounds = screen?.visibleFrame {
+            origin.x = max(bounds.minX, min(origin.x, bounds.maxX - size.width))
+            origin.y = max(bounds.minY, min(origin.y, bounds.maxY - size.height))
+        }
+        setFrame(NSRect(origin: origin, size: size), display: true)
+        invalidateShadow()
+    }
+
     /// The screen area that shows most of `frame`; nil when none shows any of it
     /// (or the spot is not a number).
     static func display(showing frame: NSRect, among screens: [NSRect]) -> NSRect? {

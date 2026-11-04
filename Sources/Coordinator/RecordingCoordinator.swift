@@ -269,6 +269,9 @@ final class RecordingCoordinator {
         hud.setLiveNote(Self.microphoneStoppedNote)
     }
 
+    /// How long the capsule names a template chosen by a take that was only the command.
+    static let templateOnSeconds = 1.6
+
     static let microphoneStoppedNote = "Microphone stopped: let go to keep your words"
 
     private func liveStopped() {
@@ -413,10 +416,28 @@ final class RecordingCoordinator {
             let spokenWordCount = raw.split(whereSeparator: \.isWhitespace).count
             var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            if let command = SpokenTemplateCommand.parse(text, templates: recordingTemplates) {
+            let spoken = SpokenTemplateCommand.lookup(text, templates: recordingTemplates)
+            ReasonLog.note(spoken.finding.logLine)
+            var chosenByVoice = false
+            if let command = spoken.command {
                 recordingTemplate = command.template
+                chosenByVoice = true
                 text = command.text
-                if text.isEmpty { selectTemplate(command.template) }
+                if text.isEmpty {
+                    // Only the command: that template stays on for the takes after this one.
+                    // The capsule names it for a moment, so the person knows it worked.
+                    selectTemplate(command.template)
+                    if leaveLiveTyping() {
+                        hud.setLivePreview(false)
+                        hud.setTemplateName(command.template.name)
+                        hud.setPhase(.templateOn)
+                        hud.hide(after: Self.templateOnSeconds)
+                    } else {
+                        explain(.typedTextLeft, Self.typedLeftNote, text: nil)
+                    }
+                    state = .idle
+                    return
+                }
             }
 
             guard !text.isEmpty else {
@@ -446,10 +467,16 @@ final class RecordingCoordinator {
             // may substitute their exact spellings after model processing.
             var formattedText: NSAttributedString?
             if let template = recordingTemplate, let formatter {
+                ReasonLog.note(chosenByVoice ? "template take: chosen by voice" : "template take: the selected template")
+                // The capsule names the template while Apple Intelligence formats the take.
+                hud.setTemplateName(template.name)
                 hud.setPhase(.cleaning)
                 if let report = await formatter.formatStyled(text, using: template, vocabulary: terms) {
                     formattedText = report
                     text = report.string
+                    ReasonLog.note("template formatting done")
+                } else {
+                    ReasonLog.note("template formatting failed: the plain text goes in")
                 }
             } else if cleanupEnabled(), cleaner.isAvailable {
                 hud.setPhase(.cleaning)

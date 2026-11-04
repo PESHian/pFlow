@@ -119,6 +119,8 @@ final class FakeHUD: HUDControlling {
     func offerCopy(_ text: String) { offers.append(text) }
     func setReason(_ reason: String?) { reasons.append(reason) }
     func setNeedsAccessibility(_ on: Bool) { accessibilityOffers.append(on) }
+    var templateNames: [String?] = []
+    func setTemplateName(_ name: String?) { templateNames.append(name) }
 }
 
 final class FakeSounds: SoundPlaying {

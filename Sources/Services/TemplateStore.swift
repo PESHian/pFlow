@@ -26,6 +26,21 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
     var missingText = "Not provided."
     var sections: [ReportSection]
     var voiceTriggers: [String]?
+    /// What the person says after "Template" at the start of a take to pick this one ("Template notes").
+    /// Nil or empty: the name. Older copies ignore it.
+    var spokenName: String?
+
+    /// The words that pick this template after "Template": the person's own, or the name.
+    var sayName: String {
+        let own = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !own.isEmpty { return own }
+        // General notes from 0.3.21 was saved before spoken names: it answers to "Template notes" too.
+        if name.caseInsensitiveCompare(Self.generalName) == .orderedSame { return Self.generalSpokenName }
+        return name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static let generalName = "General notes"
+    static let generalSpokenName = "notes"
 
     /// The one example pFlow offers: on a new install, and once on an update
     /// to someone who has no template by that name.
@@ -34,7 +49,7 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
         // voice phrases, a title, overall instructions, heading style, bold
         // headings, text for missing parts, and sections that summarize, list
         // or keep the full dictation.
-        DictationTemplate(name: "General notes", title: "Notes",
+        DictationTemplate(name: generalName, title: "Notes",
             instructions: "Organize what the speaker said. Keep their words, names, numbers and dates. Do not add facts or advice.",
             headingStyle: .uppercase,
             boldHeadings: true,
@@ -47,7 +62,8 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
             ],
             // Phrases nobody starts an ordinary sentence with: "Write quick notes
             // for the meeting..." or "Use the notes from Tuesday..." stay plain dictation.
-            voiceTriggers: ["notes layout", "general notes template"])
+            voiceTriggers: ["notes layout", "general notes template"],
+            spokenName: generalSpokenName)
     }
 
     /// The report examples pFlow 0.3.20 and older put in for everyone. Never

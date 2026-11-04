@@ -92,6 +92,7 @@ final class HUDController: HUDControlling {
         model.copied = false
         model.reason = nil
         model.needsAccessibility = false
+        model.templateName = nil
         model.livePreview = livePreview
         model.colorScheme = AppearanceSettings.shared.mode.colorScheme
         model.waveformStyle = AppearanceSettings.shared.waveformStyle
@@ -139,7 +140,15 @@ final class HUDController: HUDControlling {
     }
 
     func setPhase(_ phase: HUDPhase) {
+        let chip = showsTemplateChip
         model.phase = phase
+        // The capsule turns into the template name chip (or back) with the phase: new size, same center.
+        if chip != showsTemplateChip, !model.livePreview, let panel, panel.isVisible { panel.resizeKeepingCenter() }
+    }
+
+    /// The capsule shows the template's name: while it formats, or just after a take turned it on.
+    private var showsTemplateChip: Bool {
+        model.templateName != nil && (model.phase == .cleaning || model.phase == .templateOn)
     }
 
     func setLevel(_ level: Float) {
@@ -176,6 +185,15 @@ final class HUDController: HUDControlling {
         remeasure()
     }
 
+    func setTemplateName(_ name: String?) {
+        guard model.templateName != name else { return }
+        model.templateName = name
+        guard let panel, panel.isVisible else { return }
+        // The card names it in its header; the capsule grows into the name chip around its center
+        // (now, or when the phase that shows it comes).
+        if model.livePreview { remeasure() } else if showsTemplateChip { panel.resizeKeepingCenter() }
+    }
+
     func setLivePreview(_ on: Bool) {
         guard model.livePreview != on else { return }
         model.livePreview = on
@@ -206,6 +224,7 @@ final class HUDController: HUDControlling {
         model.liveNote = nil
         model.reason = nil
         model.needsAccessibility = false
+        model.templateName = nil
     }
 
     var panelForTesting: HUDPanel? { panel }
