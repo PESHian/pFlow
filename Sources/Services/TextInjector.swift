@@ -979,15 +979,6 @@ final class TextInjector: TextInjecting {
         return read != expected && !field.isEmpty && field == withoutSpacing(expected)
     }
 
-    /// Finished text of several lines, long enough to be unmistakable, in the field exactly once
-    /// (spaces and line breaks set aside), where it was not before the take.
-    nonisolated static func finishedTextInField(_ read: String, final: String, before: String?) -> Bool {
-        let words = withoutSpacing(final)
-        guard final.contains("\n"), words.count >= 24 else { return false }
-        guard withoutSpacing(read).components(separatedBy: words).count == 2 else { return false }
-        if let before, withoutSpacing(before).contains(words) { return false }
-        return true
-    }
 
     /// The same text, except that blank lines between paragraphs read as single line breaks.
     nonisolated static func sameButParagraphBreaks(_ read: String, _ expected: String) -> Bool {
@@ -1244,7 +1235,6 @@ final class TextInjector: TextInjecting {
                                              if Self.sameButParagraphBreaks(now, expected) { breaksOnly = true; return true }
                                              // Lines laid out the app's own way: every other character the same, in order.
                                              if Self.sameButSpacing(now, expected) { spacingOnly = true; return true }
-                                             if Self.finishedTextInField(now, final: text, before: before) { spacingOnly = true; return true }
                                              return false
                                          },
                                          asBefore: { now in before.map { !$0.isEmpty && EditorPlaceholder.same(now, $0, startedAsPlaceholder: false) } ?? false },

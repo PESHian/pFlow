@@ -39,12 +39,9 @@ struct SpokenTemplateCommand {
         if Self.templateWord.firstMatch(in: text, range: all) != nil {
             var matches: [(template: DictationTemplate, end: Int)] = []
             for template in templates {
-                let words = Self.words(template.sayName)
-                guard !words.isEmpty,
-                      let regex = try? NSRegularExpression(
-                        pattern: #"^\s*"# + Self.templateSaid + #"[^\p{L}\p{N}]+"# + words.map(Self.word).joined(separator: #"[^\p{L}\p{N}]+"#)
-                            + #"(?![\p{L}\p{N}])"#,
-                        options: .caseInsensitive),
+                guard let name = Self.namePattern(template.sayName),
+                      let regex = try? NSRegularExpression(pattern: #"^\s*"# + Self.templateSaid + #"[^\p{L}\p{N}]+"# + name,
+                                                           options: .caseInsensitive),
                       let match = regex.firstMatch(in: text, range: all) else { continue }
                 matches.append((template, NSMaxRange(match.range)))
             }
@@ -53,23 +50,40 @@ struct SpokenTemplateCommand {
             guard Set(best.map { $0.template.id }).count == 1, let selected = best.first else { return (nil, .twoTemplates) }
             var body = Self.body(of: text, after: selected.end)
             // "Template notes today I met..." without a pause: the dictation starts its own sentence.
-            if let first = body.first, first.isLowercase { body = first.uppercased() + body.dropFirst() }
+            // Never a word with a capital in it already ("iPhone", "pH").
+            let firstWord = body.prefix { !$0.isWhitespace }
+            if let first = body.first, first.isLowercase, !firstWord.contains(where: \.isUppercase) {
+                body = first.uppercased() + body.dropFirst()
+            }
             return (SpokenTemplateCommand(template: selected.template, text: body), .found)
         }
         guard let older = phrased(text, templates: templates) else { return (nil, .none) }
         return (older, .found)
     }
 
-    /// Two spoken names a take cannot tell apart ("Notes" and "note").
+    /// Two spoken names a take cannot tell apart ("Notes" and "note", "box" and "boxes"): the same
+    /// pattern a take is matched with takes the other's words whole.
     static func sameSpokenName(_ a: String, _ b: String) -> Bool {
-        func key(_ name: String) -> [String] { words(name).map { $0.count > 3 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 } }
-        let first = key(a)
-        return !first.isEmpty && first == key(b)
+        func takes(_ name: String, _ other: String) -> Bool {
+            let spoken = words(other).joined(separator: " ")
+            guard !spoken.isEmpty, let pattern = namePattern(name),
+                  let regex = try? NSRegularExpression(pattern: "^" + pattern + "$", options: .caseInsensitive) else { return false }
+            return regex.firstMatch(in: spoken, range: NSRange(location: 0, length: (spoken as NSString).length)) != nil
+        }
+        return takes(a, b) || takes(b, a)
     }
 
-    /// "Template" as Apple Speech writes it: "Template", "Templates", and "Templar" (a British voice,
-    /// 2026-11-03) or "Templet". Never "Temple": "Temple notes from Sunday" is an ordinary sentence.
-    private static let templateSaid = #"(?:templates?|templars?|templets?)"#
+    /// A spoken name's words as a take may write them, each one whole; nil for a name with no words.
+    private static func namePattern(_ name: String) -> String? {
+        let words = words(name)
+        guard !words.isEmpty else { return nil }
+        return words.map(word).joined(separator: #"[^\p{L}\p{N}]+"#) + #"(?![\p{L}\p{N}])"#
+    }
+
+    /// "Template" as Apple Speech writes it: "Template", and "Templar" (a British voice, 2026-11-03)
+    /// or "Templet". Never "Temple" ("Temple notes from Sunday") or "Templates" ("Templates. Note
+    /// that..."): ordinary sentences.
+    private static let templateSaid = #"(?:template|templar|templet)"#
 
     /// That word first in the take, whatever follows.
     private static let templateWord = try! NSRegularExpression(pattern: #"^\s*"# + templateSaid + #"(?![\p{L}\p{N}_])"#,

@@ -77,7 +77,7 @@ struct TemplateWordCommandTests {
         let general = DictationTemplate.general
         #expect(general.sayName == "notes")
         for opening in ["Template notes.", "Template notes", "template, notes,", "Template: Notes.", "Template: note.",
-                        "Template note", "TEMPLATE NOTES:", "Templates notes.", "Template. Notes.", "  Template —notes."] {
+                        "Template note", "TEMPLATE NOTES:", "Template. Notes.", "  Template —notes."] {
             let route = try #require(SpokenTemplateCommand.parse(opening + body, templates: [general]), "\(opening)")
             #expect(route.template.id == general.id)
             #expect(route.text == "Call Sam about the roof.", "\(opening)")
@@ -85,6 +85,9 @@ struct TemplateWordCommandTests {
         // No pause after the name: the dictation still starts its own sentence.
         #expect(SpokenTemplateCommand.parse("Template notes call Sam about the roof.", templates: [general])?.text
                 == "Call Sam about the roof.")
+        // Never a word that has a capital in it already.
+        #expect(SpokenTemplateCommand.parse("Template notes iPhone sales were flat.", templates: [general])?.text == "iPhone sales were flat.")
+        #expect(SpokenTemplateCommand.parse("Template notes pH was 7.", templates: [general])?.text == "pH was 7.")
     }
 
     @Test func generalNotesSavedBy0321AnswersToNotesAndOtherTemplatesToTheirName() throws {
@@ -110,7 +113,8 @@ struct TemplateWordCommandTests {
         for ordinary in ["Templates are useful for reports.", "Template matching finds the logo.", "The template notes are in the drawer.",
                          "I said template notes yesterday.", "Template", "Template.", "Notes template.", "Template notebook for Sam.",
                          "Template notesy.", "Use the notes from Tuesday's meeting.", "These notes are for Sam. Template notes.",
-                         "This is a general note about parking.", "Call Sam about the roof."] {
+                         "This is a general note about parking.", "Call Sam about the roof.",
+                         "Templates. Note that the logo must be centered.", "Templates notes are in the drawer."] {
             #expect(SpokenTemplateCommand.parse(ordinary, templates: all) == nil, "\(ordinary)")
         }
     }
@@ -155,6 +159,7 @@ struct TemplateWordCommandTests {
         #expect(SpokenTemplateCommand.sameSpokenName("field  notes", "Field-note"))
         #expect(!SpokenTemplateCommand.sameSpokenName("notes", "field notes"))
         #expect(!SpokenTemplateCommand.sameSpokenName("", ""))
+        #expect(SpokenTemplateCommand.sameSpokenName("box", "Boxes"), "a take says either, so it cannot tell them apart")
     }
 }
 
