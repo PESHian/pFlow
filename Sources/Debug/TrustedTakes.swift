@@ -304,10 +304,12 @@ final class TakeHarness {
     static let placeholderSentence = 6
 
     func openTarget(_ name: String) async -> TakeTarget? {
-        // "<target>+empty": emptied before each take; "<target>+text": starts with real text.
+        // "<target>+empty": emptied before each take; "<target>+text": starts with real text;
+        // "<target>+report": the take finishes as a General notes report (several lines).
         if let plus = name.firstIndex(of: "+") {
             guard let target = await openTarget(String(name[..<plus])) else { return nil }
             let mode = name[name.index(after: plus)...]
+            if mode == "report" { target.fixedPair = Self.reportPair }
             target.emptyBeforeTake = mode == "empty" || mode == "return"
             target.returnBeforeTake = mode == "return"
             target.seedText = mode == "text"
@@ -578,6 +580,14 @@ final class TakeHarness {
     /// the caret ended inside the last word after such a take).
     static let paragraphPair = ("the harbor lights glow softly tonight and seven blue kites drift over the dunes",
                                 "The harbor lights glow softly tonight.\n\nSeven blue kites drift over the dunes.")
+
+    /// Apple Intelligence's General notes report for a fictional take, as it came out on the Mac host
+    /// (2026-11-03, 0.3.22), and the words spoken for it.
+    static let reportPair = ("sam called about the roof leak on tuesday he wants a quote by friday and we should order shingles next week",
+                             "Notes\n\nSUMMARY\nSam called about the roof leak on Tuesday. He wants a quote by Friday, and we should order "
+                             + "shingles next week.\n\nKEY POINTS\n• Sam called about the roof leak on Tuesday. He wants a quote by Friday."
+                             + "\n\nDETAILS\nSam called about the roof leak on Tuesday. He wants a quote by Friday, and we should order "
+                             + "shingles next week.\n\nNEXT STEPS\n• We should order shingles next week.")
 
     static func updates(_ spoken: String) -> [String] {
         let words = spoken.split(separator: " ").map(String.init)
