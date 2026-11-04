@@ -182,6 +182,9 @@ struct LiveInlineLooksTests {
             store.save(field)
             store.activeID = store.templates.first?.id
             try save(TemplatesPage(store: store, onBack: {}).frame(width: 460, height: 520), "templates-screen", scheme: scheme, hosted: true)
+            let twins = TemplateStore(defaults: UserDefaults(suiteName: "pflow.shots.templates.\(UUID().uuidString)")!)
+            twins.save(DictationTemplate(name: "Notes", sections: [ReportSection(title: "Notes")]))
+            try save(TemplatesPage(store: twins, onBack: {}).frame(width: 460, height: 520), "templates-screen-shared-name", scheme: scheme, hosted: true)
             try save(TemplateEditor(draft: .general, others: [field], onSave: { _ in }, onCancel: {}).frame(width: 460, height: 1620),
                      "template-editor-filled", scheme: scheme, hosted: true)
             try save(TemplateEditor(draft: DictationTemplate(name: "", sections: [ReportSection(title: "")]), onSave: { _ in }, onCancel: {})
