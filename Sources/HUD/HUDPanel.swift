@@ -104,18 +104,21 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
 
     /// The capsule becoming the template name chip, or back: it grows or shrinks around its
     /// center and stays on its screen. Not a drag, so the saved spot is untouched.
-    func resizeKeepingCenter() {
+    /// `center`: where its middle was before the change (the hosting view may already have resized
+    /// the window from its corner while laying out).
+    func resize(keepingCenter center: NSPoint) {
         positioning = true
         dragSize = nil
         defer { positioning = false }
         contentView?.layoutSubtreeIfNeeded()
         let size = contentView?.fittingSize ?? frame.size
-        guard size.width > 0, size.height > 0, size != frame.size else { return }
-        var origin = NSPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
+        guard size.width > 0, size.height > 0 else { return }
+        var origin = NSPoint(x: center.x - size.width / 2, y: center.y - size.height / 2)
         if let bounds = screen?.visibleFrame {
             origin.x = max(bounds.minX, min(origin.x, bounds.maxX - size.width))
             origin.y = max(bounds.minY, min(origin.y, bounds.maxY - size.height))
         }
+        guard NSRect(origin: origin, size: size) != frame else { return }
         setFrame(NSRect(origin: origin, size: size), display: true)
         invalidateShadow()
     }

@@ -124,6 +124,11 @@ enum InputMethodFinish {
     /// At the end of a take whose target can be read: the finished text goes through the input method
     /// only when its marks were seen at the caret this take (`confirmed`) and still are. Otherwise the
     /// marks are taken back out first.
+    /// A finished text with a line break goes in by the checked paste, never by the input method's commit.
+    static func pastesInstead(_ final: String) -> Bool {
+        final.rangeOfCharacter(from: .newlines) != nil
+    }
+
     static func takesBackFirst(targetReadable: Bool, confirmed: Bool, marksAtCaret: Bool) -> Bool {
         targetReadable && !(confirmed && marksAtCaret)
     }
