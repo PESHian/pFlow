@@ -67,3 +67,47 @@ struct MarksPlaceTests {
         #expect(!moves.moved(since: PersonInput.now() + 1_000_000_000))
     }
 }
+
+/// Owner 2026-11-03: every long take with paragraphs (and the General notes reports) ended "committed
+/// but not seen" about one second after the take, while the text was in his app. An app that lays the
+/// lines out its own way, or changed the text around the caret, still shows the finished text.
+struct FinishedTextSeenTests {
+    private let report = "NOTES\n\nSUMMARY\nSam called about the roof.\n\nKEY POINTS\n• The roof leaks.\n• Call Friday.\n\nNEXT STEPS\nNone mentioned."
+
+    @Test func linesLaidOutTheAppsOwnWayAreTheSameText() {
+        let expected = "Dear Sam, " + report
+        for read in [expected.replacingOccurrences(of: "\n\n", with: "\n"),
+                     expected.replacingOccurrences(of: "\n", with: "\u{2029}"),
+                     expected.replacingOccurrences(of: "\n\n", with: " \n"),
+                     expected.replacingOccurrences(of: "• ", with: "•\u{00A0}"),
+                     expected + "\n",
+                     expected.replacingOccurrences(of: "\n", with: "\n\u{FFFC}")] {
+            #expect(TextInjector.sameButSpacing(read, expected), "\(read.debugDescription)")
+        }
+        #expect(!TextInjector.sameButSpacing(expected, expected), "an exact match is checked the usual way")
+        #expect(!TextInjector.sameButSpacing(expected.replacingOccurrences(of: "roof", with: "roofs"), expected), "a word changed")
+        #expect(!TextInjector.sameButSpacing("Dear Sam, " + report + report, expected), "twice")
+        #expect(!TextInjector.sameButSpacing("Dear Sam, ", expected), "not there")
+        #expect(!TextInjector.sameButSpacing("", ""))
+    }
+
+    @Test func theFinishedTextOnceInAFieldWhoseOtherTextChanged() {
+        #expect(TextInjector.finishedTextInField("Draft:\n" + report + "\nSent from my Mac", final: report, before: "Draft:"))
+        #expect(TextInjector.finishedTextInField(report.replacingOccurrences(of: "\n\n", with: "\n"), final: report, before: nil))
+        #expect(!TextInjector.finishedTextInField(report + "\n" + report, final: report, before: ""), "twice")
+        #expect(!TextInjector.finishedTextInField("Draft:\n" + report, final: report, before: report), "it was there before the take")
+        #expect(!TextInjector.finishedTextInField("Draft:", final: report, before: "Draft:"), "not there")
+        #expect(!TextInjector.finishedTextInField("Hi. Call Sam about the roof today.", final: "Call Sam about the roof today.", before: "Hi."),
+                "one line: the exact check only")
+        #expect(!TextInjector.finishedTextInField("x\nOk.\nYes.", final: "Ok.\nYes.", before: "x"), "too short to be unmistakable")
+    }
+
+    @Test func theLogSaysWhatTheFieldShowedWithoutTheWords() {
+        let expected = "Dear Sam, " + report
+        #expect(TextInjector.readBack(nil, final: report, expected: expected, before: "Dear Sam, ") == .unreadable)
+        #expect(TextInjector.readBack("Dear Sam,", final: report, expected: expected, before: "Dear Sam, ") == .asBefore)
+        #expect(TextInjector.readBack("Dear Sam, " + report + report, final: report, expected: expected, before: "Dear Sam, ") == .twice)
+        #expect(TextInjector.readBack("Dear Sam, NOTES", final: report, expected: expected, before: "Dear Sam, ") == .shorter)
+        #expect(TextInjector.readBack(expected + " and more words", final: report, expected: expected, before: "Dear Sam, ") == .longer)
+    }
+}

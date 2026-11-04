@@ -916,8 +916,11 @@ final class TextInjector: TextInjecting {
         guard let targetField, originalValue != nil else { return false }
         let expected = placeholderStart ? final : expectedValue(inserting: final)
         let committedAt = PersonInput.now()
-        for _ in 0..<10 {
-            let read = readTarget(targetField)
+        // Several lines take some apps longer to show (owner 2026-11-03: every long take with
+        // paragraphs read as unsure after the one second shorter text gets).
+        var read: String?
+        for _ in 0..<(final.contains("\n") ? 20 : 10) {
+            read = readTarget(targetField)
             if EditorPlaceholder.landed(read, expected: expected, start: originalValue, startedAsPlaceholder: placeholderStart) { return true }
             // An app that keeps one line break where the text has a blank line between paragraphs
             // (T3 Code): the same text, but its caret ends that many characters early, inside the
@@ -927,9 +930,65 @@ final class TextInjector: TextInjecting {
                 keepCaretAfterFinished(committedAt: committedAt)
                 return true
             }
+            // An app that lays out lines its own way (its own paragraph marks, no blank lines,
+            // spaces trimmed at line ends): every other character the same, in the same order.
+            if let read, let expected, Self.sameButSpacing(read, expected) {
+                ReasonLog.note("finished text seen with other spaces or line breaks")
+                keepCaretAfterFinished(committedAt: committedAt)
+                return true
+            }
+            // An app that changed the text around the caret during the take: the finished text
+            // itself is there, exactly once, and was not there before.
+            if let read, Self.finishedTextInField(read, final: final, before: originalValue) {
+                ReasonLog.note("finished text seen once in the field; the text around it changed")
+                keepCaretAfterFinished(committedAt: committedAt)
+                return true
+            }
             try? await Task.sleep(for: .milliseconds(100))
         }
+        switch Self.readBack(read, final: final, expected: expected, before: originalValue) {
+        case .unreadable: ReasonLog.note("read back: the field could not be read")
+        case .asBefore: ReasonLog.note("read back: the field as it was before the take")
+        case .twice: ReasonLog.note("read back: the finished text more than once")
+        case .shorter: ReasonLog.note("read back: other text, shorter than expected")
+        case .longer: ReasonLog.note("read back: other text, longer than expected")
+        }
         return false
+    }
+
+    /// What the field showed when the finished text was not seen, for the log. Never the words.
+    enum ReadBack: Equatable { case unreadable, asBefore, twice, shorter, longer }
+
+    nonisolated static func readBack(_ read: String?, final: String, expected: String?, before: String?) -> ReadBack {
+        guard let read else { return .unreadable }
+        let field = withoutSpacing(read), words = withoutSpacing(final)
+        if let before, field == withoutSpacing(before) { return .asBefore }
+        if !words.isEmpty, field.components(separatedBy: words).count > 2 { return .twice }
+        return field.count < withoutSpacing(expected ?? final).count ? .shorter : .longer
+    }
+
+    /// The text without spaces, line breaks, paragraph marks or invisible placeholders.
+    nonisolated static func withoutSpacing(_ text: String) -> String {
+        let invisible: Set<Unicode.Scalar> = ["\u{FFFC}", "\u{200B}", "\u{FEFF}"]
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) && !invisible.contains($0) })
+        return String(scalars)
+    }
+
+    /// The same characters in the same order once spaces and line breaks are set aside.
+    nonisolated static func sameButSpacing(_ read: String, _ expected: String) -> Bool {
+        let field = withoutSpacing(read)
+        return read != expected && !field.isEmpty && field == withoutSpacing(expected)
+    }
+
+    /// Finished text of several lines, long enough to be unmistakable, in the field exactly once
+    /// (spaces and line breaks set aside), where it was not before the take.
+    nonisolated static func finishedTextInField(_ read: String, final: String, before: String?) -> Bool {
+        let words = withoutSpacing(final)
+        guard final.contains("\n"), words.count >= 24 else { return false }
+        guard withoutSpacing(read).components(separatedBy: words).count == 2 else { return false }
+        if let before, withoutSpacing(before).contains(words) { return false }
+        return true
     }
 
     /// The same text, except that blank lines between paragraphs read as single line breaks.
@@ -1177,20 +1236,23 @@ final class TextInjector: TextInjecting {
         let placeholderStart = self.placeholderStart
         let pastedAt = PersonInput.now()
         // Single line breaks where the text has blank lines between paragraphs (T3 Code): the same text.
-        var breaksOnly = false
+        var breaksOnly = false, spacingOnly = false
         let seen = await Self.pasteSeen(reads: keepCopy ? 30 : 20, late: Self.lateReads, read: read,
                                          landed: { now in
                                              if EditorPlaceholder.landed(now, expected: expected, start: before, startedAsPlaceholder: placeholderStart) { return true }
-                                             guard let now, let expected, Self.sameButParagraphBreaks(now, expected) else { return false }
-                                             breaksOnly = true
-                                             return true
+                                             guard let now, let expected else { return false }
+                                             if Self.sameButParagraphBreaks(now, expected) { breaksOnly = true; return true }
+                                             // Lines laid out the app's own way: every other character the same, in order.
+                                             if Self.sameButSpacing(now, expected) { spacingOnly = true; return true }
+                                             return false
                                          },
                                          asBefore: { now in before.map { !$0.isEmpty && EditorPlaceholder.same(now, $0, startedAsPlaceholder: false) } ?? false },
                                          owned: { PasteboardSnapshot.isOwned(self.pasteboard, change: change, session: sessionID) },
                                          wait: { await withCheckedContinuation { continuation in
                                              DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { continuation.resume() } } })
-        if breaksOnly, seen == .landed || seen == .landedLate {
-            ReasonLog.note("pasted text seen with single line breaks between paragraphs")
+        if breaksOnly || spacingOnly, seen == .landed || seen == .landedLate {
+            ReasonLog.note(breaksOnly ? "pasted text seen with single line breaks between paragraphs"
+                                      : "pasted text seen with other spaces or line breaks")
             keepCaretAfterFinished(committedAt: pastedAt)
         }
         switch seen {
