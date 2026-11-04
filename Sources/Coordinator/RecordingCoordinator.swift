@@ -271,6 +271,7 @@ final class RecordingCoordinator {
 
     /// How long the capsule names a template chosen by a take that was only the command.
     static let templateOnSeconds = 1.6
+    static let templateOnTypedLeftNote = "Template on for your next dictations. The words pFlow typed for it are still in the app."
 
     static let microphoneStoppedNote = "Microphone stopped: let go to keep your words"
 
@@ -433,7 +434,8 @@ final class RecordingCoordinator {
                         hud.setPhase(.templateOn)
                         hud.hide(after: Self.templateOnSeconds)
                     } else {
-                        explain(.typedTextLeft, Self.typedLeftNote, text: nil)
+                        // The template is on; the words pFlow typed for the command could not come out.
+                        explain(.templateOn, Self.templateOnTypedLeftNote, text: nil)
                     }
                     state = .idle
                     return

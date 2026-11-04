@@ -346,3 +346,4 @@ struct TemplateByVoiceCoordinatorTests {
         #expect(injector.delivered == ["Templates are useful for reports."])
     }
 }
+

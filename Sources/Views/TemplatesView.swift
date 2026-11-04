@@ -37,8 +37,12 @@ struct TemplatesPage: View {
                                         Button { store.activeID = template.id } label: {
                                             Label(template.name, systemImage: store.activeID == template.id ? "checkmark.circle.fill" : "circle")
                                         }.buttonStyle(.plain)
-                                        Text(TemplateEditor.say(template.sayName))
-                                            .font(.caption).foregroundStyle(.secondary)
+                                        // Two templates a take cannot tell apart: saying it picks neither.
+                                        let shared = store.templates.contains {
+                                            $0.id != template.id && SpokenTemplateCommand.sameSpokenName($0.sayName, template.sayName)
+                                        }
+                                        Text(shared ? "Spoken name used twice" : TemplateEditor.say(template.sayName))
+                                            .font(.caption).foregroundStyle(shared ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                                             .lineLimit(1)
                                         Spacer()
                                         Button("Edit") { editing = template }
@@ -97,9 +101,12 @@ struct TemplateEditor: View {
                     LabeledBox("Name") { TextField("Template name", text: $draft.name) }
                     LabeledBox("Spoken name") {
                         TextField("What you say after “Template”", text: spokenName)
-                        Text(sharedSpokenName ? "Another template has this spoken name. Give this one its own."
-                                              : Self.say(draft.sayName))
-                            .font(.caption).foregroundStyle(sharedSpokenName ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+                        // Nothing to say yet while the template has no name.
+                        if sharedSpokenName || !draft.sayName.isEmpty {
+                            Text(sharedSpokenName ? "Another template has this spoken name. Give this one its own."
+                                                  : Self.say(draft.sayName))
+                                .font(.caption).foregroundStyle(sharedSpokenName ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+                        }
                     }
                     LabeledBox("Report title") { TextField("Optional", text: $draft.title) }
                     LabeledBox("Instructions for the report") {
