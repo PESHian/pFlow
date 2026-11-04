@@ -68,3 +68,111 @@ struct SpokenTemplateCommandTests {
         #expect(SpokenTemplateCommand.parse("Write this as an initial report. Details.", templates: [first, duplicate]) == nil)
     }
 }
+
+/// "Template <spoken name>" at the start of a take, the way pFlow 0.3.22 shows it (owner 2026-11-03).
+struct TemplateWordCommandTests {
+    private let body = " Call Sam about the roof."
+
+    @Test func templateAndTheSpokenNamePickItHoweverAppleSpeechWritesIt() throws {
+        let general = DictationTemplate.general
+        #expect(general.sayName == "notes")
+        for opening in ["Template notes.", "Template notes", "template, notes,", "Template: Notes.", "Template: note.",
+                        "Template note", "TEMPLATE NOTES:", "Templates notes.", "Template. Notes.", "  Template —notes."] {
+            let route = try #require(SpokenTemplateCommand.parse(opening + body, templates: [general]), "\(opening)")
+            #expect(route.template.id == general.id)
+            #expect(route.text == "Call Sam about the roof.", "\(opening)")
+        }
+        // No pause after the name: the dictation still starts its own sentence.
+        #expect(SpokenTemplateCommand.parse("Template notes call Sam about the roof.", templates: [general])?.text
+                == "Call Sam about the roof.")
+    }
+
+    @Test func generalNotesSavedBy0321AnswersToNotesAndOtherTemplatesToTheirName() throws {
+        var saved = DictationTemplate.general
+        saved.spokenName = nil
+        #expect(saved.sayName == "notes")
+        let field = DictationTemplate(name: "Field notes", sections: [ReportSection(title: "Notes")])
+        #expect(field.sayName == "field notes")
+        var police = DictationTemplate.policeReport
+        police.spokenName = "  "
+        #expect(police.sayName == "police report")
+        police.spokenName = "police"
+        for (opening, expected) in [("Template field notes.", field), ("Template field note,", field), ("Template: Police.", police),
+                                    ("Template notes.", saved)] {
+            let route = try #require(SpokenTemplateCommand.parse(opening + body, templates: [saved, field, police]), "\(opening)")
+            #expect(route.template.id == expected.id, "\(opening)")
+            #expect(route.text == "Call Sam about the roof.")
+        }
+    }
+
+    @Test func ordinarySentencesNeverSwitch() {
+        let all = [DictationTemplate.general, DictationTemplate(name: "Field notes", sections: [ReportSection(title: "Notes")])]
+        for ordinary in ["Templates are useful for reports.", "Template matching finds the logo.", "The template notes are in the drawer.",
+                         "I said template notes yesterday.", "Template", "Template.", "Notes template.", "Template notebook for Sam.",
+                         "Template notesy.", "Use the notes from Tuesday's meeting.", "These notes are for Sam. Template notes.",
+                         "This is a general note about parking.", "Call Sam about the roof."] {
+            #expect(SpokenTemplateCommand.parse(ordinary, templates: all) == nil, "\(ordinary)")
+        }
+    }
+
+    @Test func theLogSaysWhatTheStartOfTheTakeWasWithoutTheWords() {
+        let general = DictationTemplate.general
+        var twin = DictationTemplate(name: "Meeting notes", sections: [ReportSection(title: "Notes")])
+        twin.spokenName = "Notes"
+        #expect(SpokenTemplateCommand.lookup("Template notes." + body, templates: [general]).finding == .found)
+        #expect(SpokenTemplateCommand.lookup("Use the general notes template." + body, templates: [general]).finding == .found)
+        #expect(SpokenTemplateCommand.lookup("Template banana." + body, templates: [general]).finding == .unknownName)
+        #expect(SpokenTemplateCommand.lookup("Template notes." + body, templates: [general, twin]).finding == .twoTemplates)
+        #expect(SpokenTemplateCommand.lookup("Template notes." + body, templates: [general, twin]).command == nil)
+        #expect(SpokenTemplateCommand.lookup("Call Sam.", templates: [general]).finding == .none)
+        for line in [SpokenTemplateCommand.Finding.found, .unknownName, .twoTemplates, .none].map({ $0.logLine.description }) {
+            #expect(!line.contains("notes") && !line.contains("Sam"))
+        }
+    }
+
+    @Test func onlyTheCommandLeavesNoTextAndTheLongestSpokenNameWins() throws {
+        let general = DictationTemplate.general
+        var summary = DictationTemplate(name: "Short summary", sections: [ReportSection(title: "Summary")])
+        summary.spokenName = "notes summary"
+        #expect(SpokenTemplateCommand.parse("Template notes.", templates: [general])?.text == "")
+        #expect(SpokenTemplateCommand.parse("Template notes", templates: [general])?.text == "")
+        let route = try #require(SpokenTemplateCommand.parse("Template notes summary." + body, templates: [general, summary]))
+        #expect(route.template.id == summary.id)
+        #expect(route.text == "Call Sam about the roof.")
+    }
+
+    @Test func theOldPhraseWorksWithNoteOrNotesButOnlyBeforeTheWordTemplate() throws {
+        let general = DictationTemplate.general
+        for opening in ["Use the general note template.", "Use the General Notes template.", "use general note template,"] {
+            let route = try #require(SpokenTemplateCommand.parse(opening + body, templates: [general]), "\(opening)")
+            #expect(route.text == "Call Sam about the roof.")
+        }
+        #expect(SpokenTemplateCommand.parse("Use the general note about parking.", templates: [general]) == nil)
+    }
+
+    @Test func spokenNamesThatATakeCannotTellApart() {
+        #expect(SpokenTemplateCommand.sameSpokenName("Notes", "note"))
+        #expect(SpokenTemplateCommand.sameSpokenName("field  notes", "Field-note"))
+        #expect(!SpokenTemplateCommand.sameSpokenName("notes", "field notes"))
+        #expect(!SpokenTemplateCommand.sameSpokenName("", ""))
+    }
+}
+
+/// Apple Speech's own output (SpeechTranscriber on the Mac host, 2026-11-03) for fictional recordings in
+/// five voices (Samantha, Eddy, Flo, Reed, Daniel) of "Use the general notes template.", "Template notes.",
+/// "Template: notes,", "Template note." and the command alone. Every one picks General notes.
+struct RealAppleSpeechTemplateCommandTests {
+    private let body = "Sam called about the roof leak on Tuesday. He wants a quote by Friday, and we should order shingles next week."
+
+    @Test func everyCommandAsAppleSpeechWroteItPicksGeneralNotes() throws {
+        let general = DictationTemplate.general
+        for heard in ["Use the general notes template. ", "Use the general notes template ", "Template notes, ", "Template notes. ",
+                      "Template, notes, ", "Template note, ", "Templar notes, "] {
+            let route = try #require(SpokenTemplateCommand.parse(heard + body, templates: [general]), "\(heard)")
+            #expect(route.template.id == general.id)
+            #expect(route.text == body, "\(heard)")
+        }
+        #expect(SpokenTemplateCommand.parse("Template notes.", templates: [general])?.text == "")
+        #expect(SpokenTemplateCommand.parse("Temple notes from Sunday's service.", templates: [general]) == nil)
+    }
+}

@@ -153,6 +153,45 @@ struct LiveInlineLooksTests {
         }
     }
 
+    /// 0.3.22 (owner 2026-11-03): the capsule naming the template while it formats and when a take
+    /// turned it on by voice, the card's header while a template formats, the Templates screen with what
+    /// to say beside each round button, and the editor's labels, filled (General notes) and empty.
+    @Test(.enabled(if: folder != nil))
+    func renderTemplateStatesWithTheOwnersSettings() throws {
+        let gray = ThemePalette(primary: ThemeColor(hex: "AAAAAA")!, secondary: ThemeColor(hex: "AAAAAA")!)
+        let words = "The harbor opens at dawn and the boats go out past the lighthouse before the fog lifts."
+        func owners(_ phase: HUDPhase, _ name: String?, card: Bool) -> HUDModel {
+            let model = HUDModel()
+            model.phase = phase
+            model.palette = gray
+            model.waveformStyle = .lines
+            model.colorScheme = nil
+            model.livePreview = card
+            model.templateName = name
+            if card { model.partial = words }
+            return model
+        }
+        let field = DictationTemplate(name: "Field notes", sections: [ReportSection(title: "Notes")])
+        for scheme in [ColorScheme.light, .dark] {
+            for (shot, phase, name) in [("formatting", HUDPhase.cleaning, "General notes"), ("on", .templateOn, "General notes"),
+                                        ("formatting-long-name", .cleaning, "Quarterly maintenance visit summary for the north building")] {
+                try save(RecordingHUDView(model: owners(phase, name, card: false)), "template-capsule-\(shot)", scheme: scheme, hosted: true)
+            }
+            try save(RecordingHUDView(model: owners(.cleaning, "General notes", card: true)), "template-card-formatting", scheme: scheme, hosted: true)
+            let store = TemplateStore(defaults: UserDefaults(suiteName: "pflow.shots.templates.\(UUID().uuidString)")!)
+            store.save(field)
+            store.activeID = store.templates.first?.id
+            try save(TemplatesPage(store: store, onBack: {}).frame(width: 460, height: 520), "templates-screen", scheme: scheme, hosted: true)
+            try save(TemplateEditor(draft: .general, others: [field], onSave: { _ in }, onCancel: {}).frame(width: 460, height: 1620),
+                     "template-editor-filled", scheme: scheme, hosted: true)
+            try save(TemplateEditor(draft: DictationTemplate(name: "", sections: [ReportSection(title: "")]), onSave: { _ in }, onCancel: {})
+                        .frame(width: 460, height: 920), "template-editor-empty", scheme: scheme, hosted: true)
+            try save(TemplateEditor(draft: DictationTemplate(name: "Notes", sections: [ReportSection(title: "Notes")]), others: [.general],
+                                    onSave: { _ in }, onCancel: {}).frame(width: 460, height: 330),
+                     "template-editor-shared-name", scheme: scheme, hosted: true)
+        }
+    }
+
     /// The recording capsule in every phase, both waveform styles, every
     /// built-in palette and a custom one, light and dark: one solid black
     /// control with a hairline outline in the palette, one size. Reduce

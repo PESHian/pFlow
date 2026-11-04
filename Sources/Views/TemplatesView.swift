@@ -3,11 +3,20 @@ import SwiftUI
 struct TemplatesView: View {
     @Environment(AppState.self) private var app
     var onBack: () -> Void
+
+    var body: some View { TemplatesPage(store: app.templates, onBack: onBack) }
+}
+
+/// The Templates screen for a store (the app's, or a scratch one when its pictures are drawn).
+struct TemplatesPage: View {
+    let store: TemplateStore
+    var onBack: () -> Void
     @State private var editing: DictationTemplate?
 
     var body: some View {
         if let draft = editing {
-            TemplateEditor(draft: draft, onSave: { app.templates.save($0); editing = nil }, onCancel: { editing = nil })
+            TemplateEditor(draft: draft, others: store.templates.filter { $0.id != draft.id },
+                           onSave: { store.save($0); editing = nil }, onCancel: { editing = nil })
                 .id(draft.id)
         } else {
             VStack(spacing: 0) {
@@ -16,21 +25,24 @@ struct TemplatesView: View {
                     VStack(alignment: .leading, spacing: Theme.s4) {
                         Text("Choose how your next dictations are formatted. The selected template stays active until you change it.")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
-                        Text("Say ‘Use the general notes template’ or ‘Use the notes layout’, then talk. Your own template names work too. Say only the command to keep that format for the dictations after it.")
+                        Text("To pick one as you talk, start with “Template” and its spoken name, like “Template notes”, then talk. Say only that to keep it on for your next dictations.")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
-                        Button { app.templates.activeID = nil } label: {
-                            Label("Plain dictation", systemImage: app.templates.active == nil ? "checkmark.circle.fill" : "circle")
+                        Button { store.activeID = nil } label: {
+                            Label("Plain dictation", systemImage: store.active == nil ? "checkmark.circle.fill" : "circle")
                         }.buttonStyle(.plain)
-                        ForEach(app.templates.templates) { template in
+                        ForEach(store.templates) { template in
                             Card {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack {
-                                        Button { app.templates.activeID = template.id } label: {
-                                            Label(template.name, systemImage: app.templates.activeID == template.id ? "checkmark.circle.fill" : "circle")
+                                        Button { store.activeID = template.id } label: {
+                                            Label(template.name, systemImage: store.activeID == template.id ? "checkmark.circle.fill" : "circle")
                                         }.buttonStyle(.plain)
+                                        Text(TemplateEditor.say(template.sayName))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                            .lineLimit(1)
                                         Spacer()
                                         Button("Edit") { editing = template }
-                                        Button { app.templates.remove(template.id) } label: { Image(systemName: "trash") }
+                                        Button { store.remove(template.id) } label: { Image(systemName: "trash") }
                                             .help("Delete template")
                                     }
                                     Text(template.sections.map(\.title).joined(separator: " · "))
@@ -50,17 +62,31 @@ struct TemplatesView: View {
     }
 }
 
-private struct TemplateEditor: View {
+struct TemplateEditor: View {
     @State var draft: DictationTemplate
-    @State private var voicePhrases: String
+    /// The other templates, to say when two share a spoken name.
+    let others: [DictationTemplate]
     let onSave: (DictationTemplate) -> Void
     let onCancel: () -> Void
 
-    init(draft: DictationTemplate, onSave: @escaping (DictationTemplate) -> Void, onCancel: @escaping () -> Void) {
+    init(draft: DictationTemplate, others: [DictationTemplate] = [], onSave: @escaping (DictationTemplate) -> Void,
+         onCancel: @escaping () -> Void) {
         _draft = State(initialValue: draft)
-        _voicePhrases = State(initialValue: draft.voiceTriggers?.joined(separator: ", ") ?? "")
+        self.others = others
         self.onSave = onSave
         self.onCancel = onCancel
+    }
+
+    /// What to say to pick a template, as the Templates screen and the editor show it.
+    static func say(_ spokenName: String) -> String { "Say: Template \(spokenName)" }
+
+    /// The spoken name box: the person's own, or, until they change it, the name it answers to.
+    private var spokenName: Binding<String> {
+        Binding(get: { draft.spokenName ?? draft.sayName }, set: { draft.spokenName = $0 })
+    }
+
+    private var sharedSpokenName: Bool {
+        others.contains { SpokenTemplateCommand.sameSpokenName($0.sayName, draft.sayName) }
     }
 
     var body: some View {
@@ -68,10 +94,18 @@ private struct TemplateEditor: View {
             PageHeader(title: "Edit template", onBack: onCancel)
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.s4) {
-                    TextField("Template name", text: $draft.name)
-                    TextField("Voice phrases · separate alternatives with commas", text: $voicePhrases)
-                    TextField("Report title · optional", text: $draft.title)
-                    TextField("Overall instructions", text: $draft.instructions, axis: .vertical).lineLimit(2...5)
+                    LabeledBox("Name") { TextField("Template name", text: $draft.name) }
+                    LabeledBox("Spoken name") {
+                        TextField("What you say after “Template”", text: spokenName)
+                        Text(sharedSpokenName ? "Another template has this spoken name. Give this one its own."
+                                              : Self.say(draft.sayName))
+                            .font(.caption).foregroundStyle(sharedSpokenName ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+                    }
+                    LabeledBox("Report title") { TextField("Optional", text: $draft.title) }
+                    LabeledBox("Instructions for the report") {
+                        TextField("What Apple Intelligence should do with your words", text: $draft.instructions, axis: .vertical)
+                            .lineLimit(2...5)
+                    }
                     Picker("Headings", selection: $draft.headingStyle) {
                         ForEach(ReportHeadingStyle.allCases) { Text($0.title).tag($0) }
                     }
@@ -82,7 +116,9 @@ private struct TemplateEditor: View {
                         Text("Bold headings work in apps that accept formatted text. Plain text fields keep the headings without bold.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    TextField("Text for missing information · leave empty for blank fields", text: $draft.missingText)
+                    LabeledBox("When a section has nothing") {
+                        TextField("Leave empty for a blank section", text: $draft.missingText)
+                    }
                     Text("Headings are printed in your report. The instructions below each heading tell Apple Intelligence what to put in that section.")
                         .font(.caption).foregroundStyle(.secondary)
                     SectionLabel("Sections · in output order")
@@ -99,9 +135,12 @@ private struct TemplateEditor: View {
                                     Button { draft.sections.remove(at: index) } label: { Image(systemName: "trash") }
                                         .disabled(draft.sections.count == 1).help("Remove section")
                                 }
-                                TextField("Heading", text: sectionBinding(section, \.title))
-                                TextField("What belongs in this section?", text: sectionBinding(section, \.instructions), axis: .vertical)
-                                    .lineLimit(2...5)
+                                LabeledBox("Heading") { TextField("Section heading", text: sectionBinding(section, \.title)) }
+                                LabeledBox("What goes in this section") {
+                                    TextField("For example: the main points, one per line", text: sectionBinding(section, \.instructions),
+                                              axis: .vertical)
+                                        .lineLimit(2...5)
+                                }
                                 HStack {
                                     Toggle("Bullet points", isOn: sectionBinding(section, \.bullets))
                                     Toggle("Summarize", isOn: sectionBinding(section, \.summarize))
@@ -119,8 +158,8 @@ private struct TemplateEditor: View {
                     }
                     Button("Add section", systemImage: "plus") { draft.sections.append(ReportSection(title: "New section")) }
                     Button("Save template") {
-                        draft.voiceTriggers = voicePhrases.components(separatedBy: ",")
-                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                        let spoken = draft.spokenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        draft.spokenName = spoken.isEmpty ? nil : spoken
                         onSave(draft)
                     }
                         .buttonStyle(PrimaryButtonStyle())
@@ -129,6 +168,22 @@ private struct TemplateEditor: View {
                     Text("Only facts you dictate will be filled in. Review the generated report in your destination app.")
                         .font(.caption).foregroundStyle(.secondary)
                 }.textFieldStyle(.roundedBorder).padding(Theme.s5)
+            }
+        }
+    }
+
+    /// A box's name above it, always visible: a placeholder alone is gone once the box is filled.
+    private struct LabeledBox<Content: View>: View {
+        let label: String
+        let content: Content
+        init(_ label: String, @ViewBuilder content: () -> Content) {
+            self.label = label
+            self.content = content()
+        }
+        var body: some View {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(label).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                content
             }
         }
     }
