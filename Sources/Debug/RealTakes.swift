@@ -381,13 +381,14 @@ extension TakeHarness {
     /// shown as the real window. A capture script outside pFlow (the VM driver) photographs the
     /// window's rectangle, named in "update-shot", and answers in "update-shot-done".
     func updateRenders() async -> [String: Any] {
-        let release = GitHubRelease(version: "0.3.17", page: GitHubReleases.releasesPage,
-                                    dmg: URL(string: "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.10.25.1/pFlow-Mac-0.3.17.dmg")!,
-                                    bytes: 6_601_374, sha256: String(repeating: "0", count: 64), checksumFile: nil)
-        let file = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads/pFlow-Mac-0.3.17.dmg")
+        // A release that is on GitHub now (older Mac downloads were removed on 2026-11-03).
+        let release = GitHubRelease(version: "0.3.21", page: GitHubReleases.releasesPage,
+                                    dmg: URL(string: "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.11.03.1/pFlow-Mac-0.3.21.dmg")!,
+                                    bytes: 6_746_109, sha256: "d542aa7730a70d3a81aac61909c97109bfccd3368927a1a002ca00d84a6a4631", checksumFile: nil)
+        let file = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads/pFlow-Mac-0.3.21.dmg")
         let states: [(String, GitHubUpdateState)] = [
             ("01-idle", .idle), ("02-checking", .checking), ("03-newer", .newer(release)), ("04-up-to-date", .upToDate("0.3.18")),
-            ("05-downloading", .downloading(release, received: 3_145_728, total: 6_601_374)), ("06-verifying", .verifying(release)),
+            ("05-downloading", .downloading(release, received: 3_145_728, total: 6_746_109)), ("06-verifying", .verifying(release)),
             ("07-ready", .ready(release, file: file)),
             ("08-error-offline", .failed(.offline, retry: nil)), ("09-error-rate-limit", .failed(.rateLimited, retry: nil)),
             ("10-error-no-mac-asset", .failed(.noMacAsset, retry: nil)), ("11-error-no-checksum", .failed(.noChecksum, retry: nil)),
