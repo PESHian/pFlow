@@ -140,10 +140,10 @@ final class HUDController: HUDControlling {
     }
 
     func setPhase(_ phase: HUDPhase) {
-        let chip = showsTemplateChip
+        let chip = showsTemplateChip, center = panelCenter
         model.phase = phase
         // The capsule turns into the template name chip (or back) with the phase: new size, same center.
-        if chip != showsTemplateChip, !model.livePreview, let panel, panel.isVisible { panel.resizeKeepingCenter() }
+        if chip != showsTemplateChip, !model.livePreview, let panel, panel.isVisible, let center { panel.resize(keepingCenter: center) }
     }
 
     /// The capsule shows the template's name: while it formats, or just after a take turned it on.
@@ -187,12 +187,15 @@ final class HUDController: HUDControlling {
 
     func setTemplateName(_ name: String?) {
         guard model.templateName != name else { return }
+        let center = panelCenter
         model.templateName = name
         guard let panel, panel.isVisible else { return }
         // The card names it in its header; the capsule grows into the name chip around its center
         // (now, or when the phase that shows it comes).
-        if model.livePreview { remeasure() } else if showsTemplateChip { panel.resizeKeepingCenter() }
+        if model.livePreview { remeasure() } else if showsTemplateChip, let center { panel.resize(keepingCenter: center) }
     }
+
+    private var panelCenter: NSPoint? { panel.map { NSPoint(x: $0.frame.midX, y: $0.frame.midY) } }
 
     func setLivePreview(_ on: Bool) {
         guard model.livePreview != on else { return }

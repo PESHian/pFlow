@@ -309,6 +309,28 @@ struct InputMethodInjectorTests {
         #expect(final == .applied)
     }
 
+    /// T3 Code (VM 2026-11-03) took a commit with line breaks apart and scattered its letters: a finished
+    /// text of several lines never goes in through the input method, even with the marks at the caret.
+    /// The live words come back out and, proven gone, the checked paste puts it in.
+    @Test func severalLinesAreNeverCommittedButPastedAfterTheLiveWordsComeBack() async {
+        let world = World()
+        let (injector, link) = probationTake(world)
+        world.read = "Dear Sam, the harbor"
+        #expect(await waitFor(0.5) { link.confirmed })
+        let answer = Task { @MainActor in
+            _ = await self.waitFor(2) { world.sent.contains { $0.kind == .cancel } }
+            world.read = "Dear Sam,"
+            link.receive(.init(.cleared, take: "t", ok: true, reason: "gone"))
+        }
+        let final = await injector.finishInputMethod(session: "t", text: "NOTES\n\nSUMMARY\nThe harbor.")
+        await answer.value
+        #expect(!world.sent.contains { $0.kind == .commit }, "several lines are never committed")
+        #expect(world.sent.contains { $0.kind == .cancel })
+        #expect(final == .notTyped, "proven gone: the usual checked paste")
+        #expect(InputMethodFinish.pastesInstead("One.\nTwo.") && InputMethodFinish.pastesInstead("One.\u{2029}Two."))
+        #expect(!InputMethodFinish.pastesInstead("One line, the input method's commit."))
+    }
+
     // MARK: No activation: trying harder before the other paths
 
     /// A take in an app that sends no activation (no probation: the target cannot be read), its

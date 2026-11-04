@@ -792,13 +792,19 @@ final class TextInjector: TextInjecting {
         }
         if let stop = markedTextCheck() { return .kept(stopInputMethod(stop)) }
         let final = prepared(text).text
+        // Several lines never go in through the input method: a rich web editor takes a commit with line
+        // breaks apart and scatters its letters (T3 Code, VM 2026-11-03: a General notes report ended
+        // "...NEXT STE ... next week.PS.LS.TS.RY"). The live words come back out and the finished text
+        // goes in by the checked paste, as with Live text off (a report keeps its bold headings there).
+        let severalLines = InputMethodFinish.pastesInstead(final)
         // The finished text goes through the input method only after its marks were seen at the caret in
         // the target this take, and are still there. Otherwise they come back out, and the usual checked
         // paste follows only once the input method reports them gone; if it does not, the Copy card.
-        let atCaret = targetReadable && inputMethod.confirmed ? await targetShowsMarks(waiting: 0.5) : false
-        if InputMethodFinish.takesBackFirst(targetReadable: targetReadable, confirmed: inputMethod.confirmed, marksAtCaret: atCaret) {
-            ReasonLog.note(inputMethod.confirmed ? "input method words no longer at the caret: taken back out"
-                                                 : "input method words never seen in the target: taken back out")
+        let atCaret = !severalLines && targetReadable && inputMethod.confirmed ? await targetShowsMarks(waiting: 0.5) : false
+        if severalLines || InputMethodFinish.takesBackFirst(targetReadable: targetReadable, confirmed: inputMethod.confirmed, marksAtCaret: atCaret) {
+            ReasonLog.note(severalLines ? "finished text has several lines: live words taken back out for the paste"
+                           : inputMethod.confirmed ? "input method words no longer at the caret: taken back out"
+                                                   : "input method words never seen in the target: taken back out")
             let words = [inputMethod.newestMarked, inputMethod.everyMarkTyped].compactMap { $0 }
             let cleared = await inputMethod.clear()
             if !cleared { inputMethodLeftWords = words }
@@ -916,10 +922,9 @@ final class TextInjector: TextInjecting {
         guard let targetField, originalValue != nil else { return false }
         let expected = placeholderStart ? final : expectedValue(inserting: final)
         let committedAt = PersonInput.now()
-        // Several lines take some apps longer to show (owner 2026-11-03: every long take with
-        // paragraphs read as unsure after the one second shorter text gets).
+        // (Several lines never get here: they are pasted, see `pastesInstead`.)
         var read: String?
-        for _ in 0..<(final.contains("\n") ? 20 : 10) {
+        for _ in 0..<10 {
             read = readTarget(targetField)
             if EditorPlaceholder.landed(read, expected: expected, start: originalValue, startedAsPlaceholder: placeholderStart) { return true }
             // An app that keeps one line break where the text has a blank line between paragraphs
@@ -934,13 +939,6 @@ final class TextInjector: TextInjecting {
             // spaces trimmed at line ends): every other character the same, in the same order.
             if let read, let expected, Self.sameButSpacing(read, expected) {
                 ReasonLog.note("finished text seen with other spaces or line breaks")
-                keepCaretAfterFinished(committedAt: committedAt)
-                return true
-            }
-            // An app that changed the text around the caret during the take: the finished text
-            // itself is there, exactly once, and was not there before.
-            if let read, Self.finishedTextInField(read, final: final, before: originalValue) {
-                ReasonLog.note("finished text seen once in the field; the text around it changed")
                 keepCaretAfterFinished(committedAt: committedAt)
                 return true
             }
@@ -1237,13 +1235,16 @@ final class TextInjector: TextInjecting {
         let pastedAt = PersonInput.now()
         // Single line breaks where the text has blank lines between paragraphs (T3 Code): the same text.
         var breaksOnly = false, spacingOnly = false
-        let seen = await Self.pasteSeen(reads: keepCopy ? 30 : 20, late: Self.lateReads, read: read,
+        // Several lines take some apps longer to show (T3 Code: over a second for a report).
+        let severalLines = InputMethodFinish.pastesInstead(text)
+        let seen = await Self.pasteSeen(reads: severalLines ? 40 : keepCopy ? 30 : 20, late: Self.lateReads, read: read,
                                          landed: { now in
                                              if EditorPlaceholder.landed(now, expected: expected, start: before, startedAsPlaceholder: placeholderStart) { return true }
                                              guard let now, let expected else { return false }
                                              if Self.sameButParagraphBreaks(now, expected) { breaksOnly = true; return true }
                                              // Lines laid out the app's own way: every other character the same, in order.
                                              if Self.sameButSpacing(now, expected) { spacingOnly = true; return true }
+                                             if Self.finishedTextInField(now, final: text, before: before) { spacingOnly = true; return true }
                                              return false
                                          },
                                          asBefore: { now in before.map { !$0.isEmpty && EditorPlaceholder.same(now, $0, startedAsPlaceholder: false) } ?? false },
