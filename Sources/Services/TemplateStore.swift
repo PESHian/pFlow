@@ -60,8 +60,7 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
                 ReportSection(title: "Details", instructions: "Everything the speaker said, in order.", includeFullDictation: true),
                 ReportSection(title: "Next steps", instructions: "Only actions or to-dos the speaker stated, with who and when if they said it.", bullets: true)
             ],
-            // Phrases nobody starts an ordinary sentence with: "Write quick notes
-            // for the meeting..." or "Use the notes from Tuesday..." stay plain dictation.
+            // Only for pFlow 0.3.21 and older reading this copy: "Template" and a word of the name picks it now.
             voiceTriggers: ["notes layout", "general notes template"],
             spokenName: generalSpokenName)
     }

@@ -1,5 +1,9 @@
 import Foundation
 
+/// The one way a take picks a template: "Template" first, then a word or two that describe it.
+/// pFlow picks the template whose name has the most of those words (owner 2026-11-07: "Template
+/// note" is General notes; with Fine tuning note there too, "Template tuning note" is that one).
+/// Nothing else switches: "This is a general note" or "Use the notes template" is plain dictation.
 struct SpokenTemplateCommand {
     let template: DictationTemplate
     let text: String
@@ -7,17 +11,17 @@ struct SpokenTemplateCommand {
     /// What the start of a take says about templates, for the troubleshooting log. Never the words.
     enum Finding: Equatable {
         case found
-        /// The take starts with "Template" but no template has the spoken name that follows.
+        /// The take starts with "Template" but no template has the words that follow.
         case unknownName
-        /// Two templates share the spoken name that follows: neither is chosen.
+        /// Two templates fit the words that follow equally well: neither is chosen.
         case twoTemplates
         case none
 
         var logLine: StaticString {
             switch self {
             case .found: return "spoken template command found"
-            case .unknownName: return "take starts with \u{201C}Template\u{201D} but no template has the spoken name after it"
-            case .twoTemplates: return "spoken template command fits two templates: none chosen"
+            case .unknownName: return "take starts with \u{201C}Template\u{201D} but no template has the words after it"
+            case .twoTemplates: return "spoken template command fits two templates equally: none chosen"
             case .none: return "no spoken template command"
             }
         }
@@ -27,128 +31,121 @@ struct SpokenTemplateCommand {
         lookup(text, templates: templates).command
     }
 
-    /// Only an explicit command at the beginning of a recording selects a
-    /// format. Mentioning a report inside the narrative does not switch it.
-    ///
-    /// The way pFlow shows: "Template" and the template's spoken name, first
-    /// thing in the take ("Template notes", "Template: Notes.", "template, note").
-    /// The older phrases ("Use the general notes template") keep working.
+    /// Only "Template" as the very first word counts; a mention later in the take never switches.
     static func lookup(_ text: String, templates: [DictationTemplate]) -> (command: SpokenTemplateCommand?, finding: Finding) {
         let ns = text as NSString
-        let all = NSRange(location: 0, length: ns.length)
-        if Self.templateWord.firstMatch(in: text, range: all) != nil {
-            var matches: [(template: DictationTemplate, end: Int)] = []
-            for template in templates {
-                guard let name = Self.namePattern(template.sayName),
-                      let regex = try? NSRegularExpression(pattern: #"^\s*"# + Self.templateSaid + #"[^\p{L}\p{N}]+"# + name,
-                                                           options: .caseInsensitive),
-                      let match = regex.firstMatch(in: text, range: all) else { continue }
-                matches.append((template, NSMaxRange(match.range)))
-            }
-            guard let longest = matches.map(\.end).max() else { return (nil, .unknownName) }
-            let best = matches.filter { $0.end == longest }
-            guard Set(best.map { $0.template.id }).count == 1, let selected = best.first else { return (nil, .twoTemplates) }
-            var body = Self.body(of: text, after: selected.end)
-            // "Template notes today I met..." without a pause: the dictation starts its own sentence.
-            // Never a word with a capital in it already ("iPhone", "pH").
-            let firstWord = body.prefix { !$0.isWhitespace }
-            if let first = body.first, first.isLowercase, !firstWord.contains(where: \.isUppercase) {
-                body = first.uppercased() + body.dropFirst()
-            }
-            return (SpokenTemplateCommand(template: selected.template, text: body), .found)
+        guard let start = templateWord.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else {
+            return (nil, .none)
         }
-        guard let older = phrased(text, templates: templates) else { return (nil, .none) }
-        return (older, .found)
+        let described = description(in: text, after: NSMaxRange(start.range), templates: templates)
+        guard !described.words.isEmpty else { return (nil, .unknownName) }
+        guard let chosen = nearest(to: described.words, in: templates) else { return (nil, .twoTemplates) }
+        var body = body(of: text, after: described.end)
+        // "Template notes today I met..." without a pause: the dictation starts its own sentence.
+        // Never a word with a capital in it already ("iPhone", "pH").
+        let firstWord = body.prefix { !$0.isWhitespace }
+        if let first = body.first, first.isLowercase, !firstWord.contains(where: \.isUppercase) {
+            body = first.uppercased() + body.dropFirst()
+        }
+        return (SpokenTemplateCommand(template: chosen, text: body), .found)
     }
 
-    /// Two spoken names a take cannot tell apart ("Notes" and "note", "box" and "boxes"): the same
-    /// pattern a take is matched with takes the other's words whole.
-    static func sameSpokenName(_ a: String, _ b: String) -> Bool {
-        func takes(_ name: String, _ other: String) -> Bool {
-            let spoken = words(other).joined(separator: " ")
-            guard !spoken.isEmpty, let pattern = namePattern(name),
-                  let regex = try? NSRegularExpression(pattern: "^" + pattern + "$", options: .caseInsensitive) else { return false }
-            return regex.firstMatch(in: spoken, range: NSRange(location: 0, length: (spoken as NSString).length)) != nil
+    /// What to say after "Template" to pick this template, as the Templates screen shows it: its
+    /// spoken name, else its whole name. Nil when neither picks it (another one has the same words).
+    static func phrase(for template: DictationTemplate, among templates: [DictationTemplate]) -> String? {
+        for said in [template.sayName, template.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        where !words(said).isEmpty {
+            if parse("Template " + said, templates: templates)?.template.id == template.id { return said }
         }
-        return takes(a, b) || takes(b, a)
-    }
-
-    /// A spoken name's words as a take may write them, each one whole; nil for a name with no words.
-    private static func namePattern(_ name: String) -> String? {
-        let words = words(name)
-        guard !words.isEmpty else { return nil }
-        return words.map(word).joined(separator: #"[^\p{L}\p{N}]+"#) + #"(?![\p{L}\p{N}])"#
+        return nil
     }
 
     /// "Template" as Apple Speech writes it: "Template", and "Templar" (a British voice, 2026-11-03)
     /// or "Templet". Never "Temple" ("Temple notes from Sunday") or "Templates" ("Templates. Note
     /// that..."): ordinary sentences.
-    private static let templateSaid = #"(?:template|templar|templet)"#
-
-    /// That word first in the take, whatever follows.
-    private static let templateWord = try! NSRegularExpression(pattern: #"^\s*"# + templateSaid + #"(?![\p{L}\p{N}_])"#,
+    private static let templateWord = try! NSRegularExpression(pattern: #"^\s*(?:template|templar|templet)(?![\p{L}\p{N}_])"#,
                                                                options: .caseInsensitive)
 
-    /// The words of a spoken name, without case or punctuation ("Follow-up" is "follow", "up").
+    private static let wordPattern = try! NSRegularExpression(pattern: #"[\p{L}\p{N}]+"#)
+
+    /// Small words a description may have between its words ("Template the fine tuning note").
+    private static let fillers: Set<String> = ["a", "an", "the", "my", "our"]
+
+    /// The words right after "Template" that are words of some template's name: each one adds a word
+    /// the templates have not matched yet. It ends at the first other word, or at a pause Apple
+    /// Speech wrote (a period, comma, colon...). `end` is where the dictation itself begins.
+    private static func description(in text: String, after start: Int, templates: [DictationTemplate])
+        -> (words: [String], end: Int) {
+        let ns = text as NSString
+        let vocabularies = templates.map(vocabulary)
+        var matched = vocabularies.map { Array(repeating: false, count: $0.count) }
+        var said: [String] = []
+        var end = start
+        var previous = start
+        for match in wordPattern.matches(in: text, range: NSRange(location: start, length: ns.length - start)) {
+            let gap = ns.substring(with: NSRange(location: previous, length: match.range.location - previous))
+            // Past the first word, only spaces, hyphens ("fine-tuning") or an apostrophe go between its words.
+            if previous != start, !gap.allSatisfy({ $0.isWhitespace && !$0.isNewline || "-\u{2011}'\u{2019}".contains($0) }) { break }
+            previous = NSMaxRange(match.range)
+            let word = ns.substring(with: match.range).lowercased()
+            var adds = false
+            for (index, vocabulary) in vocabularies.enumerated() {
+                for (position, known) in vocabulary.enumerated() where !matched[index][position] && sameWord(word, known) {
+                    matched[index][position] = true
+                    adds = true
+                }
+            }
+            if adds {
+                said.append(word)
+                end = previous
+            } else if !fillers.contains(word) {
+                break
+            }
+        }
+        return (said, end)
+    }
+
+    /// The template the words describe best: the most of its words said; then one whose spoken name
+    /// or name is exactly what was said; then the one with the fewest of its words left unsaid.
+    /// Nil when two are still level.
+    private static func nearest(to said: [String], in templates: [DictationTemplate]) -> DictationTemplate? {
+        func covers(_ name: [String]) -> Bool {
+            !name.isEmpty && name.allSatisfy { known in said.contains { sameWord($0, known) } }
+                && said.allSatisfy { word in name.contains { sameWord(word, $0) } }
+        }
+        let ranked: [(template: DictationTemplate, rank: [Int])] = templates.compactMap { template in
+            let vocabulary = vocabulary(template)
+            let score = vocabulary.filter { known in said.contains { sameWord($0, known) } }.count
+            guard score > 0 else { return nil }
+            let name = words(template.name)
+            let exact = covers(words(template.sayName)) || covers(name)
+            let unsaid = name.filter { known in !said.contains { sameWord($0, known) } }.count
+            return (template, [score, exact ? 1 : 0, -unsaid])
+        }
+        guard let best = ranked.map(\.rank).max(by: { $0.lexicographicallyPrecedes($1) }) else { return nil }
+        let top = ranked.filter { $0.rank == best }
+        guard Set(top.map { $0.template.id }).count == 1 else { return nil }
+        return top.first?.template
+    }
+
+    /// Every word a template answers to: its name's and its spoken name's, each once.
+    private static func vocabulary(_ template: DictationTemplate) -> [String] {
+        var all: [String] = []
+        for word in words(template.name) + words(template.sayName) where !all.contains(where: { sameWord($0, word) }) {
+            all.append(word)
+        }
+        return all
+    }
+
+    /// The words of a name, without case or punctuation ("Follow-up" is "follow", "up").
     static func words(_ name: String) -> [String] {
         name.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
     }
 
-    /// One word of a spoken name as Apple Speech may write it: "notes" or "note", "report" or "reports".
-    private static func word(_ word: String) -> String {
-        var base = word
-        if base.count > 3, base.hasSuffix("s") { base.removeLast() }
-        return NSRegularExpression.escapedPattern(for: base) + "(?:s|es)?"
-    }
-
-    /// The phrases pFlow 0.3.21 and older taught: "Use the general notes template", "Write this as ...",
-    /// "This is a ...", by the template's name or its voice phrases.
-    private static func phrased(_ text: String, templates: [DictationTemplate]) -> SpokenTemplateCommand? {
-        var matches: [(template: DictationTemplate, end: Int, exactName: Bool)] = []
-        let ns = text as NSString
-        let polite = #"^\s*(?:(?:okay|ok|please)[,.:]?\s+)?"#
-        let article = #"(?:(?:a|an|the)\s+)?"#
-        let boundary = #"(?![\p{L}\p{N}_])"#
-        /// `loose`: "note" or "notes" for each word, as people say it and Apple Speech writes it
-        /// ("This is a general note", owner 2026-11-07). For names of two words or more, and in
-        /// "use ..." only where the word "template" follows ("Use the general note about parking" stays).
-        func phrase(_ alias: String, loose: Bool = false) -> String? {
-            let words = alias.components(separatedBy: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-‑–—")))
-                .filter { !$0.isEmpty }
-            return words.isEmpty ? nil : words.map { loose ? word($0) : NSRegularExpression.escapedPattern(for: $0) }
-                .joined(separator: #"[\s\-‑–—]+"#)
-        }
-        for template in templates {
-            let aliases = Set([template.name] + (template.voiceTriggers ?? []))
-            let alternatives = aliases.compactMap { phrase($0) }.sorted { $0.count > $1.count }.joined(separator: "|")
-            let repeatedUse = #"(?:[.,:;!?—–-]\s*|\s+)(?:(?:so|and)\s+)?(?:please\s+)?use\s+"#
-                + article + "(?:" + alternatives + ")" + boundary + #"(?:\s+template\b)?"#
-            for alias in aliases {
-                guard let name = phrase(alias) else { continue }
-                let target = article + name + boundary
-                // "General note" for "General notes"; a one-word name ("Notes") stays exact.
-                let severalWords = alias.split(whereSeparator: { $0.isWhitespace || "-‑–—".contains($0) }).count > 1
-                let said = severalWords ? article + (phrase(alias, loose: true) ?? name) + boundary : target
-                var patterns = [
-                    polite + #"(?:write|format)\s+(?:this\s+)?(?:as\s+)?"# + said,
-                    polite + #"use\s+"# + target + #"(?:\s+template\b)?"#,
-                    polite + #"this\s+is\s+"# + said + "(?:" + repeatedUse + ")?"
-                ]
-                if let loose = phrase(alias, loose: true) {
-                    patterns.append(polite + #"use\s+"# + article + loose + boundary + #"\s+template\b"#)
-                }
-                for pattern in patterns {
-                    guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
-                          let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { continue }
-                    matches.append((template, NSMaxRange(match.range), alias == template.name))
-                }
-            }
-        }
-        guard let longest = matches.map(\.end).max() else { return nil }
-        var best = matches.filter { $0.end == longest }
-        if best.contains(where: \.exactName) { best = best.filter(\.exactName) }
-        guard Set(best.map { $0.template.id }).count == 1, let selected = best.first else { return nil }
-        return SpokenTemplateCommand(template: selected.template, text: body(of: text, after: selected.end))
+    /// One word as Apple Speech may write it: "note" or "notes", "box" or "boxes" (never "notesy").
+    static func sameWord(_ a: String, _ b: String) -> Bool {
+        func base(_ word: String) -> String { word.count > 3 && word.hasSuffix("s") ? String(word.dropLast()) : word }
+        return a == b || base(a) == base(b) || a == b + "es" || b == a + "es"
     }
 
     /// The dictation after the command, without at most one command separator. Never trims

@@ -179,17 +179,19 @@ struct LiveInlineLooksTests {
             }
             try save(RecordingHUDView(model: owners(.cleaning, "General notes", card: true)), "template-card-formatting", scheme: scheme, hosted: true)
             let store = TemplateStore(defaults: UserDefaults(suiteName: "pflow.shots.templates.\(UUID().uuidString)")!)
-            store.save(field)
+            // The owner's example (2026-11-07): General notes, Detailed notes and Fine tuning note.
+            store.save(DictationTemplate(name: "Detailed notes", sections: [ReportSection(title: "Notes")]))
+            store.save(DictationTemplate(name: "Fine tuning note", sections: [ReportSection(title: "Changes")]))
             store.activeID = store.templates.first?.id
-            try save(TemplatesPage(store: store, onBack: {}).frame(width: 460, height: 520), "templates-screen", scheme: scheme, hosted: true)
+            try save(TemplatesPage(store: store, onBack: {}).frame(width: 460, height: 640), "templates-screen", scheme: scheme, hosted: true)
             let twins = TemplateStore(defaults: UserDefaults(suiteName: "pflow.shots.templates.\(UUID().uuidString)")!)
-            twins.save(DictationTemplate(name: "Notes", sections: [ReportSection(title: "Notes")]))
-            try save(TemplatesPage(store: twins, onBack: {}).frame(width: 460, height: 520), "templates-screen-shared-name", scheme: scheme, hosted: true)
+            twins.save(DictationTemplate(name: "General notes", sections: [ReportSection(title: "Notes")]))
+            try save(TemplatesPage(store: twins, onBack: {}).frame(width: 460, height: 560), "templates-screen-shared-name", scheme: scheme, hosted: true)
             try save(TemplateEditor(draft: .general, others: [field], onSave: { _ in }, onCancel: {}).frame(width: 460, height: 1620),
                      "template-editor-filled", scheme: scheme, hosted: true)
             try save(TemplateEditor(draft: DictationTemplate(name: "", sections: [ReportSection(title: "")]), onSave: { _ in }, onCancel: {})
                         .frame(width: 460, height: 920), "template-editor-empty", scheme: scheme, hosted: true)
-            try save(TemplateEditor(draft: DictationTemplate(name: "Notes", sections: [ReportSection(title: "Notes")]), others: [.general],
+            try save(TemplateEditor(draft: DictationTemplate(name: "General notes", sections: [ReportSection(title: "Notes")]), others: [.general],
                                     onSave: { _ in }, onCancel: {}).frame(width: 460, height: 330),
                      "template-editor-shared-name", scheme: scheme, hosted: true)
         }
