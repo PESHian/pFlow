@@ -194,9 +194,9 @@ struct TemplateTests {
 
 @MainActor
 struct TemplateCoordinatorTests {
-    @Test func naturalPoliceReportRequestFormatsOnlyTheNarration() async {
+    @Test func templateAndItsNameFormatsOnlyTheNarration() async {
         let session = FakeSession()
-        session.textToReturn = "This is a police report. So use the police report template. Officer Pesh arrived. No staff were injured."
+        session.textToReturn = "Template police report. Officer Pesh arrived. No staff were injured."
         let template = DictationTemplate.policeReport
         let formatter = FakeFormatter()
         let injector = FakeInjector()
@@ -210,7 +210,7 @@ struct TemplateCoordinatorTests {
     }
     @Test func spokenPrefixChoosesAReportAndDoesNotPasteTheCommand() async {
         let session = FakeSession()
-        session.textToReturn = "Write this as a supplement. Officer Pesh arrived."
+        session.textToReturn = "Template supplement. Officer Pesh arrived."
         let formatter = FakeFormatter()
         let injector = FakeInjector()
         let template = DictationTemplate.supplement
@@ -224,7 +224,7 @@ struct TemplateCoordinatorTests {
 
     @Test func commandAloneSelectsNextFormatWithoutPastingOrLosingIdleState() async {
         let session = FakeSession()
-        session.textToReturn = "Write this as a follow up."
+        session.textToReturn = "Template follow up."
         let injector = FakeInjector()
         let template = DictationTemplate.followUp
         var selected: DictationTemplate?

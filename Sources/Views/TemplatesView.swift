@@ -25,8 +25,8 @@ struct TemplatesPage: View {
                     VStack(alignment: .leading, spacing: Theme.s4) {
                         Text("Choose how your next dictations are formatted. The selected template stays active until you change it.")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
-                        Text("To pick one as you talk, start with “Template” and its spoken name, like “Template notes”, then talk. Say only that to keep it on for your next dictations.")
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                        VoiceTip(example: store.templates.lazy
+                            .compactMap { SpokenTemplateCommand.phrase(for: $0, among: store.templates) }.first ?? DictationTemplate.generalSpokenName)
                         Button { store.activeID = nil } label: {
                             Label("Plain dictation", systemImage: store.active == nil ? "checkmark.circle.fill" : "circle")
                         }.buttonStyle(.plain)
@@ -38,11 +38,9 @@ struct TemplatesPage: View {
                                             Label(template.name, systemImage: store.activeID == template.id ? "checkmark.circle.fill" : "circle")
                                         }.buttonStyle(.plain)
                                         // Two templates a take cannot tell apart: saying it picks neither.
-                                        let shared = store.templates.contains {
-                                            $0.id != template.id && SpokenTemplateCommand.sameSpokenName($0.sayName, template.sayName)
-                                        }
-                                        Text(shared ? "Spoken name used twice" : TemplateEditor.say(template.sayName))
-                                            .font(.caption).foregroundStyle(shared ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+                                        let said = SpokenTemplateCommand.phrase(for: template, among: store.templates)
+                                        Text(said.map(TemplateEditor.say) ?? TemplateEditor.sameWords)
+                                            .font(.caption).foregroundStyle(said == nil ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                                             .lineLimit(1)
                                         Spacer()
                                         Button("Edit") { editing = template }
@@ -66,9 +64,42 @@ struct TemplatesPage: View {
     }
 }
 
+/// How to pick a template by voice. It is the one thing to learn about templates, so it is the
+/// first thing on the screen, in a box of its own.
+struct VoiceTip: View {
+    /// What to say after "Template" for one of the person's own templates ("notes").
+    let example: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Theme.s3) {
+            Image(systemName: "mic.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 30, height: 30)
+                .background(Theme.accent.opacity(0.16), in: Circle())
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Start with the word “Template”").peshText(14, .semibold)
+                Text("Say “Template”, then a word or two from the template’s name, then talk. pFlow picks the closest one.")
+                    .peshText(12)
+                Text("“Template \(example). Sam called about the roof…”")
+                    .peshText(12, .medium).italic()
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(Theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                Text("Say only “Template \(example)” to keep it on for your next dictations.")
+                    .peshText(12).foregroundStyle(.secondary)
+            }.fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(Theme.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+            .strokeBorder(Theme.accent.opacity(0.5), lineWidth: 1))
+    }
+}
+
 struct TemplateEditor: View {
     @State var draft: DictationTemplate
-    /// The other templates, to say when two share a spoken name.
+    /// The other templates, to say when this one cannot be told apart from one of them.
     let others: [DictationTemplate]
     let onSave: (DictationTemplate) -> Void
     let onCancel: () -> Void
@@ -83,15 +114,15 @@ struct TemplateEditor: View {
 
     /// What to say to pick a template, as the Templates screen and the editor show it.
     static func say(_ spokenName: String) -> String { "Say: Template \(spokenName)" }
+    static let sameWords = "Same words as another template"
 
     /// The spoken name box: the person's own, or, until they change it, the name it answers to.
     private var spokenName: Binding<String> {
         Binding(get: { draft.spokenName ?? draft.sayName }, set: { draft.spokenName = $0 })
     }
 
-    private var sharedSpokenName: Bool {
-        others.contains { SpokenTemplateCommand.sameSpokenName($0.sayName, draft.sayName) }
-    }
+    /// What picks this template among the others, as it is now; nil when another one has the same words.
+    private var said: String? { SpokenTemplateCommand.phrase(for: draft, among: others + [draft]) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -102,10 +133,10 @@ struct TemplateEditor: View {
                     LabeledBox("Spoken name") {
                         TextField("What you say after “Template”", text: spokenName)
                         // Nothing to say yet while the template has no name.
-                        if sharedSpokenName || !draft.sayName.isEmpty {
-                            Text(sharedSpokenName ? "Another template has this spoken name. Give this one its own."
-                                                  : Self.say(draft.sayName))
-                                .font(.caption).foregroundStyle(sharedSpokenName ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+                        if !SpokenTemplateCommand.words(draft.name + " " + draft.sayName).isEmpty {
+                            let said = said
+                            Text(said.map(Self.say) ?? "Another template answers to the same words. Give this one its own spoken name.")
+                                .font(.caption).foregroundStyle(said == nil ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                         }
                     }
                     LabeledBox("Report title") { TextField("Optional", text: $draft.title) }

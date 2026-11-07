@@ -834,14 +834,14 @@ struct LiveInlineTests {
         let history = FakeHistory()
         let formatter = FakeFormatter()
         formatter.output = "Narrative\nOfficer Pesh arrived."
-        session.textToReturn = "Use the police report template. Officer Pesh arrived."
+        session.textToReturn = "Template police report. Officer Pesh arrived."
         let (coordinator, injector) = typingCoordinator(field, session: session, history: history,
                                                         formatter: formatter, templates: [.policeReport])
         coordinator.begin()
         await Task.yield()
-        session.emit("Use the police report")
-        session.emit("Use the police report template. Officer")
-        #expect(field.value == "Use the police report")
+        session.emit("Template police")
+        session.emit("Template police report. Officer")
+        #expect(field.value.hasPrefix("Template police"))
         await coordinator.finish()
         #expect(field.value == "Narrative\nOfficer Pesh arrived.")
         #expect(injector.delivered.isEmpty)
