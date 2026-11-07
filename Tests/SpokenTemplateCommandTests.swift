@@ -44,9 +44,31 @@ struct SpokenTemplateCommandTests {
             #expect(route.template.id == expected.id, "\(said)")
             #expect(route.text == "Call Sam about the roof.", "\(said)")
         }
+        // No pause after a whole name: a next word of another template's name is the dictation's (review 2026-11-07).
+        for (said, expected, rest) in [("Template notes detailed inspection of the roof.", general, "Detailed inspection of the roof."),
+                                       ("Template notes fine weather today.", general, "Fine weather today."),
+                                       ("Template general notes detailed plans.", general, "Detailed plans."),
+                                       ("Template tuning note general update.", tuning, "General update."),
+                                       ("Template notes general update.", general, "Update."),
+                                       ("Template detailed notes fine.", detailed, "Fine.")] {
+            let route = try #require(SpokenTemplateCommand.parse(said, templates: all), "\(said)")
+            #expect(route.template.id == expected.id, "\(said)")
+            #expect(route.text == rest, "\(said)")
+        }
         // The order they are listed in never decides.
         #expect(SpokenTemplateCommand.parse("Template tuning note." + body, templates: all.reversed())?.template.id == tuning.id)
         #expect(SpokenTemplateCommand.parse("Template note." + body, templates: all.reversed())?.template.id == general.id)
+    }
+
+    @Test func aSpokenNameThatStartsWithAnotherOnesNameStillPicksIt() throws {
+        let general = DictationTemplate.general
+        let summary = template("Short summary", spoken: "notes summary")
+        let route = try #require(SpokenTemplateCommand.parse("Template notes summary." + body, templates: [general, summary]))
+        #expect(route.template.id == summary.id)
+        #expect(route.text == "Call Sam about the roof.")
+        #expect(SpokenTemplateCommand.phrase(for: summary, among: [general, summary]) == "notes summary")
+        #expect(SpokenTemplateCommand.parse("Template notes short." + body, templates: [general, summary])?.template.id == general.id,
+                "not in its order: the dictation's")
     }
 
     @Test func aSpokenNameOfItsOwnPicksItAndAWholeNameBeatsPartOfOne() throws {

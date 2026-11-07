@@ -74,10 +74,16 @@ struct SpokenTemplateCommand {
     /// The words right after "Template" that are words of some template's name: each one adds a word
     /// the templates have not matched yet. It ends at the first other word, or at a pause Apple
     /// Speech wrote (a period, comma, colon...). `end` is where the dictation itself begins.
+    /// Each next word must fit one template together with the words before it ("Template tuning note
+    /// general update": Fine tuning note). Once the words name a template whole, a next word goes on
+    /// only for that template ("Template notes general") or toward a name said in its order ("Template
+    /// notes summary"); else it is the dictation's ("Template notes detailed inspection...": General
+    /// notes, review 2026-11-07).
     private static func description(in text: String, after start: Int, templates: [DictationTemplate])
         -> (words: [String], end: Int) {
         let ns = text as NSString
         let vocabularies = templates.map(vocabulary)
+        let names = templates.map { [words($0.sayName), words($0.name)] }
         var matched = vocabularies.map { Array(repeating: false, count: $0.count) }
         var said: [String] = []
         var end = start
@@ -88,9 +94,15 @@ struct SpokenTemplateCommand {
             if previous != start, !gap.allSatisfy({ $0.isWhitespace && !$0.isNewline || "-\u{2011}'\u{2019}".contains($0) }) { break }
             previous = NSMaxRange(match.range)
             let word = ns.substring(with: match.range).lowercased()
+            // The templates this word may go on with: until one is named whole, those that have every word said
+            // so far and this one too; after, the one named, or one whose name goes on in the order said.
+            let named = names.indices.filter { index in names[index].contains { covers(said, $0) } }
+            let candidates = named.isEmpty
+                ? vocabularies.indices.filter { index in (said + [word]).allSatisfy { w in vocabularies[index].contains { sameWord(w, $0) } } }
+                : named + names.indices.filter { index in !named.contains(index) && names[index].contains { startsInOrder(said + [word], $0) } }
             var adds = false
-            for (index, vocabulary) in vocabularies.enumerated() {
-                for (position, known) in vocabulary.enumerated() where !matched[index][position] && sameWord(word, known) {
+            for index in candidates {
+                for (position, known) in vocabularies[index].enumerated() where !matched[index][position] && sameWord(word, known) {
                     matched[index][position] = true
                     adds = true
                 }
@@ -109,16 +121,12 @@ struct SpokenTemplateCommand {
     /// or name is exactly what was said; then the one with the fewest of its words left unsaid.
     /// Nil when two are still level.
     private static func nearest(to said: [String], in templates: [DictationTemplate]) -> DictationTemplate? {
-        func covers(_ name: [String]) -> Bool {
-            !name.isEmpty && name.allSatisfy { known in said.contains { sameWord($0, known) } }
-                && said.allSatisfy { word in name.contains { sameWord(word, $0) } }
-        }
         let ranked: [(template: DictationTemplate, rank: [Int])] = templates.compactMap { template in
             let vocabulary = vocabulary(template)
             let score = vocabulary.filter { known in said.contains { sameWord($0, known) } }.count
             guard score > 0 else { return nil }
             let name = words(template.name)
-            let exact = covers(words(template.sayName)) || covers(name)
+            let exact = covers(said, words(template.sayName)) || covers(said, name)
             let unsaid = name.filter { known in !said.contains { sameWord($0, known) } }.count
             return (template, [score, exact ? 1 : 0, -unsaid])
         }
@@ -126,6 +134,17 @@ struct SpokenTemplateCommand {
         let top = ranked.filter { $0.rank == best }
         guard Set(top.map { $0.template.id }).count == 1 else { return nil }
         return top.first?.template
+    }
+
+    /// The words said are exactly this name's words, in any order.
+    private static func covers(_ said: [String], _ name: [String]) -> Bool {
+        !said.isEmpty && !name.isEmpty && name.allSatisfy { known in said.contains { sameWord($0, known) } }
+            && said.allSatisfy { word in name.contains { sameWord(word, $0) } }
+    }
+
+    /// The words said are the first words of this name, in its order.
+    private static func startsInOrder(_ said: [String], _ name: [String]) -> Bool {
+        said.count <= name.count && zip(said, name).allSatisfy { sameWord($0, $1) }
     }
 
     /// Every word a template answers to: its name's and its spoken name's, each once.
