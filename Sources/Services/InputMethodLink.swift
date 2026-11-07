@@ -108,6 +108,10 @@ enum InputMethodFinish {
     /// before the take, or that show anywhere else, do not count.
     static func showsAtCaret(read: String?, texts: [String], before prefix: String, after suffix: String) -> Bool {
         guard let read else { return false }
+        // An app whose caret does not count its text the way its value does: T3 Code leaves out each blank
+        // line once the box holds paragraphs (VM 2026-11-07: caret 373 in a box of 377, the words at the
+        // end). The words are in the field once and the rest is its text from before: they show there.
+        if texts.contains(where: { insertedOnce($0, read: read, original: prefix + suffix, ignoringSpacing: false) }) { return true }
         let head = clean(prefix)
         var shown = clean(read)
         if head.isEmpty { shown = String(shown.drop(while: { $0.isNewline })) }
@@ -137,6 +141,24 @@ enum InputMethodFinish {
     /// them gone; otherwise they may be in another window, and the finished text stays on the Copy card.
     static func afterTakeBack(cleared: Bool) -> LiveInlineFinal {
         cleared ? .notTyped : .kept(.otherWindow)
+    }
+
+    /// `read` is `original` with `text` put in at one place and nothing else changed. With
+    /// `ignoringSpacing`, spaces and line breaks are set aside (an app that lays out lines its own way).
+    static func insertedOnce(_ text: String, read: String, original: String, ignoringSpacing: Bool) -> Bool {
+        let form: (String) -> String = ignoringSpacing ? { TextInjector.withoutSpacing(clean($0)) } : { clean($0) }
+        let field = form(read), before = form(original), words = form(text)
+        guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              (field as NSString).length == (before as NSString).length + (words as NSString).length else { return false }
+        let all = field as NSString
+        var from = 0
+        while from < all.length {
+            let found = all.range(of: words, options: .literal, range: NSRange(location: from, length: all.length - from))
+            guard found.location != NSNotFound else { return false }
+            if all.replacingCharacters(in: found, with: "") == before { return true }
+            from = found.location + 1
+        }
+        return false
     }
 
     static func clean(_ text: String) -> String {

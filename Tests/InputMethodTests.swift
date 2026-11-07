@@ -562,8 +562,38 @@ struct InputMethodTargetTests {
         }
         #expect(!at("the harbor", ["the harbor"], "the harbor", ""), "already there before the take")
         #expect(!at("the harbor", ["the harbor"], "", "the harbor"), "already there, after the caret")
-        #expect(!at("Dear Sam, the harbor", ["the harbor"], "", "Dear Sam,"), "the words, but not at the caret")
+        #expect(!at("Dear Sam, the harbor", ["the harbor"], "", "Dear Sam,"), "the words, but the rest is not as before")
         #expect(!at("Dear Sam, the harbor lights", [" the harbor"], "Dear Sam,", ""), "a shorter, older mark inside newer words")
+        #expect(!at("Dear Sam, Z the harbor", [" the harbor"], "Dear Sam,", ""), "the words, and something else typed")
+    }
+
+    /// T3 Code with paragraphs in its box reports the caret one character early for every blank line
+    /// (VM 2026-11-07: caret 373 in a box of 377). The words show at the real end all the same.
+    @Test func wordsInTheFieldOnceCountWhenTheAppsCaretIsOff() {
+        let box = "Notes\n\nSUMMARY\nSam called.\n\nNEXT STEPS\n• Order shingles.Z"
+        let before = String(box.dropLast(4)), after = String(box.suffix(4))
+        #expect(InputMethodFinish.showsAtCaret(read: box + "Seven blue", texts: ["Seven blue"], before: before, after: after))
+        #expect(!InputMethodFinish.showsAtCaret(read: box, texts: ["Seven blue"], before: before, after: after), "not there")
+        #expect(!InputMethodFinish.showsAtCaret(read: box + "Seven blue kites", texts: ["Seven blue"], before: before, after: after),
+                "an older, shorter mark")
+        #expect(!InputMethodFinish.showsAtCaret(read: "Seven blue" + box + "Seven blue", texts: ["Seven blue"], before: before, after: after),
+                "twice")
+    }
+
+    @Test func insertedOnceMeansTheRestIsExactlyAsBefore() {
+        let report = "Notes\n\nSUMMARY\nSam called.\n\nNEXT STEPS\n• Order shingles."
+        #expect(InputMethodFinish.insertedOnce(report, read: "Hi.\n" + report, original: "Hi.\n", ignoringSpacing: false))
+        #expect(InputMethodFinish.insertedOnce(report, read: "Hi.\n" + report.replacingOccurrences(of: "\n\n", with: "\n"),
+                                               original: "Hi.\n", ignoringSpacing: true), "the app's own line breaks")
+        #expect(!InputMethodFinish.insertedOnce(report, read: "Hi.\n" + report.replacingOccurrences(of: "\n\n", with: "\n"),
+                                                original: "Hi.\n", ignoringSpacing: false))
+        #expect(InputMethodFinish.insertedOnce(report, read: report + "\nHi.", original: "\nHi.", ignoringSpacing: true), "anywhere in the field")
+        #expect(!InputMethodFinish.insertedOnce(report, read: "Hi.\nthe harbor" + report, original: "Hi.\n", ignoringSpacing: true),
+                "a paste beside live words still in the field")
+        #expect(!InputMethodFinish.insertedOnce(report, read: "Hi.\n", original: "Hi.\n", ignoringSpacing: true), "not in")
+        #expect(InputMethodFinish.insertedOnce(report, read: report + report, original: report, ignoringSpacing: true),
+                "once more than before")
+        #expect(!InputMethodFinish.insertedOnce(" ", read: "a b", original: "ab", ignoringSpacing: false), "nothing but a space")
     }
 
     /// Before the take is confirmed, only the newest acknowledged mark (or a newer one) counts.
