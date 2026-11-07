@@ -14,8 +14,7 @@ struct SpokenTemplateCommandTests {
         for ordinary in ["Use the notes from Tuesday's meeting to draft the reply.", "Write the notes up before Friday.",
                          "Write this as notes for Sam.", "This is notes from the call.",
                          "Write quick notes for the meeting and send them to Sam.", "Use quick notes when you call the client.",
-                         "Format the notes template so it has three columns.", "Use notes to plan the trip.",
-                         "This is a general note about parking."] {
+                         "Format the notes template so it has three columns.", "Use notes to plan the trip."] {
             #expect(SpokenTemplateCommand.parse(ordinary, templates: [general]) == nil, "\(ordinary)")
         }
     }
@@ -113,7 +112,7 @@ struct TemplateWordCommandTests {
         for ordinary in ["Templates are useful for reports.", "Template matching finds the logo.", "The template notes are in the drawer.",
                          "I said template notes yesterday.", "Template", "Template.", "Notes template.", "Template notebook for Sam.",
                          "Template notesy.", "Use the notes from Tuesday's meeting.", "These notes are for Sam. Template notes.",
-                         "This is a general note about parking.", "Call Sam about the roof.",
+                         "Call Sam about the roof.", "This is a note for Sam.", "This is notes from the call.",
                          "Templates. Note that the logo must be centered.", "Templates notes are in the drawer."] {
             #expect(SpokenTemplateCommand.parse(ordinary, templates: all) == nil, "\(ordinary)")
         }
@@ -152,6 +151,13 @@ struct TemplateWordCommandTests {
             #expect(route.text == "Call Sam about the roof.")
         }
         #expect(SpokenTemplateCommand.parse("Use the general note about parking.", templates: [general]) == nil)
+        // The owner, 2026-11-07: "This is a general note", then the narration.
+        for opening in ["This is a general note.", "This is a general note,", "This is general note.", "this is a General Note:",
+                        "This is general notes.", "Write this as a general note."] {
+            let route = try #require(SpokenTemplateCommand.parse(opening + body, templates: [general]), "\(opening)")
+            #expect(route.template.id == general.id)
+            #expect(route.text == "Call Sam about the roof.", "\(opening)")
+        }
     }
 
     @Test func spokenNamesThatATakeCannotTellApart() {
