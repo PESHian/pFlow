@@ -109,8 +109,9 @@ struct SpokenTemplateCommand {
         let polite = #"^\s*(?:(?:okay|ok|please)[,.:]?\s+)?"#
         let article = #"(?:(?:a|an|the)\s+)?"#
         let boundary = #"(?![\p{L}\p{N}_])"#
-        /// `loose`: "note" or "notes" for each word, as Apple Speech may write it. Only where the
-        /// word "template" follows, so "This is a general note about parking" stays plain dictation.
+        /// `loose`: "note" or "notes" for each word, as people say it and Apple Speech writes it
+        /// ("This is a general note", owner 2026-11-07). For names of two words or more, and in
+        /// "use ..." only where the word "template" follows ("Use the general note about parking" stays).
         func phrase(_ alias: String, loose: Bool = false) -> String? {
             let words = alias.components(separatedBy: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-‑–—")))
                 .filter { !$0.isEmpty }
@@ -125,10 +126,13 @@ struct SpokenTemplateCommand {
             for alias in aliases {
                 guard let name = phrase(alias) else { continue }
                 let target = article + name + boundary
+                // "General note" for "General notes"; a one-word name ("Notes") stays exact.
+                let severalWords = alias.split(whereSeparator: { $0.isWhitespace || "-‑–—".contains($0) }).count > 1
+                let said = severalWords ? article + (phrase(alias, loose: true) ?? name) + boundary : target
                 var patterns = [
-                    polite + #"(?:write|format)\s+(?:this\s+)?(?:as\s+)?"# + target,
+                    polite + #"(?:write|format)\s+(?:this\s+)?(?:as\s+)?"# + said,
                     polite + #"use\s+"# + target + #"(?:\s+template\b)?"#,
-                    polite + #"this\s+is\s+"# + target + "(?:" + repeatedUse + ")?"
+                    polite + #"this\s+is\s+"# + said + "(?:" + repeatedUse + ")?"
                 ]
                 if let loose = phrase(alias, loose: true) {
                     patterns.append(polite + #"use\s+"# + article + loose + boundary + #"\s+template\b"#)
