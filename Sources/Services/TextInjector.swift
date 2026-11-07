@@ -810,6 +810,7 @@ final class TextInjector: TextInjecting {
             if !cleared { inputMethodLeftWords = words }
             inputMethod.end()
             if !cleared { ReasonLog.note("input method words not proven gone: the finished text stays on the card") }
+            if cleared { await waitForFieldAsBefore() }
             return cleared ? InputMethodFinish.afterTakeBack(cleared: true) : overLeftWords() ?? InputMethodFinish.afterTakeBack(cleared: false)
         }
         let result = await inputMethod.commit(final)
@@ -882,6 +883,31 @@ final class TextInjector: TextInjecting {
         return false
     }
 
+    /// After the live words came back out at the end of a take, before the checked paste looks at the
+    /// field: it reads as it did before the take again. A web editor reports its text a moment after it
+    /// changes (T3 Code, VM 2026-11-07: a report after a take-back was refused as "the text changed").
+    private func waitForFieldAsBefore() async {
+        guard targetReadable, let targetField, let originalValue else { return }
+        let deadline = Date().addingTimeInterval(Self.asBeforeWithin)
+        var waited = false
+        repeat {
+            if attribute(targetField, kAXValueAttribute) as? String == originalValue {
+                if waited { ReasonLog.note("after the take-back the field read as before once it settled") }
+                return
+            }
+            waited = true
+            try? await Task.sleep(for: .milliseconds(40))
+        } while Date() < deadline
+        let now = attribute(targetField, kAXValueAttribute) as? String
+        ReasonLog.note(now == nil ? "after the take-back the field could not be read"
+                       : Self.sameButSpacing(now!, originalValue) ? "after the take-back the field differs from before only in spaces or line breaks"
+                       : now!.count > originalValue.count ? "after the take-back the field holds more than before"
+                       : "after the take-back the field holds less than before")
+    }
+
+    /// How long the field may take to read as before after a take-back.
+    static let asBeforeWithin: TimeInterval = 1.2
+
     /// The take's marks are not at the caret in the target field (another window or field of the app
     /// has them): they are taken back out of that client. The finished text goes in the usual way at
     /// the end only once the input method reports them gone; otherwise it stays on the Copy card.
@@ -940,6 +966,13 @@ final class TextInjector: TextInjecting {
             if let read, let expected, Self.sameButSpacing(read, expected) {
                 ReasonLog.note("finished text seen with other spaces or line breaks")
                 keepCaretAfterFinished(committedAt: committedAt)
+                return true
+            }
+            // Its caret does not count the text the way its value does (T3 Code with paragraphs in the
+            // box): the finished text is in the field once, the rest as before. The caret is the app's.
+            if let read, let original = originalValue, !placeholderStart,
+               InputMethodFinish.insertedOnce(final, read: read, original: original, ignoringSpacing: true) {
+                ReasonLog.note("finished text seen once in the field, the rest as before")
                 return true
             }
             try? await Task.sleep(for: .milliseconds(100))
@@ -1225,7 +1258,7 @@ final class TextInjector: TextInjecting {
         let placeholderStart = self.placeholderStart
         let pastedAt = PersonInput.now()
         // Single line breaks where the text has blank lines between paragraphs (T3 Code): the same text.
-        var breaksOnly = false, spacingOnly = false
+        var breaksOnly = false, spacingOnly = false, elsewhere = false
         // Several lines take some apps longer to show (T3 Code: over a second for a report).
         let severalLines = InputMethodFinish.pastesInstead(text)
         let seen = await Self.pasteSeen(reads: severalLines ? 40 : keepCopy ? 30 : 20, late: Self.lateReads, read: read,
@@ -1235,13 +1268,21 @@ final class TextInjector: TextInjecting {
                                              if Self.sameButParagraphBreaks(now, expected) { breaksOnly = true; return true }
                                              // Lines laid out the app's own way: every other character the same, in order.
                                              if Self.sameButSpacing(now, expected) { spacingOnly = true; return true }
+                                             // The app's caret does not count its text as its value does
+                                             // (T3 Code with paragraphs in the box): in once, the rest as before.
+                                             if let before, !placeholderStart,
+                                                InputMethodFinish.insertedOnce(text, read: now, original: before, ignoringSpacing: true) {
+                                                 elsewhere = true; return true
+                                             }
                                              return false
                                          },
                                          asBefore: { now in before.map { !$0.isEmpty && EditorPlaceholder.same(now, $0, startedAsPlaceholder: false) } ?? false },
                                          owned: { PasteboardSnapshot.isOwned(self.pasteboard, change: change, session: sessionID) },
                                          wait: { await withCheckedContinuation { continuation in
                                              DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { continuation.resume() } } })
-        if breaksOnly || spacingOnly, seen == .landed || seen == .landedLate {
+        if elsewhere, seen == .landed || seen == .landedLate {
+            ReasonLog.note("pasted text seen once in the field, the rest as before")
+        } else if breaksOnly || spacingOnly, seen == .landed || seen == .landedLate {
             ReasonLog.note(breaksOnly ? "pasted text seen with single line breaks between paragraphs"
                                       : "pasted text seen with other spaces or line breaks")
             keepCaretAfterFinished(committedAt: pastedAt)

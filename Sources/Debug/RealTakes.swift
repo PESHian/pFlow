@@ -156,6 +156,18 @@ extension TakeHarness {
         }
         var liveSeen = 0, firstLiveMs = -1, previewSeen = 0, sourceDuring = "?"
         var duringRan = false
+        // What pFlow's check reads in the field while its words show: text, caret, marked length (fictional words).
+        func probe() -> [String: Any] {
+            guard let field = focused(target.app.processIdentifier) else { return ["field": "none"] }
+            var out: [String: Any] = ["ms": Int(Date().timeIntervalSince(started) * 1000), "value": string(field, kAXValueAttribute) ?? "nil",
+                                      "marked": FocusedElement.markedLength(field) ?? -1]
+            if let raw = attribute(field, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() {
+                var range = CFRange()
+                if AXValueGetValue(raw as! AXValue, .cfRange, &range) { out["selection"] = [range.location, range.length] }
+            }
+            return out
+        }
+        var probes = [probe()]
         while Date().timeIntervalSince(started) < seconds {
             await pause(0.1)
             if sourceDuring == "?", Date().timeIntervalSince(started) > 1 { sourceDuring = InputMethodInstall.currentSourceID() ?? "?" }
@@ -172,6 +184,7 @@ extension TakeHarness {
             }
             let shown = pipeline.hud.model.livePreview ? pipeline.hud.model.partial.split(whereSeparator: \.isWhitespace).count : 0
             previewSeen = max(previewSeen, shown)
+            if probes.count < 30 { probes.append(probe()) }
             if !duringRan, Date().timeIntervalSince(started) > 1.6, let during { duringRan = true; await during() }
         }
         // Finish: let go, or tap once ("taplong": that tap held 1.5 s, past the paste).
@@ -197,6 +210,7 @@ extension TakeHarness {
         let after = await target.readBack() ?? ""
         Self.lastAfter[target.name] = after
         let final = pipeline.history.saved.last ?? ""
+        record["probes"] = probes
         record["liveWordsSeen"] = liveSeen
         // From the moment the recording began to play (speech starts within 10 ms of it).
         record["firstVisibleAfterSpeechMs"] = firstVisibleAt.flatMap { at in QueuedFileCapture.startedAt.map { Int((at - $0) * 1000) } } ?? -1
