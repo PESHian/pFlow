@@ -147,18 +147,18 @@ enum InputMethodFinish {
     /// `ignoringSpacing`, spaces and line breaks are set aside (an app that lays out lines its own way).
     static func insertedOnce(_ text: String, read: String, original: String, ignoringSpacing: Bool) -> Bool {
         let form: (String) -> String = ignoringSpacing ? { TextInjector.withoutSpacing(clean($0)) } : { clean($0) }
-        let field = form(read), before = form(original), words = form(text)
-        guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              (field as NSString).length == (before as NSString).length + (words as NSString).length else { return false }
-        let all = field as NSString
-        var from = 0
-        while from < all.length {
-            let found = all.range(of: words, options: .literal, range: NSRange(location: from, length: all.length - from))
-            guard found.location != NSNotFound else { return false }
-            if all.replacingCharacters(in: found, with: "") == before { return true }
-            from = found.location + 1
-        }
-        return false
+        let words = form(text)
+        guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let field = Array(form(read).utf16), before = Array(form(original).utf16), inserted = Array(words.utf16)
+        guard field.count == before.count + inserted.count else { return false }
+        // The words go in at `at`: the field's text before it is the original's, and so is its text after them.
+        var same = 0
+        while same < before.count, field[same] == before[same] { same += 1 }
+        var sameAtEnd = 0
+        while sameAtEnd < before.count, field[field.count - 1 - sameAtEnd] == before[before.count - 1 - sameAtEnd] { sameAtEnd += 1 }
+        let lowest = before.count - sameAtEnd
+        guard lowest <= same else { return false }
+        return (lowest...same).contains { at in field[at..<(at + inserted.count)].elementsEqual(inserted) }
     }
 
     static func clean(_ text: String) -> String {

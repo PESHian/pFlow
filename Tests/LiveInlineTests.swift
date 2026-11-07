@@ -841,7 +841,7 @@ struct LiveInlineTests {
         await Task.yield()
         session.emit("Template police")
         session.emit("Template police report. Officer")
-        #expect(field.value.hasPrefix("Template police"))
+        #expect(field.value == "Template police")
         await coordinator.finish()
         #expect(field.value == "Narrative\nOfficer Pesh arrived.")
         #expect(injector.delivered.isEmpty)
