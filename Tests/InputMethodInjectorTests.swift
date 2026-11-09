@@ -449,9 +449,22 @@ struct InputMethodInjectorTests {
         #expect(FocusedElement.isStandIn(pagesUpward: [blank, URL(string: "https://docs.google.com/document/u/0/d/abc/edit")!]))
         #expect(!FocusedElement.isStandIn(pagesUpward: [doc]), "a box in the document's own page (comments, find) is a real box")
         #expect(!FocusedElement.isStandIn(pagesUpward: [doc, blank]))
+        #expect(!FocusedElement.isStandIn(pagesUpward: [URL(string: "https://docs.google.com/frame")!, doc]), "a frame with a page of its own is a real box")
+        #expect(!FocusedElement.isStandIn(pagesUpward: [blank, URL(string: "https://example.com/document/d/abc")!]), "only that editor")
         #expect(!FocusedElement.isStandIn(pagesUpward: [blank, URL(string: "https://mail.google.com/mail/u/0/")!]), "other sites use blank frames too")
         #expect(!FocusedElement.isStandIn(pagesUpward: [blank, URL(string: "https://docs.google.com/spreadsheets/d/abc/edit")!]), "only what was checked")
         #expect(!FocusedElement.isStandIn(pagesUpward: []))
+    }
+
+    /// What a take may rely on: a hidden box says nothing of the page, not even where its caret is.
+    @Test func aHiddenBoxGivesNoTextAndNoCaret() {
+        let caret = CFRange(location: 1, length: 0)
+        let box = TextInjector.fieldView(standIn: true, unreadable: false, value: "\u{200B}\u{200B}", selection: caret)
+        #expect(box.unreadable && box.value == nil && box.selection == nil, "or a caret that moves inside the box refuses the paste")
+        let field = TextInjector.fieldView(standIn: false, unreadable: false, value: "Dear Sam,", selection: caret)
+        #expect(!field.unreadable && field.value == "Dear Sam," && field.selection?.location == 1)
+        let vscode = TextInjector.fieldView(standIn: false, unreadable: true, value: "", selection: caret)
+        #expect(vscode.unreadable && vscode.value == nil && vscode.selection?.location == 1, "an unreadable field keeps its caret, as before")
     }
 
     /// The false card: a paste that went in, in a box that only ever holds invisible characters.
