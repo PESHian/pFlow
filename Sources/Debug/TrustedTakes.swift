@@ -44,6 +44,8 @@ enum TrustedTakes {
 final class TakeTarget {
     let name: String
     let app: NSRunningApplication
+    /// The recording every take of this target plays (by file name), instead of taking turns.
+    var audioName: String?
     var field: AXUIElement?
     /// What the field (or the saved document) holds now.
     var readBack: () async -> String? = { nil }
@@ -310,6 +312,9 @@ final class TakeHarness {
             guard let target = await openTarget(String(name[..<plus])) else { return nil }
             let mode = name[name.index(after: plus)...]
             if mode == "report" { target.fixedPair = Self.reportPair }
+            // A long take of real length (a fictional recording of about two minutes).
+            if mode == "long" || mode == "longreport" { target.audioName = "zz-long.aiff" }
+            if mode == "longreport" { target.fixedPair = Self.reportPair }
             target.emptyBeforeTake = mode == "empty" || mode == "return"
             target.returnBeforeTake = mode == "return"
             target.seedText = mode == "text"
@@ -456,6 +461,31 @@ final class TakeHarness {
             guard windows() > before else { note("t3two: T3 Code opened no second window (\(before) windows)"); return nil }
             await pause(3)
             made = TakeTarget(name: name, app: first.app, windowTitle: title(pid) ?? "T3 Code 2")
+        case "gdoc", "gdocfresh", "gdocsafari":
+            // A real Google Doc: the owner's blank test document, from the link in ~/gdoc-url.txt (never in the source).
+            // "gdocfresh": Chrome is never asked to turn its Accessibility on, as when a person just opened it.
+            let linkFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("gdoc-url.txt")
+            guard let link = (try? String(contentsOf: linkFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+            let profile = folder.appendingPathComponent("chrome-profile")
+            let opened: NSRunningApplication?
+            if name == "gdocsafari", let url = URL(string: link) {
+                opened = await open([url], bundle: "com.apple.Safari")
+            } else {
+                opened = await open([], bundle: "com.google.Chrome", arguments: [
+                    "--user-data-dir=\(profile.path)", "--no-first-run", "--no-default-browser-check",
+                    "--disable-features=Translate", "--new-window", link])
+            }
+            guard let app = opened else { return nil }
+            _ = await waitFor(45) { title(app.processIdentifier)?.contains("Google Docs") == true }
+            if name == "gdoc" { WebAppAccessibility.enable(app) }
+            await pause(7)
+            _ = await activate(app)
+            // An editable document has the keyboard as it opens. No click: on a blank document one
+            // lands on its "Templates" chip and opens the gallery.
+            let inDocument = { [self] in focused(app.processIdentifier).flatMap { string($0, kAXRoleAttribute) } == "AXTextArea" }
+            note("gdoc: the document has the keyboard: \(await waitFor(20, inDocument))")
+            await pause(1)
+            made = TakeTarget(name: name, app: app, windowTitle: title(app.processIdentifier) ?? "Google Docs")
         case "chrome2-textarea":
             // A second Chrome window (File > New Window) with its own textarea page.
             guard let chrome = await openTarget("chrome-textarea") else { return nil }
@@ -543,6 +573,58 @@ final class TakeHarness {
         targets[name] = made
         note("target \(name): field role \(made.field.flatMap { string($0, kAXRoleAttribute) } ?? "none"), readable \(await made.readBack() != nil)")
         return made
+    }
+
+    /// Debug: what Accessibility says about the field a real Google Doc has focused, and its parents.
+    func gdocFacts(_ name: String) async -> [String: Any] {
+        guard let target = await openTarget(name) else { return ["error": "could not open"] }
+        let pid = target.app.processIdentifier
+        func shape(_ text: String?) -> Any {
+            guard let text else { return NSNull() }
+            let codes = text.unicodeScalars.prefix(40).map { String($0.value, radix: 16) }.joined(separator: " ")
+            return ["length": (text as NSString).length, "start": String(text.prefix(120)), "codes": codes] as [String: Any]
+        }
+        var result: [String: Any] = ["title": title(pid) ?? "none"]
+        func describe(_ node: AXUIElement) -> [String: Any] {
+            var out: [String: Any] = ["role": string(node, kAXRoleAttribute) ?? "none", "subrole": string(node, kAXSubroleAttribute) ?? "none"]
+            out["classes"] = (attribute(node, "AXDOMClassList") as? [String]) ?? []
+            out["domID"] = (attribute(node, "AXDOMIdentifier") as? String) ?? "none"
+            out["url"] = (attribute(node, kAXURLAttribute) as? URL)?.absoluteString ?? "none"
+            out["document"] = (attribute(node, "AXDocument") as? String) ?? "none"
+            out["title"] = string(node, kAXTitleAttribute) ?? "none"
+            out["description"] = string(node, kAXDescriptionAttribute) ?? "none"
+            out["value"] = shape(attribute(node, kAXValueAttribute) as? String)
+            return out
+        }
+        for pass in 0..<3 {
+            guard let field = focused(pid) else { result["pass\(pass)"] = "no focused element"; await pause(1); continue }
+            var names: CFArray?
+            AXUIElementCopyAttributeNames(field, &names)
+            var chain: [[String: Any]] = []
+            var node: AXUIElement? = field
+            for _ in 0..<40 {
+                guard let current = node else { break }
+                chain.append(describe(current))
+                node = element(current, kAXParentAttribute)
+            }
+            var one: [String: Any] = ["attributes": (names as? [String]) ?? [], "chain": chain]
+            if let raw = attribute(field, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() {
+                var range = CFRange()
+                if AXValueGetValue(raw as! AXValue, .cfRange, &range) { one["selection"] = [range.location, range.length] }
+            }
+            one["marked"] = FocusedElement.markedLength(field) ?? -1
+            one["numberOfCharacters"] = (attribute(field, kAXNumberOfCharactersAttribute) as? Int) ?? -1
+            result["pass\(pass)"] = one
+            if pass == 0 {
+                personType("x")
+                await pause(1.2)
+            }
+            if pass == 1 {
+                personKey(CGKeyCode(kVK_Delete))
+                await pause(1.2)
+            }
+        }
+        return result
     }
 
     /// The app the system says has the keyboard, by name and pid.
@@ -763,6 +845,7 @@ final class TakeHarness {
         }
         if parts.count == 2, parts[0] == "probe" { return await probe(parts[1]) }
         if parts.count == 2, parts[0] == "axdump" { return await axDump(parts[1]) }
+        if parts[0] == "gdocfacts" { return await gdocFacts(parts.count > 1 ? parts[1] : "gdoc") }
         if ["real", "realframes", "realguard", "keyprobe", "learnkey", "thumbs", "setup", "twowin", "updaterenders"].contains(parts[0]) { return await realRun(parts) }
         if parts.count == 2, parts[0] == "im" { return await imSpike(parts[1]) }
         if parts.count == 2, parts[0] == "imside" { return await imSide(parts[1]) }

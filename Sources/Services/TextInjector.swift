@@ -166,6 +166,8 @@ final class TextInjector: TextInjecting {
     private var placeholder: EditorPlaceholder.Start?
     private var placeholderStart: Bool { placeholder != nil }
     private var fieldUnreadable = false
+    /// The focused field is a hidden box the app types through, not the page the person sees (Google Docs).
+    private var fieldIsStandIn = false
     private var composition: (composing: Bool, at: UInt64) = (false, 0)
     private var originalSelection: CFRange?
     private(set) var targetIsSecure = false
@@ -188,6 +190,9 @@ final class TextInjector: TextInjecting {
     private var caretKeeper: Task<Void, Never>?
     /// The first marks were taken back out and the client could not be read to prove them gone.
     private var inputMethodTakeBackUnread = false
+    /// The target app's focused field is such a hidden box now (replaceable in tests). Chrome just opened
+    /// has no field for Accessibility when the take begins; by its end, asked, it can say what its field is.
+    lazy var fieldIsStandInNow: () -> Bool = { [unowned self] in self.focusedFieldNow().map(FocusedElement.isStandIn) ?? false }
     /// The target app's focused field now (replaceable in tests).
     lazy var focusedFieldNow: () -> AXUIElement? = { [unowned self] in self.targetApp.flatMap(self.focusedField) }
     /// Whether the person pressed a key or clicked since the take's target was captured; nil when
@@ -272,6 +277,7 @@ final class TextInjector: TextInjecting {
         inputMethodStopNotice = nil
         previewNotice = nil
         inputMethodLeftWords = []
+        fieldIsStandIn = false
         targetApp = NSWorkspace.shared.frontmostApplication
         PersonInput.shared.start()
         capturedAt = PersonInput.now()
@@ -283,11 +289,12 @@ final class TextInjector: TextInjecting {
 
     #if DEBUG
     /// Tests: a take on pFlow Dictation over a given field, its text and caret (no real app).
-    func adoptInputMethodTakeForTesting(session: String, field: AXUIElement, value: String, caret: Int) {
-        targetField = field
-        fieldUnreadable = false
-        originalValue = value
-        originalSelection = CFRange(location: caret, length: 0)
+    func adoptInputMethodTakeForTesting(session: String, field: AXUIElement, value: String, caret: Int, standIn: Bool = false, noField: Bool = false) {
+        targetField = noField ? nil : field
+        fieldUnreadable = standIn
+        fieldIsStandIn = standIn
+        originalValue = standIn || noField ? nil : value
+        originalSelection = standIn || noField ? nil : CFRange(location: caret, length: 0)
         placeholder = nil
         inputMethodTake = session
         inputMethodStopped = nil
@@ -306,10 +313,15 @@ final class TextInjector: TextInjecting {
         caretKeeper?.cancel()
         caretKeeper = nil
         targetField = targetApp.flatMap(focusedField)
+        // A hidden box the app types through (Google Docs) says nothing about the page the person sees:
+        // not its text, and not its caret. pFlow's words and the paste cannot be looked for there.
+        let standIn = targetField.map(FocusedElement.isStandIn) ?? false
+        if standIn, !fieldIsStandIn { ReasonLog.note("the focused field is a hidden box for a page the app draws: words in it cannot be checked") }
+        fieldIsStandIn = standIn
         // A field whose text Accessibility does not show is treated as unreadable.
-        fieldUnreadable = targetField.map(FocusedElement.unreadable) ?? false
+        fieldUnreadable = standIn || (targetField.map(FocusedElement.unreadable) ?? false)
         originalValue = fieldUnreadable ? nil : targetField.flatMap { attribute($0, kAXValueAttribute) as? String }
-        originalSelection = targetField.flatMap(selection)
+        originalSelection = standIn ? nil : targetField.flatMap(selection)
         placeholder = targetField.flatMap { field in
             EditorPlaceholder.start(value: originalValue, placeholderText: attribute(field, "AXPlaceholderValue") as? String,
                                     markedEmpty: markedEmpty(field), webContent: isWebContent(field))
@@ -352,6 +364,9 @@ final class TextInjector: TextInjecting {
             ReasonLog.note(inputMethod.connected ? "input method not added in Keyboard settings" : "input method not connected")
             return nil
         }
+        // An Electron or Chromium app has no field for Accessibility until asked. Asked now, the take
+        // goes on through the input method and the app can say by the end of it what its field is.
+        if targetField == nil, WebAppAccessibility.enable(targetApp) { ReasonLog.note("asked the app to turn on Accessibility: it had no field") }
         // An app that types marked words in would get every mark typed again beside the last one.
         if appMarks[bundle] == .types {
             ReasonLog.note("input method not used: this app types marked words in")
@@ -806,7 +821,14 @@ final class TextInjector: TextInjecting {
                            : inputMethod.confirmed ? "input method words no longer at the caret: taken back out"
                                                    : "input method words never seen in the target: taken back out")
             let words = [inputMethod.newestMarked, inputMethod.everyMarkTyped].compactMap { $0 }
-            let cleared = await inputMethod.clear()
+            var cleared = await inputMethod.clear()
+            // In a hidden box the client's text around the words says nothing about the page, so "could
+            // not read it" is all it can ever say (Google Docs). Nothing is marked any more: that is the
+            // proof there is, and the words were seen to go. A client still marking them is no proof.
+            if !cleared, fieldIsStandIn || fieldIsStandInNow(), inputMethod.lastClearReason == InputMethodTakeBack.unread.rawValue {
+                ReasonLog.note("hidden box: nothing is marked any more, so the words are gone")
+                cleared = true
+            }
             if !cleared { inputMethodLeftWords = words }
             inputMethod.end()
             if !cleared { ReasonLog.note("input method words not proven gone: the finished text stays on the card") }
@@ -1276,7 +1298,7 @@ final class TextInjector: TextInjecting {
                                              }
                                              return false
                                          },
-                                         asBefore: { now in before.map { !$0.isEmpty && EditorPlaceholder.same(now, $0, startedAsPlaceholder: false) } ?? false },
+                                         asBefore: { now in before.map { Self.readsAsBeforeWithText(now, before: $0) } ?? false },
                                          owned: { PasteboardSnapshot.isOwned(self.pasteboard, change: change, session: sessionID) },
                                          wait: { await withCheckedContinuation { continuation in
                                              DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { continuation.resume() } } })
@@ -1297,6 +1319,12 @@ final class TextInjector: TextInjecting {
             return .savedToHistory(.notTaken)
         case .unconfirmed: return .unconfirmed
         }
+    }
+
+    /// The field still reads as before, and what it held before is something a person can see. A field
+    /// that held nothing, or only invisible characters (a hidden typing box), proves nothing either way.
+    nonisolated static func readsAsBeforeWithText(_ now: String?, before: String) -> Bool {
+        !InputMethodFinish.clean(before).isEmpty && EditorPlaceholder.same(now, before, startedAsPlaceholder: false)
     }
 
     enum PasteSeen: Equatable { case landed, landedLate, notTaken, unconfirmed }
