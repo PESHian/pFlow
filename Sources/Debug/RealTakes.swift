@@ -111,7 +111,7 @@ extension TakeHarness {
         let pipeline = realPipeline()
         let recordings = Self.recordings()
         guard !recordings.isEmpty else { return ["error": "no recordings in ~/pflow-audio"] }
-        let (audio, spoken) = recordings[takeIndex % recordings.count]
+        let (audio, spoken) = target.audioName.flatMap { name in recordings.first { $0.0.lastPathComponent == name } } ?? recordings[takeIndex % recordings.count]
         takeIndex += 1
         var record: [String: Any] = ["target": target.name, "way": way, "label": label, "audio": audio.lastPathComponent, "spoken": spoken]
         guard await activate(target.app) else { record["error"] = "could not bring the app forward"; return record }
@@ -122,7 +122,7 @@ extension TakeHarness {
             await pause(quickRun ? 0.3 : 0.6)
         }
         if target.emptyBeforeTake, !quick { await emptyField(target) }
-        if target.name != "vscode", target.field != nil, !quick { await caretToEnd(target) }
+        if target.name != "vscode", !target.name.hasPrefix("gdoc"), target.field != nil, !quick { await caretToEnd(target) }
         var before = quick ? Self.lastAfter[target.name] ?? "" : await target.readBack() ?? ""
         if target.name.contains("tiptap"), before.trimmingCharacters(in: .whitespacesAndNewlines) == "Write a message" { before = "" }
         pipeline.finished.text = target.fixedPair?.1
@@ -231,6 +231,7 @@ extension TakeHarness {
         record["sourceAfter"] = InputMethodInstall.currentSourceID() ?? "?"
         record["sourceRestored"] = (InputMethodInstall.currentSourceID() ?? "") == sourceBefore
         record["clipboardUntouched"] = board.changeCount == clipboardCount && board.string(forType: .string) == marker
+        record["clipboardBack"] = board.string(forType: .string) == marker
         record["reasons"] = ReasonLog.recent
         record["caretsAtEnd"] = carets.map(String.init).joined(separator: ",")
         if target.fixedPair != nil {

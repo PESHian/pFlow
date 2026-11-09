@@ -380,4 +380,29 @@ enum FocusedElement {
     static func unreadable(_ element: AXUIElement) -> Bool {
         ((attribute(element, "AXDOMClassList") as? [String]) ?? []).contains(where: unreadableClasses.contains)
     }
+
+    /// Editors that draw the page themselves and take typing through a hidden box in a blank frame of
+    /// their own. Google Docs (real document, Chrome and Safari, 2026-11-08): that box reads as nothing
+    /// or two zero-width spaces, whatever the document holds and whatever is typed or pasted.
+    static let standInEditors: [(host: String, path: String)] = [("docs.google.com", "/document/")]
+
+    /// The pages around a field, nearest first: its own frame is a blank page, inside such an editor's page.
+    static func isStandIn(pagesUpward pages: [URL]) -> Bool {
+        guard pages.count >= 2, pages[0].absoluteString == "about:blank", let host = pages[1].host else { return false }
+        return standInEditors.contains { host == $0.host && pages[1].path.hasPrefix($0.path) }
+    }
+
+    /// The focused field is such a hidden box. Looks no further than the first two pages around it.
+    static func isStandIn(_ start: AXUIElement) -> Bool {
+        var pages: [URL] = []
+        var current: AXUIElement? = start
+        for _ in 0..<8 {
+            guard let node = current, pages.count < 2 else { break }
+            if attribute(node, kAXRoleAttribute) as? String == "AXWebArea", let page = attribute(node, kAXURLAttribute) as? URL {
+                pages.append(page)
+            }
+            current = element(node, kAXParentAttribute)
+        }
+        return isStandIn(pagesUpward: pages)
+    }
 }
