@@ -319,14 +319,24 @@ final class TextInjector: TextInjecting {
         if standIn, !fieldIsStandIn { ReasonLog.note("the focused field is a hidden box for a page the app draws: words in it cannot be checked") }
         fieldIsStandIn = standIn
         // A field whose text Accessibility does not show is treated as unreadable.
-        fieldUnreadable = standIn || (targetField.map(FocusedElement.unreadable) ?? false)
-        originalValue = fieldUnreadable ? nil : targetField.flatMap { attribute($0, kAXValueAttribute) as? String }
-        originalSelection = standIn ? nil : targetField.flatMap(selection)
+        let view = Self.fieldView(standIn: standIn, unreadable: targetField.map(FocusedElement.unreadable) ?? false,
+                                  value: targetField.flatMap { attribute($0, kAXValueAttribute) as? String }, selection: targetField.flatMap(selection))
+        fieldUnreadable = view.unreadable
+        originalValue = view.value
+        originalSelection = view.selection
         placeholder = targetField.flatMap { field in
             EditorPlaceholder.start(value: originalValue, placeholderText: attribute(field, "AXPlaceholderValue") as? String,
                                     markedEmpty: markedEmpty(field), webContent: isWebContent(field))
         }
         targetIsSecure = targetField.map { attribute($0, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole } ?? false
+    }
+
+    /// What a take may rely on from what Accessibility reports about its field: an unreadable field's
+    /// text is not its text; a hidden box's text and caret are not the page's.
+    nonisolated static func fieldView(standIn: Bool, unreadable: Bool, value: String?, selection: CFRange?)
+        -> (unreadable: Bool, value: String?, selection: CFRange?) {
+        let noText = standIn || unreadable
+        return (noText, noText ? nil : value, standIn ? nil : selection)
     }
 
     /// The field is web content: a Chromium or Electron app, or a page's web area (Safari).
@@ -364,9 +374,6 @@ final class TextInjector: TextInjecting {
             ReasonLog.note(inputMethod.connected ? "input method not added in Keyboard settings" : "input method not connected")
             return nil
         }
-        // An Electron or Chromium app has no field for Accessibility until asked. Asked now, the take
-        // goes on through the input method and the app can say by the end of it what its field is.
-        if targetField == nil, WebAppAccessibility.enable(targetApp) { ReasonLog.note("asked the app to turn on Accessibility: it had no field") }
         // An app that types marked words in would get every mark typed again beside the last one.
         if appMarks[bundle] == .types {
             ReasonLog.note("input method not used: this app types marked words in")
@@ -390,6 +397,9 @@ final class TextInjector: TextInjecting {
         inputMethodTake = session
         inputMethodStarted = PersonInput.now()
         ReasonLog.note("live words by the input method")
+        // An Electron or Chromium app has no field for Accessibility until asked. Asked now (only once this
+        // route is chosen: a refused route keeps the ask for the other paths), it can say by the end of the take what its field is.
+        if targetField == nil, WebAppAccessibility.enable(targetApp) { ReasonLog.note("asked the app to turn on Accessibility: it had no field") }
         return .waiting
     }
 
