@@ -184,13 +184,13 @@ struct TemplateEditor: View {
                                         .disabled(draft.sections.count == 1).help("Remove section")
                                 }
                                 LabeledBox("Heading") { TextField("Section heading", text: sectionBinding(section, \.title)) }
-                                let source = sourceBinding(section)
+                                let source = sectionBinding(section, \.source)
                                 Picker("What goes here", selection: source) {
-                                    Text("Sorted from what you say").tag(SectionSource.sorted)
-                                    Text("Everything you said").tag(SectionSource.everything)
-                                    Text("About you").tag(SectionSource.filled(.aboutYou))
-                                    Text("Today’s date and time").tag(SectionSource.filled(.today))
-                                    Text("About you, then today’s date").tag(SectionSource.filled(.aboutYouAndToday))
+                                    Text("Sorted from what you say").tag(ReportSection.Source.sorted)
+                                    Text("Everything you said").tag(ReportSection.Source.everything)
+                                    Text("About you").tag(ReportSection.Source.filled(.aboutYou))
+                                    Text("Today’s date and time").tag(ReportSection.Source.filled(.today))
+                                    Text("About you, then today’s date").tag(ReportSection.Source.filled(.aboutYouAndToday))
                                 }.font(.caption)
                                 switch source.wrappedValue {
                                 case .sorted:
@@ -232,28 +232,12 @@ struct TemplateEditor: View {
         }
     }
 
-    /// Where a section's text comes from: one choice, so a section never has two.
-    enum SectionSource: Hashable { case sorted, everything, filled(SectionFill) }
-
     static func fillNote(_ fill: SectionFill) -> String {
         switch fill {
         case .aboutYou: return "pFlow writes your About you details here, just as you typed them. Apple Intelligence is not asked."
         case .today: return "pFlow writes the date and time the report is made."
         case .aboutYouAndToday: return "pFlow writes your About you details, then the date and time the report is made."
         }
-    }
-
-    private func sourceBinding(_ section: ReportSection) -> Binding<SectionSource> {
-        Binding(get: {
-            let current = draft.sections.first { $0.id == section.id } ?? section
-            if current.includeFullDictation == true { return .everything }
-            return current.filled.map { .filled($0) } ?? .sorted
-        }, set: { source in
-            guard let index = draft.sections.firstIndex(where: { $0.id == section.id }) else { return }
-            let wasSet = draft.sections[index].includeFullDictation != nil
-            draft.sections[index].includeFullDictation = source == .everything ? true : (wasSet ? false : nil)
-            if case .filled(let fill) = source { draft.sections[index].fill = fill.rawValue } else { draft.sections[index].fill = nil }
-        })
     }
 
     private func sectionBinding<Value>(_ section: ReportSection, _ keyPath: WritableKeyPath<ReportSection, Value>) -> Binding<Value> {
@@ -320,14 +304,14 @@ struct AboutYouEditor: View {
             PageHeader(title: "About you", onBack: onCancel)
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.s4) {
-                    Self.note("Tell pFlow about you and your work. It listens for your names and words every time you dictate, and your reports use your details. Fill in only what helps. It stays on this Mac.")
+                    Self.note("Tell pFlow about you and your work. It listens for your names and words every time you dictate, and your reports use your details. Fill in only what helps. It is saved only on this Mac, and Apple Intelligence sees your details only while it sorts a report.")
                     SectionLabel("You")
                     LabeledBox("Name, as it goes on your reports") { TextField("Officer Sam Rivera", text: $draft.name) }
                     LabeledBox("Job title") { TextField("Patrol officer", text: $draft.jobTitle) }
                     LabeledBox("ID or badge number") { TextField("Badge 4471", text: $draft.idNumber) }
                     LabeledBox("Where you work") { TextField("Maple Hollow Police Department", text: $draft.organization) }
                     LabeledBox("Team, unit or shift") { TextField("Patrol, night shift", text: $draft.team) }
-                    Self.note("Apple Intelligence uses these so “I” in your dictation means you, and it never names someone else as the writer. A template section set to About you shows them just as you typed them.")
+                    Self.note("Apple Intelligence uses these so “I” in your dictation means you, and it never names someone else as the writer. Type a number with its word, like Badge 4471. A section set to About you shows your details just as you typed them.")
                     SectionLabel("Your world")
                     LabeledBox("People you often mention") { Self.list("Sgt. Lee Park, Dr. Amy Chen", $draft.people) }
                     Self.note("Partners, your boss, coworkers, regular clients or patients. Put commas between names.")
@@ -338,7 +322,7 @@ struct AboutYouEditor: View {
                     SectionLabel("How your reports should read")
                     TextField("Past tense. Short sentences. Names as LAST, First.", text: $draft.howReportsRead, axis: .vertical)
                         .lineLimit(2...5)
-                    Self.note("Think about who reads them: a judge, your boss, a patient’s chart, a client. Apple Intelligence follows this in the sections it sorts. A section with everything you said keeps your own words.")
+                    Self.note("Think about who reads them: a judge, your boss, a patient’s chart, a client. Apple Intelligence follows this in the sections it sorts. Numbers, times and dates stay as you said them, and a section with everything you said keeps your own words.")
                     Button("Save") { onSave(draft) }
                         .buttonStyle(PrimaryButtonStyle())
                     Text("Check each report before you send it. Apple Intelligence can still get things wrong.")

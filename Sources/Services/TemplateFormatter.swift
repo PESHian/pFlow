@@ -108,17 +108,19 @@ final class TemplateFormatter: TemplateFormatting {
             return template.renderStyled(onlyFilled, source: source, unsorted: Set(generatedIndices))
         }
         let guidance = Self.guidance(template, about: you)
-        let known = you.known
         let generatedSections = generatedIndices.map { template.sections[$0] }
         var grouped = Array(repeating: [String](), count: template.sections.count)
         var unsorted = Set<Int>()
         for chunk in TranscriptCleanupService.chunks(text) {
             guard !Task.isCancelled else { return nil }
-            let answers = await answers(chunk, sections: generatedSections, instructions: guidance, known: known, vocabulary: vocabulary, mode: mode, deadline: deadline)
+            let answers = await answers(chunk, sections: generatedSections, instructions: guidance, you: you,
+                                        vocabulary: vocabulary, mode: mode, deadline: deadline)
             for (index, answer) in zip(generatedIndices, answers) {
                 // A section short of one piece of the take would read as if that piece was never said.
                 guard case .success(let body) = answer else { unsorted.insert(index); continue }
-                if !body.isEmpty, !grouped[index].contains(body) { grouped[index].append(body) }
+                // Every part of a long take can answer the writer's section; once is enough.
+                let repeatsYou = Self.onlyDetails(body, known: you.detailsAsTold) && grouped[index].contains { Self.onlyDetails($0, known: you.detailsAsTold) }
+                if !body.isEmpty, !grouped[index].contains(body), !repeatsYou { grouped[index].append(body) }
             }
             if answers.contains(where: { if case .failure(let miss) = $0 { return miss.stopAsking }; return false }) {
                 unsorted.formUnion(generatedIndices)
@@ -139,7 +141,7 @@ final class TemplateFormatter: TemplateFormatting {
                     for chunk in TranscriptCleanupService.chunks(combined) {
                         guard !Task.isCancelled else { return nil }
                         // Not shortened is still the section's own text, so it stays as it is.
-                        guard case .success(let body)? = await answers(chunk, sections: [section], instructions: guidance, known: known,
+                        guard case .success(let body)? = await answers(chunk, sections: [section], instructions: guidance, you: you,
                                                                       vocabulary: vocabulary, mode: mode, deadline: deadline).first else { break shortening }
                         if !body.isEmpty { reduced.append(body) }
                     }
@@ -158,10 +160,14 @@ final class TemplateFormatter: TemplateFormatting {
 
     /// One answer for each section. All at once first; what cannot be had that way is asked for one
     /// section at a time when that can help, and a section that still has no answer is a miss alone.
-    /// `known`: what a section may say that the chunk does not, the speaker's own details.
-    private func answers(_ chunk: String, sections: [ReportSection], instructions: String, known: String, vocabulary: [String],
+    /// `you`: a section may also say the speaker's own details, which the chunk does not.
+    private func answers(_ chunk: String, sections: [ReportSection], instructions: String, you: AboutYou, vocabulary: [String],
                          mode: IntelligenceMode, deadline: ContinuousClock.Instant) async -> [Result<String, TemplateMiss>] {
-        let said = known.isEmpty ? chunk : chunk + "\n" + known
+        let said = you.knownWords.isEmpty ? chunk : chunk + "\n" + you.knownWords
+        let phrases = you.knownPhrases
+        func grounded(_ output: String) -> Bool {
+            Self.isGrounded(input: said, output: Self.without(phrases, in: output), vocabulary: vocabulary)
+        }
         guard now() < deadline else {
             ReasonLog.note("template sections not sorted:", TemplateMiss.tooSlow)
             return sections.map { _ in .failure(.tooSlow) }
@@ -174,10 +180,10 @@ final class TemplateFormatter: TemplateFormatting {
         do {
             let raw = try await drafting.all(chunk, sections: sections, instructions: instructions, vocabulary: vocabulary, mode: mode)
             guard let bodies = Self.normalizeDrafts(raw, sections: sections) else { throw TemplateMiss.wrongFields }
-            if Self.isGrounded(input: said, output: bodies.joined(separator: "\n"), vocabulary: vocabulary) { return bodies.map { .success($0) } }
+            if grounded(bodies.joined(separator: "\n")) { return bodies.map { .success($0) } }
             // One section with a number that was never said must not cost the others.
             ReasonLog.note("template sections not sorted:", TemplateMiss.notGrounded)
-            return bodies.map { Self.isGrounded(input: said, output: $0, vocabulary: vocabulary) ? .success($0) : .failure(.notGrounded) }
+            return bodies.map { grounded($0) ? .success($0) : .failure(.notGrounded) }
         } catch { miss = TemplateMiss(error) }
         ReasonLog.note("template sections not sorted:", miss)
         guard miss.askEachSection else { return sections.map { _ in .failure(miss) } }
@@ -193,7 +199,7 @@ final class TemplateFormatter: TemplateFormatting {
             do {
                 let reply = try await drafting.one(chunk, section: section, instructions: instructions, vocabulary: vocabulary, mode: mode)
                 let body = Self.sectionBody(reply, title: section.title)
-                guard Self.isGrounded(input: said, output: body, vocabulary: vocabulary) else { throw TemplateMiss.notGrounded }
+                guard grounded(body) else { throw TemplateMiss.notGrounded }
                 answers.append(.success(body))
             } catch {
                 let miss = TemplateMiss(error)
@@ -208,6 +214,27 @@ final class TemplateFormatter: TemplateFormatting {
     /// reports to read, then the template's own instructions.
     nonisolated static func guidance(_ template: DictationTemplate, about you: AboutYou) -> String {
         ([you.speakerNote, you.styleNote].compactMap { $0 } + ["Template instructions: \(template.instructions)"]).joined(separator: "\n")
+    }
+
+    /// `text` with each of `phrases` taken out where it stands whole and as typed ("Shift 2", not
+    /// "Shift 20" or "shift 2"), whatever the spaces between its words.
+    nonisolated static func without(_ phrases: [String], in text: String) -> String {
+        phrases.reduce(text) { text, phrase in
+            let words = phrase.split(whereSeparator: \.isWhitespace).map { NSRegularExpression.escapedPattern(for: String($0)) }
+            guard !words.isEmpty else { return text }
+            return text.replacingOccurrences(of: #"(?<![\p{L}\p{N}])"# + words.joined(separator: #"\s+"#) + #"(?![\p{L}\p{N}])"#,
+                                             with: " ", options: .regularExpression)
+        }
+    }
+
+    /// Text in which every word and number is one of the speaker's own details: dropping a second
+    /// one of these loses nothing the person said.
+    nonisolated static func onlyDetails(_ text: String, known: String) -> Bool {
+        func tokens(_ text: String) -> Set<String> {
+            Set(text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
+        }
+        let said = tokens(text)
+        return !said.isEmpty && said.isSubset(of: tokens(known))
     }
 
     /// A section asked for alone is free text: a line of the model's own can lead it, and
@@ -235,14 +262,15 @@ final class TemplateFormatter: TemplateFormatting {
         return zip(raw, sections).map { withoutMarkdownStars(removeRepeatedHeading($0.0, title: $0.1.title)) }
     }
 
+    /// The section's own heading at the start, however it is dressed: "Evidence:", "**Evidence**",
+    /// "### Evidence", "**Evidence:** a pipe". A sentence that starts with the word stays.
     nonisolated static func removeRepeatedHeading(_ text: String, title: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in [title + ":", title + "\n", "## " + title + "\n"] {
-            if trimmed.lowercased().hasPrefix(prefix.lowercased()) {
-                return String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        return trimmed
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return trimmed }
+        let heading = #"^[#*\s]*"# + NSRegularExpression.escapedPattern(for: name) + #"[*\t ]*(?::[*\t ]*|\n|$)"#
+        guard let range = trimmed.range(of: heading, options: [.regularExpression, .caseInsensitive]) else { return trimmed }
+        return String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Unlike ordinary cleanup, reports can repeat and reorder dates/numbers.
@@ -322,8 +350,8 @@ final class AppleIntelligenceDrafting: TemplateDrafting {
         let prompt = """
             \(instructions)
             Preserve these names only if already dictated; never substitute them for other words: \(vocabulary.joined(separator: ", "))
-            Write only the text of this one section of the report. Do not write its heading. If the dictation has nothing for it, reply with only the word NONE.
-            Section: \(Self.request(section))
+            Write only what goes under the heading "\(section.title)": \(section.instructions)
+            Use only the facts from the dictation that belong under this heading, and leave out everything else. \(section.summarize ? "Summarize in one or two short sentences. " : "")\(section.bullets ? "Put each item on its own line. " : "")Do not write the heading. If nothing in the dictation belongs under it, reply with only the word NONE.
             <dictation>
             \(text)
             </dictation>
