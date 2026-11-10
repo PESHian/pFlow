@@ -18,9 +18,6 @@ protocol TranscriptCleaning: AnyObject {
 @MainActor
 final class TranscriptCleanupService: TranscriptCleaning {
     nonisolated static let chunkLimit = 2_000
-    /// Post-processing sits between transcription and paste, so a hung request
-    /// would leave the shortcut dead until it resolved.
-    private static let timeout: Duration = .seconds(10)
 
     /// Structured output rather than free text: the schema cannot carry chatty
     /// framing like "Here is the cleaned transcript:", which would otherwise get
@@ -155,23 +152,21 @@ final class TranscriptCleanupService: TranscriptCleaning {
             instructions: Self.instructions(cleanup: cleanup, vocabulary: vocabulary), using: mode) else { return text }
         let prompt = "Edit this transcript:\n<transcript>\n\(text)\n</transcript>"
 
-        let respond = Task {
-            try await session.respond(
-                to: prompt,
-                generating: CleanedTranscript.self,
-                // Deterministic: the same dictation always edits the same way.
-                options: GenerationOptions(samplingMode: .greedy)
-            ).content.text
-        }
-        let watchdog = Task {
-            try? await Task.sleep(for: Self.timeout)
-            respond.cancel()
-        }
-        defer { watchdog.cancel() }
-
         do {
-            let edited = try await respond.value
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // Post-processing sits between transcription and paste, so a hung
+            // request must end; a slow one that is still writing need not.
+            let edited = try await ModelPatience().run { wordsCame in
+                let stream = session.streamResponse(
+                    to: prompt,
+                    generating: CleanedTranscript.self,
+                    // Deterministic: the same dictation always edits the same way.
+                    options: GenerationOptions(samplingMode: .greedy)
+                )
+                for try await _ in stream { wordsCame() }
+                try Task.checkCancellation()
+                return try await stream.collect().content.text
+            }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !edited.isEmpty, Self.isFaithful(input: text, output: edited, vocabulary: vocabulary) else {
                 return text
             }

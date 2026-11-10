@@ -60,6 +60,8 @@ final class TakeTarget {
     var fixedSentence: Int?
     /// The take speaks this and finishes with this instead (a finished text in paragraphs).
     var fixedPair: (String, String)?
+    /// Seconds the finished text takes to arrive, as a long report does.
+    var finishDelay: Double?
     /// Runs right before each real take starts (the person's clicks that lead up to it).
     var beforeEachTake: (() async -> Void)?
     /// Another window of the same app holds another target: raise this one's window before each take.
@@ -312,6 +314,8 @@ final class TakeHarness {
             guard let target = await openTarget(String(name[..<plus])) else { return nil }
             let mode = name[name.index(after: plus)...]
             if mode == "report" { target.fixedPair = Self.reportPair }
+            // Live words wait on the page for as long as Apple Intelligence takes over a long report.
+            if mode == "slowreport" { target.fixedPair = Self.reportPair; target.finishDelay = 40 }
             // A long take of real length (a fictional recording of about two minutes).
             if mode == "long" || mode == "longreport" { target.audioName = "zz-long.aiff" }
             if mode == "longreport" { target.fixedPair = Self.reportPair }
