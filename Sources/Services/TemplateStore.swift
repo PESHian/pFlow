@@ -114,12 +114,19 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
         return false
     }
 
+    /// Under a heading Apple Intelligence could not fill. The template's own text for an empty
+    /// section would tell a reader the speaker never said it.
+    static let notSortedText = "Not sorted."
+    /// Holds the words when no section of the template keeps them and some could not be sorted.
+    static let fullDictationHeading = "Full dictation"
+
     /// Titles/order/formatting come from the user's template, never the model.
     func render(_ bodies: [String], source: String? = nil) -> String {
         renderStyled(bodies, source: source).string
     }
 
-    func renderStyled(_ bodies: [String], source: String? = nil) -> NSAttributedString {
+    /// `unsorted`: the sections Apple Intelligence could not fill, by index.
+    func renderStyled(_ bodies: [String], source: String? = nil, unsorted: Set<Int> = []) -> NSAttributedString {
         let output = NSMutableAttributedString(string: "")
         func append(_ heading: String, body: String? = nil) {
             if output.length > 0 { output.append(NSAttributedString(string: "\n\n")) }
@@ -131,17 +138,22 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
             }
             if let body { output.append(NSAttributedString(string: "\n" + body)) }
         }
+        func styled(_ heading: String) -> String {
+            switch headingStyle {
+            case .plain: return heading
+            case .uppercase: return heading.uppercased()
+            case .markdown: return "## " + heading
+            }
+        }
         if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { append(title) }
         for (index, section) in sections.enumerated() {
             let body = section.includeFullDictation == true && source != nil
                 ? source! : (index < bodies.count ? bodies[index].trimmingCharacters(in: .whitespacesAndNewlines) : "")
-            let heading: String
-            switch headingStyle {
-            case .plain: heading = section.title
-            case .uppercase: heading = section.title.uppercased()
-            case .markdown: heading = "## " + section.title
-            }
-            append(heading, body: body.isEmpty ? missingText : body)
+            append(styled(section.title), body: unsorted.contains(index) ? Self.notSortedText : body.isEmpty ? missingText : body)
+        }
+        // Nothing the person said may go missing because it could not be sorted.
+        if !unsorted.isEmpty, let source, !sections.contains(where: { $0.includeFullDictation == true }) {
+            append(styled(Self.fullDictationHeading), body: source)
         }
         return NSAttributedString(attributedString: output)
     }

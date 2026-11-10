@@ -52,10 +52,14 @@ final class RealPipeline {
 final class FinishedTextOverride: TranscriptCleaning {
     let base: TranscriptCleaning
     var text: String?
+    var delay: Double?
     init(base: TranscriptCleaning) { self.base = base }
     var isAvailable: Bool { text != nil || base.isAvailable }
     func process(_ input: String, cleanup: Bool, vocabulary: [String]) async -> String {
-        if let text { return text }
+        if let text {
+            if let delay { try? await Task.sleep(for: .seconds(delay)) }
+            return text
+        }
         return await base.process(input, cleanup: cleanup, vocabulary: vocabulary)
     }
 }
@@ -126,7 +130,8 @@ extension TakeHarness {
         var before = quick ? Self.lastAfter[target.name] ?? "" : await target.readBack() ?? ""
         if target.name.contains("tiptap"), before.trimmingCharacters(in: .whitespacesAndNewlines) == "Write a message" { before = "" }
         pipeline.finished.text = target.fixedPair?.1
-        defer { pipeline.finished.text = nil }
+        pipeline.finished.delay = target.finishDelay
+        defer { pipeline.finished.text = nil; pipeline.finished.delay = nil }
         try? audio.path.write(to: pipeline.next, atomically: true, encoding: .utf8)
         let sourceBefore = InputMethodInstall.currentSourceID() ?? "?"
         let board = NSPasteboard.general
