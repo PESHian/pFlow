@@ -198,7 +198,7 @@ extension TakeHarness {
         } else {
             rightCommand(down: true); await pause(way == "taplong" ? 1.5 : 0.06); rightCommand(down: false)
         }
-        _ = await waitFor(25) { pipeline.coordinator.state == .idle }
+        _ = await waitFor(25 + (target.finishDelay ?? 0)) { pipeline.coordinator.state == .idle }
         Self.lastIdleAt = Date()
         // The caret right as the take ends and a moment later (an app can move it after re-drawing).
         var carets: [Int] = []
