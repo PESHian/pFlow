@@ -8,18 +8,19 @@ private final class AskedDrafting: TemplateDrafting {
     var isAvailable = true
     var asked: [String] = []
     var told: [String] = []
-    var reply: (ReportSection) -> String = { _ in "" }
+    /// The section, and which request this is (1 for the first).
+    var reply: (ReportSection, Int) -> String = { _, _ in "" }
 
     func all(_ text: String, sections: [ReportSection], instructions: String, vocabulary: [String], mode: IntelligenceMode) async throws -> [String] {
         asked += sections.map(\.title)
         told.append(instructions)
-        return sections.map(reply)
+        return sections.map { reply($0, told.count) }
     }
 
     func one(_ text: String, section: ReportSection, instructions: String, vocabulary: [String], mode: IntelligenceMode) async throws -> String {
         asked.append(section.title)
         told.append(instructions)
-        return reply(section)
+        return reply(section, told.count)
     }
 }
 
@@ -60,7 +61,7 @@ struct AboutYouTests {
 
     @Test func aSectionSetToAboutYouShowsTheDetailsAsTypedAndIsNeverAsked() async throws {
         let fake = AskedDrafting()
-        fake.reply = { _ in "A red bike was taken from a porch on Elm Street." }
+        fake.reply = { _, _ in "A red bike was taken from a porch on Elm Street." }
         let report = try #require(await formatter(fake, rivera).format(take, using: template([section("Reporting officer", .aboutYou), summary, narrative]),
                                                                      vocabulary: []))
         #expect(report.contains("REPORTING OFFICER\n\(riverasLines)\n\nSUMMARY\nA red bike"))
@@ -94,45 +95,115 @@ struct AboutYouTests {
         let fake = AskedDrafting()
         _ = await formatter(fake, rivera).format(take, using: template([reportingOfficer, narrative]), vocabulary: [])
         let told = try #require(fake.told.first)
-        #expect(told.contains("Name: Officer Sam Rivera. Job title: Patrol officer. ID or badge number: Badge 4471. Organization: Maple Hollow Police Department. Team, unit or shift: Night shift."))
-        #expect(told.contains("I, me and my mean the speaker"))
-        #expect(told.contains("Never name anyone else as the speaker."))
-        #expect(told.contains("How the speaker wants reports to read, unless the template instructions say otherwise: Past tense. Short sentences."))
+        #expect(told.hasPrefix("The speaker wrote this report. Speaker: Officer Sam Rivera, Patrol officer, Badge 4471, Maple Hollow Police Department, Night shift."
+            + " In the dictation, I, me and my mean the speaker, unless the speaker is quoting someone."
+            + " A section about who wrote the report, or about the reporting officer, is about the speaker.\n"))
+        #expect(told.contains("How the speaker wants reports to read, unless the template instructions say otherwise: Past tense. Short sentences. Keep numbers, times and dates as dictated."))
         #expect(told.hasSuffix("Template instructions: Write a factual report."))
         // The world is for listening only: in every request it would make them longer and offer names to put in.
         for name in ["Lee Park", "Amy Chen", "Tess Ngata", "Pine Valley", "Narcan"] { #expect(!told.contains(name)) }
     }
 
-    @Test func withNoDetailsTheWriterIsLeftEmptyNotGuessed() async throws {
+    @Test func withNoDetailsAppleIntelligenceIsStillToldWhoIIs() async throws {
         let fake = AskedDrafting()
         _ = await formatter(fake, AboutYou()).format(take, using: template([reportingOfficer, narrative]), vocabulary: [])
         let told = try #require(fake.told.first)
-        #expect(told.contains("I, me and my mean the speaker"))
-        #expect(told.contains("the speaker's name is not in the dictation, leave that section empty"))
-        #expect(!told.contains("The speaker's details"))
-        #expect(!told.contains("How the speaker wants"))
+        #expect(told.hasPrefix("The speaker wrote this report. In the dictation, I, me and my mean the speaker, unless the speaker is quoting someone."
+            + " Never name anyone else as the speaker or the writer.\nTemplate instructions: "))
     }
 
     @Test func theSpeakersOwnDetailsAreNotMadeUp() async throws {
         let fake = AskedDrafting()
-        fake.reply = { _ in "Officer Sam Rivera, Badge 4471, Maple Hollow Police Department" }
+        fake.reply = { _, _ in "Officer Sam Rivera, Patrol officer, Maple Hollow Police Department" }
         let mine = try #require(await formatter(fake, rivera).format(take, using: template([reportingOfficer, narrative]), vocabulary: ["Rivera"]))
-        #expect(mine.contains("REPORTING OFFICER\nOfficer Sam Rivera, Badge 4471, Maple Hollow Police Department\n"))
-        // Without About you the same answer has a number and a name nobody said.
+        #expect(mine.contains("REPORTING OFFICER\nOfficer Sam Rivera, Patrol officer, Maple Hollow Police Department\n"))
+        // Without About you the same answer has a name nobody said.
         let nobody = try #require(await formatter(fake, AboutYou()).format(take, using: template([reportingOfficer, narrative]), vocabulary: ["Rivera"]))
         #expect(nobody.contains("REPORTING OFFICER\n\(DictationTemplate.notSortedText)"))
     }
 
-    @Test func aNumberNextToTheBadgeIsStillCaught() async throws {
+    @Test func aNumberFromAboutYouCountsOnlyAsTyped() async throws {
+        var shiftTwo = rivera
+        shiftTwo.team = "Shift 2"
         let fake = AskedDrafting()
-        fake.reply = { _ in "Officer Sam Rivera, Badge 4472" }
-        let report = try #require(await formatter(fake, rivera).format(take, using: template([reportingOfficer, narrative]), vocabulary: []))
-        #expect(report.contains("REPORTING OFFICER\n\(DictationTemplate.notSortedText)"))
+        fake.reply = { section, _ in section.title == "Summary" ? "2 people saw the bike taken from Elm Street." : "Officer Sam Rivera, Badge 4471, Shift 2" }
+        let report = try #require(await formatter(fake, shiftTwo).format(take, using: template([reportingOfficer, summary, narrative]), vocabulary: []))
+        #expect(report.contains("REPORTING OFFICER\nOfficer Sam Rivera, Badge 4471, Shift 2\n\nSUMMARY\n\(DictationTemplate.notSortedText)"))
+        // Not as typed, the number reads as made up.
+        for unlike in ["Officer Sam Rivera, badge number 4471", "Officer Sam Rivera, Badge 44710", "Officer Sam Rivera, Shift 20"] {
+            fake.reply = { _, _ in unlike }
+            let other = try #require(await formatter(fake, shiftTwo).format(take, using: template([reportingOfficer, narrative]), vocabulary: []))
+            #expect(other.contains("REPORTING OFFICER\n\(DictationTemplate.notSortedText)"), "\(unlike)")
+        }
+        // A number alone could pass for any count or year, so Apple Intelligence never hears it.
+        let bare = AboutYou(name: "Officer Sam Rivera", idNumber: "4471", team: "7")
+        #expect(bare.speakerNote.hasPrefix("The speaker wrote this report. Speaker: Officer Sam Rivera. ") && bare.knownPhrases.isEmpty)
+        #expect(TemplateFormatter.without(["Shift 2"], in: "Shift 20, shift 2 and Shift  2.") == "Shift 20, shift 2 and  .")
+    }
+
+    @Test func onlyARepeatOfYourOwnDetailsIsDropped() {
+        let told = rivera.detailsAsTold
+        #expect(TemplateFormatter.onlyDetails("Sam Rivera, Maple Hollow Police Department", known: told))
+        #expect(!TemplateFormatter.onlyDetails("Officer Jo Li, Maple Hollow Police Department", known: told), "another officer")
+        #expect(!TemplateFormatter.onlyDetails("Night shift, 22:00 to 06:00", known: told), "times nobody typed")
+        #expect(!TemplateFormatter.onlyDetails("", known: told))
+    }
+
+    @Test func aHeadingRepeatedAsTheFirstLineIsDropped() {
+        #expect(TemplateFormatter.removeRepeatedHeading("**Evidence**\n- glass pipe\n- scale", title: "Evidence") == "- glass pipe\n- scale")
+        #expect(TemplateFormatter.removeRepeatedHeading("### Evidence:\nA glass pipe.", title: "Evidence") == "A glass pipe.")
+        #expect(TemplateFormatter.removeRepeatedHeading("Evidence was taken to the station.\nNothing else.", title: "Evidence")
+                == "Evidence was taken to the station.\nNothing else.")
+        #expect(TemplateFormatter.removeRepeatedHeading("**Evidence:** glass pipe", title: "Evidence") == "glass pipe")
+        #expect(TemplateFormatter.removeRepeatedHeading("**Evidence**", title: "Evidence") == "")
+        #expect(TemplateFormatter.removeRepeatedHeading("Evidence room: shelf four", title: "Evidence") == "Evidence room: shelf four")
+    }
+
+    @Test func everySectionFilledStillKeepsTheWords() async throws {
+        let fake = AskedDrafting()
+        let report = try #require(await formatter(fake, rivera).format(take, using: template([section("Reporting officer", .aboutYou), section("Written", .today)]),
+                                                                     vocabulary: []))
+        #expect(report.contains("\n\n\(DictationTemplate.fullDictationHeading.uppercased())\nI drove to Elm Street"))
+        #expect(fake.asked.isEmpty)
+    }
+
+    @Test func aLongTakeNamesTheWriterOnce() async throws {
+        let long = String(repeating: take + " ", count: 14)
+        #expect(TranscriptCleanupService.chunks(long).count == 2)
+        let events = ReportSection(title: "Events", instructions: "What happened, in order.")
+        let fake = AskedDrafting()
+        fake.reply = { section, request in
+            switch (section.title, request) {
+            case ("Reporting officer", 1): return "Officer Sam Rivera, Patrol officer"
+            case ("Reporting officer", _): return "Sam Rivera, Maple Hollow Police Department"
+            case (_, 1): return "A red bike was taken from a porch."
+            default: return "Tess Ngata said it was taken overnight."
+            }
+        }
+        let report = try #require(await formatter(fake, rivera).format(long, using: template([reportingOfficer, events, narrative]), vocabulary: []))
+        #expect(fake.told.count == 2 && fake.told.allSatisfy { $0.contains("Officer Sam Rivera") }, "every part knows who I is")
+        #expect(report.contains("REPORTING OFFICER\nOfficer Sam Rivera, Patrol officer\n\nEVENTS\n"))
+        #expect(report.contains("A red bike was taken from a porch.") && report.contains("Tess Ngata said it was taken overnight."))
+    }
+
+    @Test func aSectionHasOneSourceAtATime() {
+        var fresh = ReportSection(title: "Officer")
+        #expect(fresh.source == .sorted)
+        fresh.source = .filled(.aboutYou)
+        #expect(fresh.fill == "aboutYou" && fresh.includeFullDictation == nil, "a copy that never had the setting does not get it")
+        fresh.source = .everything
+        #expect(fresh.includeFullDictation == true && fresh.fill == nil && fresh.filled == nil)
+        fresh.source = .filled(.today)
+        #expect(fresh.includeFullDictation == false && fresh.source == .filled(.today))
+        fresh.source = .sorted
+        #expect(fresh.includeFullDictation == false && fresh.fill == nil)
+        #expect(ReportSection(title: "Officer", fill: "caseNumber").source == .sorted)
+        #expect(ReportSection(title: "Narrative", includeFullDictation: true, fill: "today").source == .everything)
     }
 
     @Test func aboutYouNeverReachesTheLog() async throws {
         let fake = AskedDrafting()
-        fake.reply = { _ in "Officer Sam Rivera, Badge 4471" }
+        fake.reply = { _, _ in "Officer Sam Rivera, Badge 4471" }
         ReasonLog.note("test: about you starts")
         _ = await formatter(fake, rivera).format(take, using: template([section("Signed", .aboutYouAndToday), reportingOfficer, summary, narrative]),
                                                  vocabulary: [])

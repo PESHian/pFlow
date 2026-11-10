@@ -27,8 +27,30 @@ struct AboutYou: Codable, Equatable {
 
     var hasDetails: Bool { !detailLines.isEmpty }
 
-    /// What a report may say that the dictation did not: the speaker's own details.
-    var known: String { detailLines.joined(separator: "\n") }
+    /// What Apple Intelligence is told about the speaker, as typed. A detail with a number is told only
+    /// with words ("Badge 4471", "Shift 2"): a number alone ("4471") could pass for any count or year.
+    private var spokenDetails: [(String, String)] {
+        [("Name", name), ("Job title", jobTitle), ("ID or badge number", idNumber), ("Organization", organization), ("Team, unit or shift", team)]
+            .map { ($0.0, Self.clean($0.1)) }
+            .filter { detail in
+                let value = detail.1
+                let digits = value.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.count
+                return !value.isEmpty && (digits == 0 || value.contains { $0.isLetter })
+            }
+    }
+
+    /// Words a report may use that the dictation did not say: the speaker's details, without their
+    /// numbers. A number counts as said only inside one of `knownPhrases`.
+    var knownWords: String {
+        spokenDetails.map { $0.1.components(separatedBy: .decimalDigits).joined(separator: " ") }.joined(separator: "\n")
+    }
+
+    /// The speaker's details that hold a number. Written exactly so ("Badge 4471", "Shift 2") a
+    /// report may have them; "2 suspects" still has to be said.
+    var knownPhrases: [String] { spokenDetails.map(\.1).filter { $0.rangeOfCharacter(from: .decimalDigits) != nil } }
+
+    /// Everything Apple Intelligence is told about the speaker, one detail a line.
+    var detailsAsTold: String { spokenDetails.map(\.1).joined(separator: "\n") }
 
     /// Names, places and words pFlow listens for in every dictation. Only for the recognizer:
     /// as a first-letter fix "Mike" would turn every "like" into a name.
@@ -39,24 +61,22 @@ struct AboutYou: Codable, Equatable {
     }
 
     /// For Apple Intelligence: who "I" is. Without it a report named whoever came up as its
-    /// officer, the suspect too.
+    /// officer, the suspect too. Worded from tries on the model itself (2026-11-09): "the speaker,
+    /// who wrote this report, is ..." lost the name in the writer's section, and asking for that
+    /// section to be left empty named another officer.
     var speakerNote: String {
-        let fields = [("Name", name), ("Job title", jobTitle), ("ID or badge number", idNumber),
-                      ("Organization", organization), ("Team, unit or shift", team)]
-            .map { ($0.0, Self.clean($0.1)) }.filter { !$0.1.isEmpty }
-        let speaker = "The speaker wrote this report. In the dictation, I, me and my mean the speaker, unless the speaker is quoting someone."
-        guard !fields.isEmpty else {
-            return speaker + " If a section asks who wrote, reported or narrated this and the speaker's name is not in the dictation, leave that section empty."
-        }
-        let details = fields.map { "\($0.0): \($0.1)." }.joined(separator: " ")
-        return speaker + " The speaker's details: \(details) Never name anyone else as the speaker."
-            + " Use the speaker's details for a section that asks who wrote, reported or narrated this. Elsewhere, write about the speaker only as the dictation does."
+        let who = spokenDetails.map(\.1).joined(separator: ", ")
+        let me = "In the dictation, I, me and my mean the speaker, unless the speaker is quoting someone."
+        guard !who.isEmpty else { return "The speaker wrote this report. \(me) Never name anyone else as the speaker or the writer." }
+        return "The speaker wrote this report. Speaker: \(who). \(me) A section about who wrote the report, or about the reporting officer, is about the speaker."
     }
 
-    /// The person's own writing rules, under the template's.
+    /// The person's own writing rules, under the template's. Numbers stay as said: one written
+    /// another way would read as never said.
     var styleNote: String? {
         let style = Self.clean(howReportsRead)
-        return style.isEmpty ? nil : "How the speaker wants reports to read, unless the template instructions say otherwise: \(style)"
+        return style.isEmpty ? nil
+            : "How the speaker wants reports to read, unless the template instructions say otherwise: \(style) Keep numbers, times and dates as dictated."
     }
 
     /// What pFlow itself writes in a section set to `fill`. Empty: nothing to write.
@@ -79,8 +99,9 @@ struct AboutYou: Codable, Equatable {
         text.components(separatedBy: CharacterSet(charactersIn: ",;\n")).map(clean).filter { !$0.isEmpty }
     }
 
+    /// One line, one space between words: a detail must read the same wherever it is matched.
     private static func clean(_ text: String) -> String {
-        text.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }
 

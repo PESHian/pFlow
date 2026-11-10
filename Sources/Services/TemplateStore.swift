@@ -19,6 +19,18 @@ struct ReportSection: Codable, Equatable, Identifiable {
     var fill: String?
 
     var filled: SectionFill? { includeFullDictation == true ? nil : fill.flatMap(SectionFill.init(rawValue:)) }
+
+    /// Where the section's text comes from: one choice, so a section never has two.
+    enum Source: Hashable { case sorted, everything, filled(SectionFill) }
+
+    var source: Source {
+        get { includeFullDictation == true ? .everything : filled.map { .filled($0) } ?? .sorted }
+        set {
+            // Unset stays unset for older copies; one that was set says plainly that it is off.
+            includeFullDictation = newValue == .everything ? true : includeFullDictation == nil ? nil : false
+            if case .filled(let kind) = newValue { fill = kind.rawValue } else { fill = nil }
+        }
+    }
 }
 
 struct DictationTemplate: Codable, Equatable, Identifiable {
@@ -156,8 +168,11 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
                 ? source! : (index < bodies.count ? bodies[index].trimmingCharacters(in: .whitespacesAndNewlines) : "")
             append(styled(section.title), body: unsorted.contains(index) ? Self.notSortedText : body.isEmpty ? missingText : body)
         }
-        // Nothing the person said may go missing because it could not be sorted.
-        if !unsorted.isEmpty, let source, !sections.contains(where: { $0.includeFullDictation == true }) {
+        // Nothing the person said may go missing: not when a section could not be sorted, and not
+        // when pFlow fills every section itself.
+        let keepsWords = sections.contains { $0.includeFullDictation == true }
+        let sortsWords = sections.contains { $0.includeFullDictation != true && $0.filled == nil }
+        if let source, !keepsWords, !unsorted.isEmpty || !sortsWords {
             append(styled(Self.fullDictationHeading), body: source)
         }
         return NSAttributedString(attributedString: output)
