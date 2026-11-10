@@ -183,10 +183,24 @@ struct LiveInlineLooksTests {
             store.save(DictationTemplate(name: "Detailed notes", sections: [ReportSection(title: "Notes")]))
             store.save(DictationTemplate(name: "Fine tuning note", sections: [ReportSection(title: "Changes")]))
             store.activeID = store.templates.first?.id
-            try save(TemplatesPage(store: store, onBack: {}).frame(width: 460, height: 640), "templates-screen", scheme: scheme, hosted: true)
+            let about = AboutYouStore(defaults: UserDefaults(suiteName: "pflow.shots.aboutyou.\(UUID().uuidString)")!)
+            try save(TemplatesPage(store: store, aboutYou: about, onBack: {}).frame(width: 460, height: 700), "templates-screen", scheme: scheme, hosted: true)
             let twins = TemplateStore(defaults: UserDefaults(suiteName: "pflow.shots.templates.\(UUID().uuidString)")!)
             twins.save(DictationTemplate(name: "General notes", sections: [ReportSection(title: "Notes")]))
-            try save(TemplatesPage(store: twins, onBack: {}).frame(width: 460, height: 560), "templates-screen-shared-name", scheme: scheme, hosted: true)
+            try save(TemplatesPage(store: twins, aboutYou: about, onBack: {}).frame(width: 460, height: 620), "templates-screen-shared-name", scheme: scheme, hosted: true)
+            // Fictional details.
+            let you = AboutYou(name: "Officer Sam Rivera", jobTitle: "Patrol officer", idNumber: "Badge 4471", organization: "Maple Hollow Police Department",
+                               team: "Night shift", people: "Sgt. Lee Park, Dr. Amy Chen", places: "Elm Street, Pine Valley", workWords: "Narcan, Code 3",
+                               howReportsRead: "Past tense. Short sentences.")
+            try save(AboutYouEditor(draft: you, onSave: { _ in }, onCancel: {}).frame(width: 460, height: 1180), "about-you", scheme: scheme, hosted: true)
+            about.save(you)
+            try save(TemplatesPage(store: store, aboutYou: about, onBack: {}).frame(width: 460, height: 700), "templates-screen-about-you", scheme: scheme, hosted: true)
+            let event = DictationTemplate(name: "Event report", sections: [
+                ReportSection(title: "Reporting officer", fill: SectionFill.aboutYou.rawValue),
+                ReportSection(title: "Written", fill: SectionFill.today.rawValue),
+                ReportSection(title: "Narrative", includeFullDictation: true)])
+            try save(TemplateEditor(draft: event, aboutYouIsEmpty: true, onSave: { _ in }, onCancel: {}).frame(width: 460, height: 1100),
+                     "template-editor-about-you", scheme: scheme, hosted: true)
             try save(TemplateEditor(draft: .general, others: [field], onSave: { _ in }, onCancel: {}).frame(width: 460, height: 1620),
                      "template-editor-filled", scheme: scheme, hosted: true)
             try save(TemplateEditor(draft: DictationTemplate(name: "", sections: [ReportSection(title: "")]), onSave: { _ in }, onCancel: {})

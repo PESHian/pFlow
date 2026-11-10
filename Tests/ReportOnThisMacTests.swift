@@ -30,4 +30,30 @@ struct ReportOnThisMacTests {
         #expect(report.contains("\n\nINVOLVED PARTIES\n") && report.contains("\n\nNARRATIVE\n"))
         #expect(report.contains("25-"), "the case number is in the report")
     }
+
+    private static let officerTemplate = DictationTemplate(name: "Officer fixture", title: "Event Report", instructions: template.instructions,
+        headingStyle: .uppercase,
+        sections: [
+            ReportSection(title: "Reporting officer", instructions: "The reporting officer's name, role, agency and badge number."),
+            ReportSection(title: "Summary", instructions: "A short summary of the whole event: what happened, where and when, and how it ended.", summarize: true),
+            ReportSection(title: "Narrative", instructions: "Everything the officer said, in order.", includeFullDictation: true)
+        ])
+
+    /// Neither case says the officer's name, and both name other people. Before About you, 7 reports
+    /// in 12 named one of them as the reporting officer, twice the suspect.
+    @Test(.enabled(if: enabled), arguments: [true, false], [longCase, refusedCase])
+    func theReportingOfficerIsTheSpeaker(_ known: Bool, _ text: String) async throws {
+        let formatter = TemplateFormatter()
+        if known {
+            formatter.aboutYou = { AboutYou(name: "Officer Dana Brooks", jobTitle: "Patrol officer", idNumber: "Badge 3318", organization: "Bayside Police Department") }
+        }
+        for _ in 0..<2 {
+            let report = try #require(await formatter.format(text, using: Self.officerTemplate, vocabulary: []))
+            let officer = try #require(report.components(separatedBy: "REPORTING OFFICER\n").last?.components(separatedBy: "\n\nSUMMARY").first)
+            print("officer section, \(known ? "About you filled" : "About you empty"): \(officer)")
+            for other in ["Nandan", "Vale", "Whitlow", "Lund", "Pratt", "Mendez", "Brandt", "Moreno"] { #expect(!officer.contains(other), "\(officer)") }
+            if known { #expect(officer.contains("Brooks"), "\(officer)") }
+            #expect(!report.contains(DictationTemplate.notSortedText))
+        }
+    }
 }
