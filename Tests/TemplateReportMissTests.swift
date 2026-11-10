@@ -52,7 +52,15 @@ private let summaryText = "A blue van was missing from the lot."
 @Suite(.serialized)
 struct TemplateReportMissTests {
     private func formatter(_ fake: FakeDrafting) -> TemplateFormatter {
-        TemplateFormatter(cleanNarrative: { text, _, _ in text }, drafting: fake)
+        // The log lines a test looks for are its own, not ones an earlier test wrote.
+        ReasonLog.note("test: a report starts")
+        return TemplateFormatter(cleanNarrative: { text, _, _ in text }, drafting: fake)
+    }
+
+    private func logged(_ line: String) -> Bool {
+        let lines = ReasonLog.recent
+        guard let mark = lines.lastIndex(of: "test: a report starts") else { return false }
+        return lines[mark...].contains(line)
     }
 
     @Test func aRequestThatRunsOutOfTimeStillComesOutInTheLayoutWithParagraphs() async throws {
@@ -64,7 +72,7 @@ struct TemplateReportMissTests {
         #expect(words(body) == words(report), "every word, once")
         #expect(body.components(separatedBy: "\n\n").count >= 2, "not one big paragraph")
         #expect(fake.oneCalls == 0, "a stuck model is not asked again")
-        #expect(ReasonLog.recent.contains("template sections not sorted: silent"))
+        #expect(logged("template sections not sorted: silent"))
     }
 
     @Test func noWordIsLostWhenNoSectionKeepsTheFullDictation() async throws {
@@ -90,7 +98,7 @@ struct TemplateReportMissTests {
         let result = try #require(await formatter(fake).format(report, using: eventTemplate([officer, narrative]), vocabulary: []))
         #expect(result.hasPrefix("Event Report\n\nOFFICER\nNot sorted.\n\nNARRATIVE\n"))
         #expect(fake.allCalls == 0)
-        #expect(ReasonLog.recent.contains("template sections not sorted: notAvailable"))
+        #expect(logged("template sections not sorted: notAvailable"))
     }
 
     @Test func theSafetyFilterIsAnsweredOneSectionAtATime() async throws {
@@ -101,8 +109,8 @@ struct TemplateReportMissTests {
         #expect(result.hasPrefix("Event Report\n\nOFFICER\n\(officerText)\n\nSUMMARY\n\(summaryText)\n\nNARRATIVE\n"), "and the heading it repeated is gone")
         #expect(fake.oneCalls == 2)
         #expect(!result.contains("Not sorted."))
-        #expect(ReasonLog.recent.contains("template sections not sorted: safetyFilter"))
-        #expect(ReasonLog.recent.contains("template sections asked for one at a time"))
+        #expect(logged("template sections not sorted: safetyFilter"))
+        #expect(logged("template sections asked for one at a time"))
     }
 
     @Test func aSectionThatStillHasNoAnswerIsTheOnlyOneNotSorted() async throws {
@@ -141,7 +149,7 @@ struct TemplateReportMissTests {
         let result = try #require(await formatter(fake).format(report, using: eventTemplate([officer, summary, narrative]), vocabulary: []))
         #expect(result.hasPrefix("Event Report\n\nOFFICER\n\(officerText)\n\nSUMMARY\nNot sorted.\n\nNARRATIVE\n"))
         #expect(!result.contains("9000"))
-        #expect(ReasonLog.recent.contains("template sections not sorted: notGrounded"))
+        #expect(logged("template sections not sorted: notGrounded"))
     }
 
     @Test func aSectionShortOfOnePieceOfALongTakeIsNotSorted() async throws {
@@ -175,6 +183,38 @@ struct TemplateReportMissTests {
         }
         let result = try #require(await formatter(fake).format(long, using: eventTemplate([officer, summary, narrative]), vocabulary: []))
         #expect(result.contains("SUMMARY\n\(summaryText)\n\n\(second)"))
+    }
+
+    @Test func aReportPastItsTimeStopsAskingAndKeepsEveryWord() async throws {
+        let fake = FakeDrafting()
+        var time = ContinuousClock.now
+        let long = Array(repeating: report, count: 5).joined(separator: " ")
+        fake.onAll = { _, _, _ in
+            time += .seconds(200)
+            return [officerText, summaryText]
+        }
+        let made = formatter(fake)
+        made.now = { time }
+        let result = try #require(await made.format(long, using: eventTemplate([officer, summary, narrative]), vocabulary: []))
+        #expect(fake.allCalls == 2, "the third piece would have started after 240 seconds")
+        #expect(result.hasPrefix("Event Report\n\nOFFICER\nNot sorted.\n\nSUMMARY\nNot sorted.\n\nNARRATIVE\n"))
+        #expect(words(String(result.dropFirst("Event Report\n\nOFFICER\nNot sorted.\n\nSUMMARY\nNot sorted.\n\nNARRATIVE\n".count))) == words(long))
+        #expect(logged("template sections not sorted: tooSlow"))
+    }
+
+    @Test func aPlainAnswerLosesTheModelsOwnLeadInAndItsStars() {
+        #expect(TemplateFormatter.sectionBody("Here is the summary:\n\(summaryText)", title: "Summary") == summaryText)
+        #expect(TemplateFormatter.sectionBody("Sure, here is the text: \(summaryText)", title: "Summary") == summaryText)
+        #expect(TemplateFormatter.sectionBody("The following tools were taken: a saw.", title: "Summary") == "The following tools were taken: a saw.")
+        #expect(TemplateFormatter.sectionBody("Here the van was parked.", title: "Summary") == "Here the van was parked.")
+        #expect(TemplateFormatter.sectionBody("\"\"", title: "Summary") == "")
+        #expect(TemplateFormatter.sectionBody("**Sam Ortiz** - Manager - **Age 40**", title: "Officer") == "Sam Ortiz - Manager - Age 40")
+        #expect(TemplateFormatter.normalizeDrafts(["**Sam Ortiz** - Manager"], sections: [officer]) == ["Sam Ortiz - Manager"])
+    }
+
+    @Test func thePlainTextModeIsNeverUsedForTheCloud() {
+        let settings = IntelligenceSettings(defaults: UserDefaults(suiteName: "pflow.rework.\(UUID())")!, cloudAuthorization: { false })
+        #expect(settings.reworkSession(instructions: "fixture", using: .privateCloud) == nil)
     }
 
     @Test func aCancelledTakeMakesNoReport() async throws {

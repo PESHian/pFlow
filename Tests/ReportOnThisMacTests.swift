@@ -25,6 +25,7 @@ struct ReportOnThisMacTests {
     func aTwoMinuteReportFillsEverySection(_ text: String) async throws {
         let report = try #require(await TemplateFormatter().format(text, using: Self.template, vocabulary: []))
         #expect(!report.contains(DictationTemplate.notSortedText))
+        #expect(!report.contains(Self.template.missingText), "every section was given something")
         #expect(report.hasPrefix("Event Report\n\nSUMMARY\n"))
         #expect(report.contains("\n\nINVOLVED PARTIES\n") && report.contains("\n\nNARRATIVE\n"))
         #expect(report.contains("25-"), "the case number is in the report")
