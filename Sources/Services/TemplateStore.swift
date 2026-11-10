@@ -14,6 +14,11 @@ struct ReportSection: Codable, Equatable, Identifiable {
     var bullets = false
     var summarize = false
     var includeFullDictation: Bool?
+    /// pFlow writes this section itself (a `SectionFill`); nil: Apple Intelligence, or the full
+    /// dictation. Text, so a kind a later pFlow adds cannot make the templates unreadable.
+    var fill: String?
+
+    var filled: SectionFill? { includeFullDictation == true ? nil : fill.flatMap(SectionFill.init(rawValue:)) }
 }
 
 struct DictationTemplate: Codable, Equatable, Identifiable {

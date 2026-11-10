@@ -16,6 +16,7 @@ final class AppState {
     let launchAtLogin = LaunchAtLoginService()
     let vocabulary = VocabularyStore()
     let templates = TemplateStore()
+    let aboutYou = AboutYouStore()
     let templateFormatter = TemplateFormatter()
     let clipboardSettings = ClipboardSettings()
     let whisperModel = WhisperModelStore.shared
@@ -149,6 +150,7 @@ final class AppState {
         injector.copyToClipboard = { [weak self] in self?.clipboardSettings.copyDictation ?? false }
 
         templateFormatter.cleanupFullDictation = { [weak self] in self?.cleanupEnabled ?? false }
+        templateFormatter.aboutYou = { [weak self] in self?.aboutYou.profile ?? AboutYou() }
         coordinator = RecordingCoordinator(
             session: dictation,
             injector: injector,
@@ -167,7 +169,11 @@ final class AppState {
             liveTextMode: { [weak self] in self?.liveTextMode ?? .off }
         )
 
-        dictation.contextualStrings = { [weak self] in self?.vocabulary.recognitionTerms ?? [] }
+        // About you's names and words are for the recognizer only, never the dictionary's fixes.
+        dictation.contextualStrings = { [weak self] in
+            guard let self else { return [] }
+            return AboutYou.listenFor(dictionary: self.vocabulary.recognitionTerms, aboutYou: self.aboutYou.profile)
+        }
         dictation.selectedEngine = { [weak self] in self?.transcriptionEngine ?? .apple }
         permissions.requiresSpeechRecognition = transcriptionEngine == .apple
     }
