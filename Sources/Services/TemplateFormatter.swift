@@ -62,6 +62,10 @@ protocol TemplateDrafting: AnyObject {
 @MainActor
 final class TemplateFormatter: TemplateFormatting {
     var cleanupFullDictation: () -> Bool = { true }
+    /// A report is worth waiting for, but nothing else can be dictated meanwhile: past this,
+    /// what is not sorted yet stays that way. Far more than ten minutes of speech needs.
+    var budget: Duration = .seconds(240)
+    var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
     private let cleanNarrative: (String, [String], IntelligenceMode) async -> String
     private let drafting: TemplateDrafting
 
@@ -81,6 +85,7 @@ final class TemplateFormatter: TemplateFormatting {
     func formatStyled(_ text: String, using template: DictationTemplate, vocabulary: [String]) async -> NSAttributedString? {
         guard !template.sections.isEmpty else { return nil }
         let mode = IntelligenceSettings.shared.resolvedMode
+        let deadline = now() + budget
         let fullNarrative = template.sections.contains { $0.includeFullDictation == true }
         let cleaned = fullNarrative && cleanupFullDictation() ? await cleanNarrative(text, vocabulary, mode) : text
         let source = DictationParagraphs.readable(cleaned, mergeShortParagraphs: !text.contains("\n\n"))
@@ -95,7 +100,7 @@ final class TemplateFormatter: TemplateFormatting {
         var unsorted = Set<Int>()
         for chunk in TranscriptCleanupService.chunks(text) {
             guard !Task.isCancelled else { return nil }
-            let answers = await answers(chunk, sections: generatedSections, instructions: template.instructions, vocabulary: vocabulary, mode: mode)
+            let answers = await answers(chunk, sections: generatedSections, instructions: template.instructions, vocabulary: vocabulary, mode: mode, deadline: deadline)
             for (index, answer) in zip(generatedIndices, answers) {
                 // A section short of one piece of the take would read as if that piece was never said.
                 guard case .success(let body) = answer else { unsorted.insert(index); continue }
@@ -120,7 +125,7 @@ final class TemplateFormatter: TemplateFormatting {
                         guard !Task.isCancelled else { return nil }
                         // Not shortened is still the section's own text, so it stays as it is.
                         guard case .success(let body)? = await answers(chunk, sections: [section], instructions: template.instructions,
-                                                                      vocabulary: vocabulary, mode: mode).first else { break shortening }
+                                                                      vocabulary: vocabulary, mode: mode, deadline: deadline).first else { break shortening }
                         if !body.isEmpty { reduced.append(body) }
                     }
                     if reduced.isEmpty { break }
@@ -139,7 +144,11 @@ final class TemplateFormatter: TemplateFormatting {
     /// One answer for each section. All at once first; what cannot be had that way is asked for one
     /// section at a time when that can help, and a section that still has no answer is a miss alone.
     private func answers(_ chunk: String, sections: [ReportSection], instructions: String, vocabulary: [String],
-                         mode: IntelligenceMode) async -> [Result<String, TemplateMiss>] {
+                         mode: IntelligenceMode, deadline: ContinuousClock.Instant) async -> [Result<String, TemplateMiss>] {
+        guard now() < deadline else {
+            ReasonLog.note("template sections not sorted:", TemplateMiss.tooSlow)
+            return sections.map { _ in .failure(.tooSlow) }
+        }
         guard chunk.count <= TranscriptCleanupService.chunkLimit else {
             ReasonLog.note("template sections not sorted:", TemplateMiss.tooBig)
             return sections.map { _ in .failure(.tooBig) }
@@ -159,6 +168,11 @@ final class TemplateFormatter: TemplateFormatting {
         var answers: [Result<String, TemplateMiss>] = []
         for section in sections {
             if case .failure(let last)? = answers.last, last.stopAsking { answers.append(.failure(last)); continue }
+            guard now() < deadline else {
+                ReasonLog.note("template section not sorted:", TemplateMiss.tooSlow)
+                answers.append(.failure(.tooSlow))
+                continue
+            }
             do {
                 let reply = try await drafting.one(chunk, section: section, instructions: instructions, vocabulary: vocabulary, mode: mode)
                 let body = Self.sectionBody(reply, title: section.title)
@@ -173,10 +187,19 @@ final class TemplateFormatter: TemplateFormatting {
         return answers
     }
 
-    /// A section asked for alone answers NONE when nothing was said for it.
+    /// A section asked for alone is free text: a line of the model's own can lead it, and
+    /// it answers NONE, or nothing at all, when nothing was said for that section.
     nonisolated static func sectionBody(_ reply: String, title: String) -> String {
-        let body = removeRepeatedHeading(reply, title: title)
-        return body.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)).uppercased() == "NONE" ? "" : body
+        let answer = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"(?i)^(?:here(?:'s| is| are)|sure|certainly|of course)\b[^:\n]*:\s*"#, with: "", options: .regularExpression)
+        let body = withoutMarkdownStars(removeRepeatedHeading(answer, title: title))
+        let core = body.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        return core.isEmpty || core.uppercased() == "NONE" ? "" : body
+    }
+
+    /// The model sometimes marks names with Markdown stars. A report is not Markdown.
+    nonisolated static func withoutMarkdownStars(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\*\*(.+?)\*\*"#, with: "$1", options: .regularExpression)
     }
 
     nonisolated static func normalizeDrafts(_ raw: [String], sections: [ReportSection]) -> [String]? {
@@ -186,7 +209,7 @@ final class TemplateFormatter: TemplateFormatting {
             return Array(repeating: "", count: sections.count)
         }
         guard raw.count == sections.count else { return nil }
-        return zip(raw, sections).map { removeRepeatedHeading($0.0, title: $0.1.title) }
+        return zip(raw, sections).map { withoutMarkdownStars(removeRepeatedHeading($0.0, title: $0.1.title)) }
     }
 
     nonisolated static func removeRepeatedHeading(_ text: String, title: String) -> String {
