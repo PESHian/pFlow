@@ -17,6 +17,7 @@ internal static class Native
     /// The x64 AVX2 worker needs AVX2, FMA, BMI2 and F16C, with Windows saving their registers (.NET checks the OS for the first three).
     internal static bool Avx2Ready => System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported
         && System.Runtime.Intrinsics.X86.Bmi2.IsSupported && F16C;
+    internal static bool AvxReady => System.Runtime.Intrinsics.X86.Avx.IsSupported && F16C;
     static bool F16C { get { if (!System.Runtime.Intrinsics.X86.X86Base.IsSupported) return false; var (_, _, ecx, _) = System.Runtime.Intrinsics.X86.X86Base.CpuId(1, 0); return (ecx & (1 << 29)) != 0; } }
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr window, out WindowBounds bounds);
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);

@@ -68,6 +68,7 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// Said after Pasted when the app stopped answering: pFlow's words stay on the clipboard, so a late paste is still the words.
     public const string BusyNote = " The app was busy, so your words stay on the clipboard until it answers again; then your own clipboard comes back.";
     /// The one rule: these outcomes went into the app without a check. A done take, no card, no balloon.
+    internal static Action<bool>? Landing { get; set; }
     internal static bool WentInUnchecked(string status) => status.StartsWith(Unchecked, StringComparison.Ordinal) || status.StartsWith(Pasted, StringComparison.Ordinal);
     /// Chromium's top-level window class (Chrome, Edge, Electron) and its legacy content window.
     static readonly string[] ChromiumHosts = ["Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND"];
@@ -373,6 +374,15 @@ internal sealed class InsertionTarget : IInsertionTarget
         if (current != processId || focused == null || !focused.GetRuntimeId().SequenceEqual(runtimeId)) throw new InvalidOperationException("Focus changed. Your text is in History.");
         CheckSecure(focused);
     }
+    FieldState ValidatePaste()
+    {
+        ValidateFocus();
+        var now = Capture();
+        if (!now.CanInsert) throw new InvalidOperationException("This field is no longer editable. Your text is in History.");
+        if (own != null) { Validate(); return now.State; }
+        FieldState.RequirePaste(State, now.State);
+        return now.State;
+    }
     internal readonly record struct Payload(string Text, string? Rtf, string Expected);
     /// The text to write and the field's expected text afterwards (one rule: InsertionSpacing.Prepare; W3: no space next
     /// to an empty editor's placeholder, and then the words are all of the field).
@@ -471,9 +481,10 @@ internal sealed class InsertionTarget : IInsertionTarget
         System.Text.RegularExpressions.Regex.Replace(text.Replace("\r\n", "\n").Replace('\r', '\n'), "[ \t]*\n+[ \t]*", " ").Trim();
     async Task<string> Deliver(string text, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf)
     {
-        Validate();
+        if (Win32 || own != null) Validate();
         if (start > before.Length || start + length > before.Length) throw new InvalidOperationException("The text selection could not be checked. Your text is in History.");
         if (EmptyEditor != null) Log("the field began as an empty editor's placeholder");
+        string words = text, readBefore = before; string? richWords = rtf;
         var payload = Prepare(State, text, rtf, EmptyEditor);
         text = payload.Text; rtf = payload.Rtf; string expected = payload.Expected;
         // ValuePattern avoids the clipboard for plain Win32 controls that expose it.
@@ -481,23 +492,30 @@ internal sealed class InsertionTarget : IInsertionTarget
             Log("path=value field " + InsertionLog.Length(before) + " -> expected " + InsertionLog.Length(expected));
             bool applied = ApplyPlainValue(element, (ValuePattern)value, expected, start + text.Length, ValidateFocus);
             Log(applied ? "confirmed" : "not confirmed: field reads " + InsertionLog.Length(Read()));
+            if (applied) Landing?.Invoke(true);
             return applied ? "Inserted" : Unmatched(before, Read());
         }
         // Typed keystrokes turn a line break into Enter, which sends the message in chat apps and
         // web forms: only Win32 controls, or text without a line break, are typed. The rest is pasted.
         bool typeable = TypingSafe(Win32, text);
-        if (rtf == null && !keepClipboard && typeable) return await TypeUnicode(text, expected, cancel);
+        if (rtf == null && !keepClipboard && typeable && Win32) return await TypeUnicode(text, expected, cancel);
         ClipboardLease lease;
         try { lease = new ClipboardLease(clipboardOwner, !keepClipboard); }
         catch (InvalidOperationException error) when (!keepClipboard && typeable) {
             // Unsupported clipboard formats never block plain dictation or change the clipboard.
             Log("clipboard not saved (" + error.Message + "); typing instead");
+            Validate();
             string fallback = await TypeUnicode(text, expected, cancel);
             return fallback == "Inserted" && rtf != null ? PlainOnly : fallback;
         }
         bool busy = false; IntPtr app = control != IntPtr.Zero ? control : foreground;
         return await Paste(lease, text, rtf, keepClipboard, "path=clipboard keep=" + keepClipboard + " rich=" + (rtf != null) + " field " + InsertionLog.Length(before) + " -> expected " + InsertionLog.Length(expected),
-            async () => { var (status, late) = await Confirm(expected, ReadBack.PasteMs, pasted: true); busy = late; return status; }, () => busy, () => Answers(app, ClipboardReturn.AskWaitMs), cancel);
+            async () => { var (status, late) = await Confirm(expected, ReadBack.PasteMs, pasted: true, beforeText: readBefore); busy = late; return status; }, () => busy, () => Answers(app, ClipboardReturn.AskWaitMs), cancel, !Win32 && own == null ? () => {
+                var current = ValidatePaste(); readBefore = current.Text;
+                var latest = Prepare(current, words, richWords);
+                expected = latest.Expected;
+                return latest;
+            } : null);
     }
     /// The one paste: checks before and after the clipboard is set, Ctrl+V, the result's own check, then the
     /// person's clipboard back (one rule: ClipboardReturn): kept words when they asked for them; when `keepOurs`
@@ -506,19 +524,23 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// sequence number the clipboard had when pFlow's words went on (after "restored": when the person's copy went back).
     /// The live checks log there who changed and who held the clipboard. Never set by the app.
     internal static Action<string, uint>? ClipboardStep { get; set; }
-    async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, Func<bool> answers, CancellationToken cancel)
+    async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, Func<bool> answers, CancellationToken cancel, Func<Payload>? refresh = null)
     {
         using var clipboardLifetime = lease;
-        Validate(); cancel.ThrowIfCancellationRequested();
+        if (refresh == null) Validate(); cancel.ThrowIfCancellationRequested();
         try {
             Log(log);
             // The clipboard first (it may wait for a busy clipboard), then every check, then Ctrl+V with no wait between.
             lease.Put(text, rtf);
             ClipboardStep?.Invoke("put", lease.InstalledSequence);
-            Validate(); cancel.ThrowIfCancellationRequested();
+            if (refresh != null) {
+                var latest = refresh();
+                if (latest.Text != text || latest.Rtf != rtf) lease.Put(latest.Text, latest.Rtf);
+            } else Validate();
+            cancel.ThrowIfCancellationRequested();
             ClipboardStep?.Invoke("checked", lease.InstalledSequence);
             Ready(keys: false);
-            lease.DispatchPaste();
+            lease.DispatchPaste(); Landing?.Invoke(false);
             ClipboardStep?.Invoke("pasted", lease.InstalledSequence);
             // Do not retry an uncertain paste. Restoration does not shorten when cancellation arrives.
             return await confirm();
@@ -559,7 +581,7 @@ internal sealed class InsertionTarget : IInsertionTarget
                 // Each look is bounded (WeakField's deadline); so is the whole wait.
                 while (clock.ElapsedMilliseconds < ReadBack.PasteMs) {
                     await Task.Delay(50); now = field.Shown();
-                    if (now != null && ShownText.Landed(shownBefore, now, expected)) { Log("confirmed in what the app shows after " + clock.ElapsedMilliseconds + " ms"); return "Inserted"; }
+                    if (now != null && ShownText.Landed(shownBefore, now, expected)) { Landing?.Invoke(true); Log("confirmed in what the app shows after " + clock.ElapsedMilliseconds + " ms"); return "Inserted"; }
                 }
                 Log("not confirmed after " + clock.ElapsedMilliseconds + " ms: app shows " + InsertionLog.Length(now ?? "") + ", before " + InsertionLog.Length(shownBefore));
                 return now != null && shownBefore.Length > 0 && ShownText.Plain(now) == ShownText.Plain(shownBefore) ? NothingLanded : Unconfirmed;
@@ -648,12 +670,13 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// 50 ms for up to `limitMs`). A field that reads exactly as before in an app that still answers took
     /// nothing; one whose app stopped answering may still take it: a paste then keeps pFlow's words on the
     /// clipboard (`Busy`), so a late paste is still the words, and no card offers them again.
-    async Task<(string Status, bool Busy)> Confirm(string expected, int limitMs, bool pasted)
+    async Task<(string Status, bool Busy)> Confirm(string expected, int limitMs, bool pasted, string? beforeText = null)
     {
-        var check = await ReadBack.Wait(() => TryReadText(element), before, expected, limitMs, () => WeakField.Responding(control != IntPtr.Zero ? control : foreground, ReadBack.AnswerMs),
+        var check = await ReadBack.Wait(() => TryReadText(element), beforeText ?? before, expected, limitMs, () => WeakField.Responding(control != IntPtr.Zero ? control : foreground, ReadBack.AnswerMs),
             emptyEditor: EmptyEditor != null, hidden: hidden);
         switch (check.Outcome) {
             case ReadBack.Outcome.Landed:
+                Landing?.Invoke(true);
                 Log("confirmed (" + check.How + ") after " + check.Ms + " ms"); return ("Inserted", false);
             case ReadBack.Outcome.Busy:
                 Log("not shown after " + check.Ms + " ms and the app did not answer" + (pasted ? "; pFlow's words stay on the clipboard" : "; the keys may still arrive"));

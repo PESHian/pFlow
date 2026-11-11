@@ -426,7 +426,7 @@ internal static class LiveTextChecks
     {
         var request = LiveWorkerProtocol.EncodeRequest(3, 4, "es", new float[] { .5f, -.25f });
         Check("live request carries its magic, version, take and window", BinaryPrimitives.ReadUInt32LittleEndian(request) == 0x31534650
-            && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(4)) == LiveWorkerProtocol.Version && LiveWorkerProtocol.Version == 4 && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(8)) == 3 && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(12)) == 4);
+            && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(4)) == LiveWorkerProtocol.Version && LiveWorkerProtocol.Version == 5 && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(8)) == 3 && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(12)) == 4);
         Check("live request carries the language and samples exactly", request.Length == 20 + 2 + 4 + 8 && Encoding.UTF8.GetString(request, 20, 2) == "es"
             && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(22)) == 2 && BinaryPrimitives.ReadSingleLittleEndian(request.AsSpan(26)) == .5f);
         Check("cancel frame names its window", LiveWorkerProtocol.EncodeCancel(3, 4).SequenceEqual(Reply(0x31434650, LiveWorkerProtocol.Version, 3, 4, _ => { })));

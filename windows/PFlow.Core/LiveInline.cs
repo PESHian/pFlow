@@ -181,17 +181,17 @@ public sealed class LiveInlineOwnership
         if (state.App != app) return LiveStop.App;
         if (state.Element != LiveFieldState.Target) return LiveStop.Focus;
         if (state.Secure) return LiveStop.Secure;
-        if (state.Value == null || !string.Equals(state.Value, ExpectedValue, StringComparison.Ordinal)) return LiveStop.Text;
+        if (state.Value == null || ReadBack.Shows(state.Value, ExpectedValue) == null) return LiveStop.Text;
         if (state.Selection != Caret) return LiveStop.Caret;
         return null;
     }
 
     /// A new whole transcript arrived. Returns the one write to make, if any.
-    public LiveStep Update(string transcript, LiveFieldState state)
+    public LiveStep Update(string transcript, LiveFieldState state, bool committed = false)
     {
         if (Stopped != null || pending != null) return LiveStep.None;
         if (Check(state) is LiveStop reason) return Stop(reason);
-        string words = LiveStableText.Agreed(previous, transcript);
+        string words = committed ? transcript.Trim() : LiveStableText.Agreed(previous, transcript);
         previous = transcript;
         string spoken = transcript.Trim();
         // Keep what is typed while the newest words still begin with it,
@@ -233,7 +233,7 @@ public sealed class LiveInlineOwnership
         string expected = before + owned + after;
         lastWrite = (expected, caret);
         if (!accepted || !state.Trusted || state.App != app || state.Element != LiveFieldState.Target || state.Secure
-            || !string.Equals(state.Value, expected, StringComparison.Ordinal) || state.Selection != caret) return Stop(LiveStop.Uncertain);
+            || ReadBack.Shows(state.Value ?? "", expected) == null || state.Selection != caret) return Stop(LiveStop.Uncertain);
         Owned = owned; typedWords = words; Caret = caret;
         return LiveStep.None;
     }
@@ -247,7 +247,10 @@ public sealed class LiveInlineOwnership
     /// around them stay outside: the finished text replaces the words and keeps that spacing. Null otherwise.
     public TextSpan? OwnSpan(LiveFieldState state)
     {
-        if (pending != null || Stopped is LiveStop stopped && stopped != LiveStop.Revised || Check(state) != null || Original.Length != 0) return null;
+        if (pending != null || Stopped is LiveStop.Uncertain or LiveStop.App or LiveStop.Focus or LiveStop.Secure or LiveStop.Permission
+            || Original.Length != 0 || !state.Trusted || state.Secure || state.App != app || state.Element != LiveFieldState.Target
+            || state.Selection != Caret || state.Value is not string value || Original.Start + Owned.Length > value.Length
+            || ReadBack.Shows(value.Substring(Original.Start, Owned.Length), Owned) == null) return null;
         int lead = Owned.Length - Owned.TrimStart().Length, words = Owned.Trim().Length;
         return words == 0 ? null : new TextSpan(Original.Start + lead, words);
     }
@@ -377,7 +380,9 @@ public sealed class LiveInlineSession
     public bool RecheckHeld() { if (HeldBack && field.ReadyToWrite) HeldBack = false; return HeldBack; }
 
     /// Applies the newest transcript. Returns the reason when typing stops now.
-    public LiveStop? Update(string transcript)
+    public LiveStop? UpdateCommitted(string transcript, string committed) => Update(field.AppendOnly ? committed : transcript, committed: field.AppendOnly);
+
+    public LiveStop? Update(string transcript, bool committed = false)
     {
         // Once typing has stopped for the take, the field is not read again.
         if (ownership.Stopped != null) return null;
@@ -388,7 +393,7 @@ public sealed class LiveInlineSession
         }
         HeldBack = false;
         var state = field.State();
-        var step = ownership.Update(LineBreaks(transcript), state);
+        var step = ownership.Update(LineBreaks(transcript), state, committed: committed && field.AppendOnly);
         if (step is LiveStep.Nothing) Recorder.Detail("typing.none", new DiagField("words", DiagnosticRecorder.Words(transcript)));
         // Append-only: a write that would change pFlow's own typed words ends live typing instead; no key is sent.
         if (field.AppendOnly && step is LiveStep.Write revision && (revision.Range.Length > 0 || revision.Select != null)) step = ownership.Halt(LiveStop.Revised);
@@ -416,7 +421,7 @@ public sealed class LiveInlineSession
                 Recorder.Event("typing.final", new DiagField("result", "left"), new DiagField("stop", "selection not confirmed"), new DiagField("mode", "replace own words"));
                 return (LiveFinal.Left, LiveStop.Uncertain);
             }
-            selected = true; Selection = new OwnedWords(span.Start, ownership.Owned.Trim()) { PersonActed = field.PersonActedSinceSelect };
+            selected = true; Selection = new OwnedWords(span.Start, now.Value!.Substring(span.Start, span.Length)) { PersonActed = field.PersonActedSinceSelect };
             Recorder.Event("typing.final", new DiagField("result", "Replace"), new DiagField("mode", "replace own words"), new DiagField("selected", span.Length), new DiagField("chars", text.Length));
             return (LiveFinal.Replace, null);
         }
@@ -518,6 +523,9 @@ public sealed class LiveInlineSlot
 
     public LiveStop? Reconcile(string session, string transcript) =>
         current is { } live && live.Id == session ? live.Update(transcript) : null;
+
+    public LiveStop? ReconcileCommitted(string session, string transcript, string committed) =>
+        current is { } live && live.Id == session ? live.UpdateCommitted(transcript, committed) : null;
 
     public (LiveFinal Result, LiveStop? Stop) Finalize(string session, string text)
     {

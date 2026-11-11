@@ -18,6 +18,7 @@ internal static partial class Program
 
     sealed class TakeReport
     {
+        public Func<CancellationToken, Task<string?>>? FinishedPieces;
         public string Name = "", Mode = "";
         public double AudioMs, AudioEndMs, StopMs, FinalMs, CpuSeconds, FirstUpdateMs = -1, FailedAtMs = -1, TooSlowAtMs = -1, FirstWindowLateMs = -1;
         public int UpdatesBeforeEnd, Windows;
@@ -40,7 +41,7 @@ internal static partial class Program
     /// recorder's 100 ms blocks arrive in real time, live windows go to the warm
     /// worker, stop drains live work, then the normal whole-recording pass runs.
     static async Task<TakeReport> FeedTake(string name, string audio, string mode, bool continuous, Whisper whisper, StateStore store, LivePreview preview,
-        Capsule capsule, Func<TakeReport, LiveRecognizer?, Task>? during = null, Action? eachBlock = null, Action<string>? typed = null, TimeSpan? windowLimit = null)
+        Capsule capsule, Func<TakeReport, LiveRecognizer?, Task>? during = null, Action? eachBlock = null, Action<string, string>? typed = null, TimeSpan? windowLimit = null, bool showCard = true)
     {
         var report = new TakeReport { Name = name, Mode = LiveTextModes.Resolve(mode) };
         var trigger = new PFlow.Core.Trigger();
@@ -49,7 +50,7 @@ internal static partial class Program
         var pcm = Pcm(Path.Combine(root, audio)); report.AudioMs = pcm.Length / 32.0;
         var reconciler = new LiveTranscriptReconciler(); var clock = new Stopwatch();
         LiveRecognizer? live = null; int requestsBefore = whisper.LiveRequests;
-        if (LiveTextModes.ShowsPreview(report.Mode)) {
+        {
             LiveRecognizer recognizer = null!;
             recognizer = new LiveRecognizer((uint)Random.Shared.Next(1, int.MaxValue), whisper, "en",
                 update => preview.Dispatcher.InvokeAsync(() => {
@@ -57,17 +58,17 @@ internal static partial class Program
                     long? accepted = reconciler.LastSequence; bool changed = reconciler.Apply(update);
                     if (reconciler.LastSequence == accepted) return;
                     if (changed) {
-                        preview.ShowText(reconciler.Text); preview.Reveal(capsule.Handle);
+                        preview.ShowText(reconciler.Text); if (showCard) preview.Reveal(capsule.Handle);
                         report.Updates.Add((clock.Elapsed.TotalMilliseconds, reconciler.Text));
                     }
-                    typed?.Invoke(reconciler.Text);
+                    typed?.Invoke(reconciler.Text, update.Committed);
                 }),
                 () => preview.Dispatcher.InvokeAsync(() => { report.FailedAtMs = clock.Elapsed.TotalMilliseconds; preview.SetNote("Live words stopped"); }),
-                onTooSlow: () => preview.Dispatcher.InvokeAsync(() => { report.TooSlowAtMs = clock.Elapsed.TotalMilliseconds; preview.SetNote(LiveTake.TooSlowNote); }), windowLimit: windowLimit);
+                onTooSlow: () => preview.Dispatcher.InvokeAsync(() => { report.TooSlowAtMs = clock.Elapsed.TotalMilliseconds; preview.SetNote(LiveTake.TooSlowNote); }), windowLimit: windowLimit, vocabulary: store.Preferences.DictionaryTerms, liveEnabled: LiveTextModes.ShowsPreview(report.Mode));
             live = recognizer; reconciler.Begin(recognizer.SessionName); preview.Begin();
         }
         capsule.Set(continuous ? PFlow.Core.Phase.Continuous : PFlow.Core.Phase.Recording);
-        if (live != null) preview.Reveal(capsule.Handle);
+        if (showCard && LiveTextModes.ShowsPreview(report.Mode)) preview.Reveal(capsule.Handle);
         int? worker = whisper.WorkerId; var cpuApp = Process.GetCurrentProcess().TotalProcessorTime; var cpuWorker = Cpu(worker);
         clock.Start(); live?.Start(); double sampled = 0;
         for (int at = 0; at < pcm.Length; at += 3200) {
@@ -91,7 +92,8 @@ internal static partial class Program
         report.LiveWords = live != null ? await live.Stop() : "";
         report.StopMs = stop.Elapsed.TotalMilliseconds; report.Windows = live?.Session.Inferences ?? 0; report.FirstWindowLateMs = live?.Session.FirstWindowLateMs ?? -1;
         report.CpuSeconds = (Process.GetCurrentProcess().TotalProcessorTime - cpuApp + (whisper.WorkerId == worker ? Cpu(worker) - cpuWorker : TimeSpan.Zero)).TotalSeconds;
-        if (live == null) Check(name + " Off sends no live windows", whisper.LiveRequests == requestsBefore && report.Updates.Count == 0 && !preview.IsVisible);
+        if (report.Mode == LiveTextModes.Off) Check(name + " Off sends no live windows", whisper.LiveRequests == requestsBefore && report.Updates.Count == 0 && !preview.IsVisible);
+        report.FinishedPieces = token => live!.FinishedText(pcm.Length / 2, token);
         return report;
     }
 

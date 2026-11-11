@@ -3,6 +3,16 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 
 if (args.Contains("--updates-network-only")) { await UpdateChecks.Network(); return; }
+if (args.Contains("--paste-only")) { PasteRuleChecks.Run(); return; }
+if (args.Length == 2 && args[0] == "--cut-pcm") {
+    var planner = new FinishedPiecePlanner(); var cuts = new List<long>(); byte[] pcm = File.ReadAllBytes(args[1]);
+    for (int at = 0; at < pcm.Length; at += 3200) {
+        planner.Append(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(pcm.AsSpan(at, Math.Min(3200, pcm.Length - at))));
+        while (planner.Next() is { } piece) cuts.Add(piece.End);
+    }
+    Console.WriteLine(JsonSerializer.Serialize(cuts)); return;
+}
+if (args.Contains("--w030-only")) { Windows030Checks.Run(); return; }
 if (args.Contains("--capture-only")) { KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
 if (args.Contains("--learn-keys-only")) { HotkeyChecks.Run(); KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
 if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); LiveInlineChecks.Run(); await WordsShownChecks.Run(); SpeechChecks.Run(); InstalledChecks.Run(); return; }
@@ -14,6 +24,7 @@ if (args.Contains("--w11c-only")) { TakeStartChecks.Run(); return; }
 if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideChecks.Run(); return; }
 if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); return; }
 if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
+Windows030Checks.Run();
 UpdateChecks.Run();
 if (!args.Contains("--hotkeys-only")) await UpdateChecks.Network();
 if (args.Contains("--updates-only")) return;

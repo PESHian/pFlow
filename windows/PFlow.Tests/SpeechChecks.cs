@@ -30,9 +30,9 @@ internal static class SpeechChecks
               && BitConverter.ToUInt32(hello, 12) == 13 && main == "C:\\m\\main.bin" && BitConverter.ToUInt32(hello, 29) == 13 && live == "C:\\m\\live.bin");
           var alone = LiveWorkerProtocol.EncodeHello(7, 4, "C:\\m\\main.bin", null);
           Check("without a live model the hello sends an empty live path, so the worker keeps live windows on the main model", alone.Length == 16 + 13 + 4 && BitConverter.ToUInt32(alone, 29) == 0);
-          Check("the live protocol version moved to 4 with the two-model hello", LiveWorkerProtocol.Version == 4); }
-        Check("the finished-text pass keeps the 0.1.15 thread count: all but one logical processor, 1 to 8",
-            SpeechThreads.Final(1) == 1 && SpeechThreads.Final(2) == 1 && SpeechThreads.Final(4) == 3 && SpeechThreads.Final(8) == 7 && SpeechThreads.Final(24) == 8);
+          Check("the live protocol version moved to 4 with the two-model hello", LiveWorkerProtocol.Version == 5); }
+        Check("the finished-text pass leaves two processors free from eight up, capped at eight",
+            SpeechThreads.Final(1) == 1 && SpeechThreads.Final(2) == 1 && SpeechThreads.Final(4) == 3 && SpeechThreads.Final(8) == 6 && SpeechThreads.Final(24) == 8);
         Check("live windows get half the logical processors, 1 to 4",
             SpeechThreads.Live(1) == 1 && SpeechThreads.Live(2) == 1 && SpeechThreads.Live(4) == 2 && SpeechThreads.Live(6) == 3 && SpeechThreads.Live(8) == 4 && SpeechThreads.Live(32) == 4);
         Check("live never uses more threads than the final pass on any machine",
@@ -42,6 +42,13 @@ internal static class SpeechChecks
             && SpeechEngine.Choose(true, false, _ => true) == "pflow-whisper.exe"
             && SpeechEngine.Choose(false, true, _ => true) == "pflow-whisper.exe"
             && SpeechEngine.Choose(true, true, name => name == "pflow-whisper.exe") == "pflow-whisper.exe");
+        Check("AVX middle worker and every missing-file fallback", SpeechEngine.Choose(true, false, true, _ => true) == SpeechEngine.Avx
+            && SpeechEngine.Choose(true, true, true, n => n != SpeechEngine.Avx2) == SpeechEngine.Avx
+            && SpeechEngine.Choose(true, true, true, _ => false) == SpeechEngine.Baseline
+            && SpeechEngine.Choose(false, true, true, _ => true) == SpeechEngine.Baseline
+            && SpeechEngine.Choose(true, false, false, _ => true) == SpeechEngine.Baseline
+            && SpeechEngine.Describe("X64", SpeechEngine.Avx) == "x64, speech engine (AVX + F16C)");
+        Check("headroom at the boundary", SpeechThreads.Final(7) == 6 && SpeechThreads.Final(9) == 7 && SpeechThreads.Final(10) == 8);
         Console.WriteLine($"{passed} speech worker checks passed.");
     }
 }

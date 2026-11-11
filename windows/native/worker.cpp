@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -25,10 +26,12 @@
 #include <thread>
 #include <vector>
 #include <fcntl.h>
+#ifdef _WIN32
 #include <io.h>
+#endif
 
-constexpr uint32_t kHello = 0x32574650, kWhole = 0x31514650, kLive = 0x31534650, kCancel = 0x31434650; // PFW2 PFQ1 PFS1 PFC1
-constexpr uint32_t kVersion = 4, kLiveResult = 4, kLiveError = 5, kProgress = 6;
+constexpr uint32_t kHello = 0x32574650, kWhole = 0x31514650, kPiece = 0x32514650, kLive = 0x31534650, kCancel = 0x31434650; // PFW2 PFQ1 PFS1 PFC1
+constexpr uint32_t kVersion = 5, kLiveResult = 4, kLiveError = 5, kProgress = 6;
 constexpr uint32_t kMaxLiveSamples = 30 * 16000, kMaxSegments = 512;
 // The finished-text audio context: all samples fit, with at least two seconds of padding; long
 // clips keep the full 30 s window. W025 measured the Mac's full context against this on the
@@ -94,6 +97,14 @@ static void read_requests() {
             }
             Job job; job.kind = magic;
             if (magic == kWhole) { job.audio = text(32768); job.language = text(64); job.prompt = text(8192); }
+            else if (magic == kPiece) {
+                if (number() != kVersion) std::_Exit(2);
+                job.language = text(64); job.prompt = text(8192);
+                auto count = number();
+                if (count == 0 || count > kMaxLiveSamples) std::_Exit(2);
+                job.samples.resize(count); need(job.samples.data(), count * sizeof(float));
+                for (float sample : job.samples) if (!std::isfinite(sample) || sample < -1 || sample > 1) std::_Exit(2);
+            }
             else if (magic == kLive) {
                 if (number() != kVersion) std::_Exit(2);
                 job.session = number(); job.sequence = number(); job.language = text(64);
@@ -201,12 +212,19 @@ static void transcribe_file(whisper_context * ctx, int threads, const Job & job)
     if (language.empty() || language == "auto" || whisper_lang_id(language.c_str()) < 0) {
         put(3); put(std::string("Choose a supported speech language in Settings.")); fflush(stdout); return;
     }
-    std::vector<float> samples; std::vector<std::vector<float>> stereo;
+    std::vector<float> samples = job.samples; std::vector<std::vector<float>> stereo;
+    if (job.kind != kPiece) {
     std::ifstream recording(std::filesystem::u8path(audio), std::ios::binary | std::ios::ate);
     std::vector<char> bytes;
     if (recording) { auto size = recording.tellg(); if (size > 0 && size <= 512 * 1024 * 1024) { bytes.resize(static_cast<size_t>(size)); recording.seekg(0); if (!recording.read(bytes.data(), size)) bytes.clear(); } }
     if (bytes.empty() || !read_audio_data(bytes.data(), bytes.size(), samples, stereo, false) || samples.empty()) {
         put(3); put(std::string("The recording could not be read.")); fflush(stdout); return;
+    }
+    }
+    // A tail can be digital silence after the last cut. Still reply to its request,
+    // but do not let the decoder invent a word such as "you" from all-zero PCM.
+    if (job.kind == kPiece && std::all_of(samples.begin(), samples.end(), [](float sample) { return sample == 0.0f; })) {
+        put(2); put(std::string()); metric(0); metric(0); metric(0); put(0); fflush(stdout); return;
     }
     // Greedy, best of 1, as 0.1.24 shipped. The Mac app decodes with beam search 5 / best of 5 and
     // the full audio context; W025 measured both on the fictional speed fixtures (ledger): the same
@@ -219,7 +237,7 @@ static void transcribe_file(whisper_context * ctx, int threads, const Job & job)
     params.language = language.c_str(); params.detect_language = false;
     params.print_special = params.print_progress = params.print_realtime = params.print_timestamps = false;
     params.initial_prompt = prompt.c_str();
-    params.audio_ctx = PFLOW_FINAL_AUDIO_CTX(samples.size());
+    params.audio_ctx = job.kind == kPiece ? 0 : PFLOW_FINAL_AUDIO_CTX(samples.size());
     params.abort_callback = progress_beat;
     auto start = Clock::now(); last_progress = start;
     whisper_state * state = final_state_for(ctx, params.audio_ctx);
@@ -251,7 +269,9 @@ static Context load_model(const std::string & path, const char ** failure) {
 }
 
 int main() {
+    #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY); _setmode(_fileno(stdout), _O_BINARY);
+    #endif
     whisper_log_set(quiet, nullptr);
     try {
         if (number() != kHello) return 2; // PFW2, protocol version 4.

@@ -9,23 +9,27 @@ internal sealed class KeyboardHook : IDisposable
     readonly Func<uint, bool> held;
     readonly Func<bool> altGr;
     IntPtr hook;
+    readonly object sync = new();
+    int disposed;
+    readonly Thread thread;
+    System.Windows.Threading.Dispatcher hookDispatcher = null!;
     KeyCapture? capture;
     long lastControlTime = long.MinValue;
     uint lastDown;
     // Left Ctrl chosen: what its press started, held back until the next key event (at most 20 ms), see ProcessKey.
     TriggerAction heldBack;
-    long heldBackAt;
+    long heldBackAt, heldBackSeen;
     System.Windows.Threading.DispatcherTimer? heldBackTimer;
-    public bool Enabled { get => router.Enabled; set {
+    public bool Enabled { get { lock (sync) return router.Enabled; } set { lock (sync) {
         if (value != router.Enabled) CancelKeyCapture();
         // A start still held back was never posted, so neither is its cancel.
         bool unseen = heldBack != TriggerAction.None; DropHeldBack();
         var action = router.SetEnabled(value); if (!(unseen && action == TriggerAction.Cancel)) Post(action);
-    } }
-    public string ActivationKey => router.Selected.Id;
-    public bool Capturing => capture != null && !capture.Drained;
-    public bool CanRebind => router.CanRebind && (capture == null || capture.Drained);
-    public void SelectActivationKey(string id) { if (!CanRebind) throw new InvalidOperationException("Release the keys and finish key selection first."); router.Select(id); }
+    } } }
+    public string ActivationKey { get { lock (sync) return router.Selected.Id; } }
+    public bool Capturing { get { lock (sync) return capture != null && !capture.Drained; } }
+    public bool CanRebind { get { lock (sync) return router.CanRebind && (capture == null || capture.Drained); } }
+    public void SelectActivationKey(string id) { lock (sync) { if (!CanRebind) throw new InvalidOperationException("Release the keys and finish key selection first."); router.Select(id); } }
     /// A keyboard layout on this PC types with Right Alt (AltGr): Right Alt is then neither offered nor learned (ActivationKeys.Refusal).
     public bool LayoutHasAltGr => altGr();
     /// Test seam: input a program sends with this extra-info tag counts as the person's (the live checks cannot make
@@ -44,20 +48,29 @@ internal sealed class KeyboardHook : IDisposable
     {
         this.action = action; callback = OnKey; router = new(activationKey);
         this.replay = replay ?? Native.Send; this.held = held ?? (key => Native.GetAsyncKeyState((int)key) < 0); this.altGr = altGr ?? KeyboardLayouts.HasAltGr;
-        hook = Native.SetWindowsHookEx(13, callback, Native.GetModuleHandle(null), 0);
+        using var ready = new ManualResetEventSlim();
+        thread = new Thread(() => {
+            hookDispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            hook = Native.SetWindowsHookEx(13, callback, Native.GetModuleHandle(null), 0);
+            ready.Set();
+            if (hook == IntPtr.Zero) return;
+            try { System.Windows.Threading.Dispatcher.Run(); }
+            finally { lock (sync) { DropHeldBack(); Native.UnhookWindowsHookEx(hook); hook = IntPtr.Zero; } }
+        }) { IsBackground = true, Name = "pFlow dictation keys" };
+        thread.SetApartmentState(ApartmentState.STA); thread.Start(); ready.Wait();
         if (hook == IntPtr.Zero) throw new InvalidOperationException("Windows could not start the dictation key listener.");
     }
     public KeyCapture BeginKeyCapture()
-    {
+    { lock (sync) {
         if (!CanRebind) throw new InvalidOperationException("Finish or cancel dictation and release its key first.");
         capture = new KeyCapture(Enumerable.Range(8,248).Select(x => (uint)x).Where(key => ActivationKeys.IsKey(key) && held(key)), altGr());
         return capture;
-    }
+     } }
     public void CancelKeyCapture()
-    {
+    { lock (sync) {
         if (capture is { } current && current.Cancel()) Report(current,null,"Key selection canceled.");
         if (capture?.Drained == true) capture = null;
-    }
+     } }
     void Report(KeyCapture owner, ActivationKey? key, string? issue) => Application.Current.Dispatcher.BeginInvoke(() => KeyCaptured?.Invoke(owner,key,issue));
     void Post(TriggerAction value, long at = 0, long seen = 0)
     {
@@ -90,8 +103,10 @@ internal sealed class KeyboardHook : IDisposable
         0x10 => (key.Scan & 255) == 0x36 ? 0xA1u : 0xA0u,
         _ => key.Vk
     };
+    internal static Action<uint, long>? KeySeen { get; set; }
     internal bool ProcessKey(Native.HookKey key, bool down, long time)
-    {
+    { lock (sync) {
+        KeySeen?.Invoke(key.Vk, time);
         bool injected = (key.Flags & 0x10) != 0 && !(PersonTag != 0 && key.Extra == PersonTag), extended = (key.Flags & 1) != 0;
         uint code = Normalize(key), scan = key.Scan & 255;
         long stamp = key.Time == 0 ? time : key.Time;
@@ -110,9 +125,9 @@ internal sealed class KeyboardHook : IDisposable
         // Where the mark is missing, a Left Ctrl press that starts a take is held back until this next event: a Right Alt
         // with that Ctrl's timestamp makes it AltGr's after all, so neither the start nor the cancel it brings is posted
         // (the router's replay gives Windows the Ctrl back, so the character still types).
-        var waited = heldBack; long waitedAt = heldBackAt; DropHeldBack();
+        var waited = heldBack; long waitedAt = heldBackAt, waitedSeen = heldBackSeen; DropHeldBack();
         bool altGrAfterAll = waited != TriggerAction.None && altGr && !injected;
-        if (!altGrAfterAll) Post(waited, waitedAt);
+        if (!altGrAfterAll) Post(waited, waitedAt, waitedSeen);
         long at = EventTime(key, time);
         var route = router.Process(code,down,injected,time,Held,key.Scan,extended);
         if (route.Replay is { } selected) {
@@ -122,15 +137,15 @@ internal sealed class KeyboardHook : IDisposable
         }
         if (altGrAfterAll && route.Action == TriggerAction.Cancel) return route.Consume;
         if (route.Action is TriggerAction.Start or TriggerAction.Continuous && code == 0xA2 && down && !injected && router.Selected.VirtualKey == 0xA2) {
-            heldBack = route.Action; heldBackAt = at;
-            (heldBackTimer ??= new(TimeSpan.FromMilliseconds(20), System.Windows.Threading.DispatcherPriority.Send, (_, _) => { var action = heldBack; long pressed = heldBackAt; DropHeldBack(); Post(action, pressed); }, Application.Current.Dispatcher)).Start();
+            heldBack = route.Action; heldBackAt = at; heldBackSeen = time;
+            (heldBackTimer ??= new(TimeSpan.FromMilliseconds(20), System.Windows.Threading.DispatcherPriority.Send, (_, _) => { lock (sync) { var action = heldBack; long pressed = heldBackAt, seen = heldBackSeen; DropHeldBack(); Post(action, pressed, seen); } }, hookDispatcher)).Start();
             return route.Consume;
         }
         Post(route.Action, at, time); return route.Consume;
-    }
+     } }
     void DropHeldBack() { heldBack = TriggerAction.None; heldBackTimer?.Stop(); }
     /// The selected activation key, as a low-level hook sees it (InputWatch, on its own thread: reads the selection only).
-    internal bool IsActivationKey(Native.HookKey key) => router.Selected.Matches(Normalize(key), key.Scan & 255, (key.Flags & 1) != 0);
-    public void Reset() { DropHeldBack(); router.Reset(); }
-    public void Dispose() { DropHeldBack(); if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook); hook = IntPtr.Zero; capture = null; }
+    internal bool IsActivationKey(Native.HookKey key) { lock (sync) return router.Selected.Matches(Normalize(key), key.Scan & 255, (key.Flags & 1) != 0); }
+    public void Reset() { lock (sync) { DropHeldBack(); router.Reset(); } }
+    public void Dispose() { if (Interlocked.Exchange(ref disposed, 1) != 0) return; hookDispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Send); if (Thread.CurrentThread != thread) thread.Join(); lock (sync) capture = null; }
 }

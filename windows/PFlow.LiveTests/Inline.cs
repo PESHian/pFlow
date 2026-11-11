@@ -366,7 +366,7 @@ internal static partial class Program
                 int writes = 0; string last = before; var stops = new List<LiveStop>();
                 var report = await FeedTake(take, "latency-long.wav", LiveTextModes.TypeInApp, false, whisper, store, preview, capsule,
                     eachBlock: () => { string now = Read(field); if (now != last) { writes++; last = now; } },
-                    typed: text => { if (slot.Reconcile(take, text) is LiveStop stop) stops.Add(stop); });
+                    typed: (text, committed) => { if (slot.ReconcileCommitted(take, text, committed) is LiveStop stop) stops.Add(stop); });
                 string atEnd = Read(field);
                 Check(take + " words were typed into the field before the narration ended", writes >= 2 && atEnd.Length > before.Length && atEnd.StartsWith(before, StringComparison.Ordinal));
                 Check(take + " typing never stopped", stops.Count == 0);

@@ -70,7 +70,7 @@ internal static partial class Program
         cardsOnly = args.Contains("--cards"); clipboardImageOnly = args.Contains("--clipboard-image"); liveShownOnly = args.Contains("--live-shown"); keysOnly = args.Contains("--keys"); heldOnly = args.Contains("--held"); harnessArgs = args;
         liveTextOnly = args.Contains("--live-text-only"); liveFocusOnly = args.Contains("--live-focus-only"); inlineOnly = args.Contains("--inline-only"); inlineElevatedOnly = args.Contains("--inline-elevated");
         workerSafetyOnly = args.Contains("--worker-safety-only"); extendedLatencyOnly = args.Contains("--extended-latency-only"); insertionLatencyOnly = args.Contains("--insertion-latency-only"); warmLatencyOnly = args.Contains("--warm-latency-only"); speechOnly = args.Contains("--speech-only");
-        if (keysOnly || heldOnly || cardsOnly || clipboardImageOnly || liveShownOnly || writerOnly || imePasteOnly || chromeReplaceOnly || chromeGuardOnly || troubleshootingOnly || placeholdersOnly || diagTakesOnly || chromeLiveOnly || slowLiveOnly || scrollFramesOnly || ownerStateOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        if (args.Contains("--mail030") || keysOnly || heldOnly || cardsOnly || clipboardImageOnly || liveShownOnly || writerOnly || imePasteOnly || chromeReplaceOnly || chromeGuardOnly || troubleshootingOnly || placeholdersOnly || diagTakesOnly || chromeLiveOnly || slowLiveOnly || scrollFramesOnly || ownerStateOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         // W11c: --listen hosts pFlow's own Program as this process's application (Listen.cs).
         if (listenOnly) _ = new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
@@ -180,6 +180,8 @@ internal static partial class Program
         if (chromiumColdOnly) { await ChromiumCold(); return; }
         if (liveTextOnly) { await LiveText(); return; }
         if (liveFocusOnly) { await LiveFocus(); return; }
+        if (harnessArgs.Contains("--hash-restart030")) { await HashRestart030(); return; }
+        if (harnessArgs.Contains("--mail030")) { await FictionalMail(); return; }
         if (inlineOnly) { await Inline(); return; }
         if (scrollFramesOnly) { await ScrollFramesRun(); return; }
         if (ownerStateOnly) { await OwnerState(); return; }
