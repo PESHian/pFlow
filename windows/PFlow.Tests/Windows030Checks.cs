@@ -64,10 +64,12 @@ internal static class Windows030Checks
             short[] speech = Enumerable.Repeat((short)10000, 16000 * 8).ToArray();
             planner.Append(speech); Check("eight seconds of speech alone is not cut", planner.Next() == null);
             planner.Append(new short[7999]); Check("pause shorter than half a second is not cut", planner.Next() == null);
-            planner.Append(new short[1]); var first = planner.Next();
-            Check("half second pause closes the piece", first is { Start: 0 } && first.End == 136000);
-            planner.Append(new short[] { 12345 }); var tail = planner.Tail(136001);
-            Check("tail keeps last sample exactly once", tail is { Start: 136000 } && tail.Samples.Length == 1 && tail.Samples[0] == 12345 / 32768f);
+            planner.Append(new short[1]);
+            Check("half second pause waits for speech", planner.Next() == null);
+            planner.Append(Enumerable.Repeat((short)10000, 1600).ToArray()); var first = planner.Next();
+            Check("speech after half second pause closes the piece", first is { Start: 0 } && first.End == 136000);
+            planner.Append(new short[] { 12345 }); var tail = planner.Tail(137601);
+            Check("tail keeps last sample exactly once", tail is { Start: 136000 } && tail.Samples.Length == 1601 && tail.Samples[^1] == 12345 / 32768f);
             Check("a recording cut before a closed piece falls back", planner.Tail(100) == null);
         }
         {

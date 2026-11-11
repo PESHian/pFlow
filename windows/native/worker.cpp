@@ -207,6 +207,17 @@ static void progress_frame(std::chrono::milliseconds interval) {
 }
 static bool progress_beat(void *) { progress_frame(std::chrono::seconds(1)); return false; }
 
+// Same 30 ms RMS frames and five-frame threshold as LiveAudioGate.HasSpeech.
+static bool has_speech(const std::vector<float> & samples) {
+    int heard = 0;
+    for (size_t at = 0; at < samples.size(); at += 480) {
+        size_t end = std::min(at + 480, samples.size()); float energy = 0;
+        for (size_t i = at; i < end; i++) energy += samples[i] * samples[i];
+        if (std::sqrt(energy / (end - at)) >= 0.01f && ++heard >= 5) return true;
+    }
+    return false;
+}
+
 static void transcribe_file(whisper_context * ctx, int threads, const Job & job) {
     auto & audio = job.audio; auto & language = job.language; auto & prompt = job.prompt;
     if (language.empty() || language == "auto" || whisper_lang_id(language.c_str()) < 0) {
@@ -221,9 +232,8 @@ static void transcribe_file(whisper_context * ctx, int threads, const Job & job)
         put(3); put(std::string("The recording could not be read.")); fflush(stdout); return;
     }
     }
-    // A tail can be digital silence after the last cut. Still reply to its request,
-    // but do not let the decoder invent a word such as "you" from all-zero PCM.
-    if (job.kind == kPiece && std::all_of(samples.begin(), samples.end(), [](float sample) { return sample == 0.0f; })) {
+    // A room-noise-only piece or tail must not reach the decoder.
+    if (job.kind == kPiece && !has_speech(samples)) {
         put(2); put(std::string()); metric(0); metric(0); metric(0); put(0); fflush(stdout); return;
     }
     // Greedy, best of 1, as 0.1.24 shipped. The Mac app decodes with beam search 5 / best of 5 and
