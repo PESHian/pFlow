@@ -17,6 +17,7 @@ public sealed record LiveFieldState(long App, string Element, bool Secure, bool 
 {
     /// The element value while the captured field still has focus.
     public const string Target = "target";
+    public bool EmptyViewAmbiguous { get; init; }
 }
 
 /// Why live typing did not start or stopped for the take. The names match the
@@ -110,6 +111,7 @@ public sealed class LiveInlineOwnership
     public bool Touched { get; private set; }
     string typedWords = "";
     string? previous;
+    (string Owned, string Words, TextSpan Caret)? attempted;
     (string Owned, string Words, TextSpan Caret)? pending;
 
     LiveInlineOwnership(long app, string value, TextSpan selection)
@@ -232,6 +234,7 @@ public sealed class LiveInlineOwnership
         Touched = true;
         string expected = before + owned + after;
         lastWrite = (expected, caret);
+        attempted = written;
         if (!accepted || !state.Trusted || state.App != app || state.Element != LiveFieldState.Target || state.Secure
             || ReadBack.Shows(state.Value ?? "", expected) == null || state.Selection != caret) return Stop(LiveStop.Uncertain);
         Owned = owned; typedWords = words; Caret = caret;
@@ -245,8 +248,23 @@ public sealed class LiveInlineOwnership
     /// The end of a take in an append-only field: pFlow's own words, where they are, in a field still exactly
     /// as pFlow left them (a take stopped only because a word was revised still counts). The spaces pFlow put
     /// around them stay outside: the finished text replaces the words and keeps that spacing. Null otherwise.
-    public TextSpan? OwnSpan(LiveFieldState state)
+    public bool PageRewritten { get; private set; }
+    public TextSpan? OwnSpan(LiveFieldState state, bool personActed = true)
     {
+        // A late read can prove either the attempted write or the last confirmed state.
+        if (Stopped == LiveStop.Uncertain && state.Trusted && !state.Secure && state.App == app && state.Element == LiveFieldState.Target) {
+            if (attempted is { } write && state.Selection == write.Caret && ReadBack.Shows(state.Value ?? "", before + write.Owned + after) != null) {
+                Owned = write.Owned; typedWords = write.Words; Caret = write.Caret; Stopped = null;
+            } else if (!state.EmptyViewAmbiguous && state.Value?.Length == ExpectedValue.Length && state.Selection == Caret && ReadBack.Shows(state.Value ?? "", ExpectedValue) != null) Stopped = null;
+        }
+        // A page rewrite is ours only with a quiet take and both original boundaries intact.
+        if (!personActed && Touched && Original.Length == 0 && state.Trusted && !state.Secure && state.App == app
+            && state.Element == LiveFieldState.Target && state.Value is string changed && state.Selection is { Length: 0 } end
+            && end.Start > Original.Start && end.Start <= changed.Length && changed.StartsWith(before, StringComparison.Ordinal)
+            && changed[end.Start..] == after && !SplitsCharacter(changed, end.Start)) {
+            PageRewritten = state.Selection != Caret || ReadBack.Shows(changed, ExpectedValue) == null;
+            Owned = changed[Original.Start..end.Start]; Caret = end; Stopped = null;
+        }
         if (pending != null || Stopped is LiveStop.Uncertain or LiveStop.App or LiveStop.Focus or LiveStop.Secure or LiveStop.Permission
             || Original.Length != 0 || !state.Trusted || state.Secure || state.App != app || state.Element != LiveFieldState.Target
             || state.Selection != Caret || state.Value is not string value || Original.Start + Owned.Length > value.Length
@@ -323,6 +341,7 @@ public interface ILiveTextField
     /// operation, never with keys or the clipboard.
     bool Replace(TextSpan range, string text);
     bool Select(TextSpan range);
+    bool Select(TextSpan range, bool requireQuiet) => (!requireQuiet || !PersonActedDuringTake()) && Select(range);
     /// The line break the field stores: "\r\n" for an edit control, "\r" for rich edit.
     string LineBreak { get; }
     /// How writes reach the field, for the diagnostic report.
@@ -339,6 +358,8 @@ public interface ILiveTextField
     /// After Select: whether the person pressed a key or a mouse button since (OwnedWords.PersonActed). Asked once,
     /// right before the first key; asking ends the watch. A field that does not watch cannot say: true.
     bool PersonActedSinceSelect() => true;
+    bool PersonActedDuringTake() => true;
+    void EndTakeTracking() { }
 }
 
 /// Replace: pFlow's own typed words are selected (no keys) for the finished text to go over them the normal,
@@ -369,11 +390,13 @@ public sealed class LiveInlineSession
         Recorder.Event("typing.begin", new DiagField("result", refused?.ToString() ?? "started"), new DiagField("why", detail), new DiagField("method", field.Method),
             new DiagField("textRead", state.Value != null), new DiagField("textLength", state.Value?.Length ?? -1), new DiagField("selection", state.Selection is TextSpan s ? s.Start + "+" + s.Length : "-"),
             new DiagField("sameField", state.Element == LiveFieldState.Target), new DiagField("trusted", state.Trusted), new DiagField("password", state.Secure));
-        return ownership == null ? null : new LiveInlineSession(id, field, ownership);
+        if (ownership == null) { field.EndTakeTracking(); return null; }
+        return new LiveInlineSession(id, field, ownership);
     }
 
     public LiveStop? Stopped => ownership.Stopped;
     public bool Touched => ownership.Touched;
+    public void EndTakeTracking() => field.EndTakeTracking();
     /// W10: the last update was held back because a key is held (nothing written, typing goes on).
     public bool HeldBack { get; private set; }
     /// Fix round 1: asks the field again, between updates, whether the key is still held; false once it is up.
@@ -402,12 +425,17 @@ public sealed class LiveInlineSession
 
     public (LiveFinal Result, LiveStop? Stop) Finalize(string text)
     {
+        try { return Finish(text); } finally { field.EndTakeTracking(); }
+    }
+    (LiveFinal Result, LiveStop? Stop) Finish(string text)
+    {
         if (ownership.Stopped != null && !ownership.Touched) return (LiveFinal.NotTyped, null);
         if (field.AppendOnly) {
             // Nothing typed: the finished text goes in the normal, checked way.
             if (!ownership.Touched) return (LiveFinal.NotTyped, null);
             var now = field.State();
-            if (ownership.OwnSpan(now) is not TextSpan span) {
+            if (ownership.OwnSpan(now, field.PersonActedDuringTake()) is not TextSpan span) {
+                if (ownership.Stopped == null && ownership.Owned.Length == 0 && ownership.Check(now) == null) return (LiveFinal.NotTyped, null);
                 if (AlreadyFinished(text, now) is string done) return Done(done);
                 var reason = ownership.Stopped is LiveStop s && s != LiveStop.Revised ? s : ownership.Check(now) ?? LiveStop.Uncertain;
                 Recorder.Event("typing.final", new DiagField("result", "left"), new DiagField("stop", reason.ToString()), new DiagField("mode", "replace own words"));
@@ -415,7 +443,7 @@ public sealed class LiveInlineSession
             }
             if (ownership.Finished(text.Replace("\r\n", "\n").Replace('\r', '\n'))) { Recorder.Event("typing.final", new DiagField("result", "Applied"), new DiagField("mode", "typed words are the finished text")); return (LiveFinal.Applied, null); }
             // pFlow's own words, selected without a key and read back; the caller types or pastes the finished text over them.
-            if (!field.Select(span)) {
+            if (!field.Select(span, ownership.PageRewritten)) {
                 field.Collapse();
                 if (AlreadyFinished(text, field.State()) is string done) return Done(done);
                 Recorder.Event("typing.final", new DiagField("result", "left"), new DiagField("stop", "selection not confirmed"), new DiagField("mode", "replace own words"));
@@ -457,6 +485,7 @@ public sealed class LiveInlineSession
 
     public (LiveCancel Result, LiveStop? Stop) Cancel()
     {
+        field.EndTakeTracking();
         if (!ownership.Touched) return (LiveCancel.NothingTyped, null);
         // Append-only: what pFlow typed is never taken back out with keys; it stays and the person is told.
         if (field.AppendOnly) { Recorder.Event("typing.cancel", new DiagField("result", "left (append only)")); return (LiveCancel.Left, null); }
@@ -510,7 +539,7 @@ public sealed class LiveInlineSlot
     /// As above; `detail` names the check that refused ("ok" when typing starts, "no field" without one).
     public LiveStop? Begin(string id, ILiveTextField? field, out string detail)
     {
-        current = null; detail = "no field";
+        current?.EndTakeTracking(); current = null; detail = "no field";
         if (field == null) return LiveStop.Unsupported;
         current = LiveInlineSession.Begin(id, field, out var refused, out detail);
         return refused;
@@ -547,7 +576,7 @@ public sealed class LiveInlineSlot
     }
 
     /// Ends the take without writing anything more; typed words stay where they are.
-    public void Abandon() => current = null;
+    public void Abandon() { current?.EndTakeTracking(); current = null; }
 }
 
 /// The plain words shown for live typing. Short enough for one line of the preview.

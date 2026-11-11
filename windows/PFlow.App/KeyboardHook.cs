@@ -11,6 +11,7 @@ internal sealed class KeyboardHook : IDisposable
     IntPtr hook;
     readonly object sync = new();
     int disposed;
+    long resetGeneration;
     readonly Thread thread;
     System.Windows.Threading.Dispatcher hookDispatcher = null!;
     KeyCapture? capture;
@@ -75,10 +76,12 @@ internal sealed class KeyboardHook : IDisposable
     void Post(TriggerAction value, long at = 0, long seen = 0)
     {
         if (value == TriggerAction.None) return;
+        long generation = Volatile.Read(ref resetGeneration);
         long now = Environment.TickCount64;
         if (at == 0) at = now;
         if (seen == 0) seen = now;
         Application.Current.Dispatcher.BeginInvoke(() => {
+            if (value != TriggerAction.Cancel && generation != Volatile.Read(ref resetGeneration)) return;
             long outer = ActionTime, outerSeen = ActionSeen; ActionTime = at; ActionSeen = seen;
             try { action(value); } finally { ActionTime = outer; ActionSeen = outerSeen; }
         });
@@ -105,7 +108,19 @@ internal sealed class KeyboardHook : IDisposable
     };
     internal static Action<uint, long>? KeySeen { get; set; }
     internal bool ProcessKey(Native.HookKey key, bool down, long time)
-    { lock (sync) {
+    {
+        ActivationKey? replayKey;
+        bool consume;
+        lock (sync) consume = RouteKey(key, down, time, out replayKey);
+        if (replayKey is { } selected) {
+            try { replay([selected.ScanCode == 0 ? Native.Key((ushort)selected.VirtualKey, extended:selected.Extended) : Native.ScanKey((ushort)selected.ScanCode, selected.Extended)]); }
+            catch (InvalidOperationException) { lock (sync) { router.ReplayFailed(); Post(TriggerAction.Cancel); } return true; }
+        }
+        return consume;
+    }
+    bool RouteKey(Native.HookKey key, bool down, long time, out ActivationKey? replayKey)
+    {
+        replayKey = null;
         KeySeen?.Invoke(key.Vk, time);
         bool injected = (key.Flags & 0x10) != 0 && !(PersonTag != 0 && key.Extra == PersonTag), extended = (key.Flags & 1) != 0;
         uint code = Normalize(key), scan = key.Scan & 255;
@@ -130,11 +145,7 @@ internal sealed class KeyboardHook : IDisposable
         if (!altGrAfterAll) Post(waited, waitedAt, waitedSeen);
         long at = EventTime(key, time);
         var route = router.Process(code,down,injected,time,Held,key.Scan,extended);
-        if (route.Replay is { } selected) {
-            // Replay the original physical scan for learned keys, retaining layout/numpad identity.
-            try { replay([selected.ScanCode == 0 ? Native.Key((ushort)selected.VirtualKey,extended:selected.Extended) : Native.ScanKey((ushort)selected.ScanCode,selected.Extended)]); }
-            catch (InvalidOperationException) { router.ReplayFailed(); Post(TriggerAction.Cancel); return true; }
-        }
+        replayKey = route.Replay;
         if (altGrAfterAll && route.Action == TriggerAction.Cancel) return route.Consume;
         if (route.Action is TriggerAction.Start or TriggerAction.Continuous && code == 0xA2 && down && !injected && router.Selected.VirtualKey == 0xA2) {
             heldBack = route.Action; heldBackAt = at; heldBackSeen = time;
@@ -142,10 +153,10 @@ internal sealed class KeyboardHook : IDisposable
             return route.Consume;
         }
         Post(route.Action, at, time); return route.Consume;
-     } }
+     }
     void DropHeldBack() { heldBack = TriggerAction.None; heldBackTimer?.Stop(); }
     /// The selected activation key, as a low-level hook sees it (InputWatch, on its own thread: reads the selection only).
-    internal bool IsActivationKey(Native.HookKey key) { lock (sync) return router.Selected.Matches(Normalize(key), key.Scan & 255, (key.Flags & 1) != 0); }
-    public void Reset() { lock (sync) { DropHeldBack(); router.Reset(); } }
+    internal bool IsActivationKey(Native.HookKey key) => router.Selected.Matches(Normalize(key), key.Scan & 255, (key.Flags & 1) != 0);
+    public void Reset() { lock (sync) { DropHeldBack(); Interlocked.Increment(ref resetGeneration); router.Reset(); } }
     public void Dispose() { if (Interlocked.Exchange(ref disposed, 1) != 0) return; hookDispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Send); if (Thread.CurrentThread != thread) thread.Join(); lock (sync) capture = null; }
 }

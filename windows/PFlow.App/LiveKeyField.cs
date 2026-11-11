@@ -31,6 +31,20 @@ internal sealed class LiveKeyField : ILiveTextField
     public string LineBreak => " ";
     public string Method => "keys";
     public bool AppendOnly => true;
+    static InputWatch? currentTakeWatch;
+    InputWatch? takeWatch = currentTakeWatch;
+    internal static IDisposable BeginTakeTracking() => new TakeInputScope();
+    sealed class TakeInputScope : IDisposable
+    {
+        readonly InputWatch watch;
+        public TakeInputScope() { currentTakeWatch?.Stop(); currentTakeWatch = watch = InputWatch.Start(0); }
+        public void Dispose() { watch.Stop(); if (ReferenceEquals(currentTakeWatch, watch)) currentTakeWatch = null; }
+    }
+    public bool PersonActedDuringTake() => takeWatch?.ActedSoFar() ?? true;
+    public void EndTakeTracking() => takeWatch = null;
+    string? expectedView;
+    TextSpan expectedCaret;
+    string View(string value, TextSpan? caret) => LiveSuggestion.View(value, caret is TextSpan s ? new TextSpan(s.End, 0) : null, expectedView, expectedCaret);
     public bool ReadyToWrite => !new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }.Any(key => Native.GetAsyncKeyState(key) < 0);
 
     /// Internal for the native checks of Collapse; the app makes one only through Create.
@@ -56,7 +70,7 @@ internal sealed class LiveKeyField : ILiveTextField
             if (why != "ok") return null;
             var field = new LiveKeyField(element, window, control, LiveTextField.TargetAboveUs(process), emptyEditor);
             var caret = field.Selection();
-            if (caret is not { Length: 0 }) { why = caret == null ? LiveStartRetry.CaretUnreadable : "text is selected"; return null; }
+            if (caret is not { Length: 0 }) { field.EndTakeTracking(); why = caret == null ? LiveStartRetry.CaretUnreadable : "text is selected"; return null; }
             return field;
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { why = LiveStartRetry.WentAway + " (" + error.GetType().Name + ")"; return null; }
     }
@@ -78,16 +92,22 @@ internal sealed class LiveKeyField : ILiveTextField
         try { secure = element.Current.IsPassword; } catch (Exception error) when (error is ElementNotAvailableException or COMException) { same = false; }
         string? value = same ? Value() : null;
         var state = new LiveFieldState(app, same ? LiveFieldState.Target : "other", secure, !elevated, value, same && value != null ? Selection() : null);
-        return emptyEditor == null ? state : EditorPlaceholder.Seen(state, emptyEditor.Text);
+        state = emptyEditor == null ? state : EditorPlaceholder.Seen(state, emptyEditor.Text);
+        if (state.Value != null) {
+            if (expectedView == null && state.Selection is TextSpan caret) { expectedView = state.Value; expectedCaret = caret; }
+            state = state with { Value = View(state.Value, state.Selection) };
+        }
+        return state;
     }
 
     /// The field's text and caret as pFlow sees them (with an empty editor's placeholder set aside, W3).
     (string? Value, TextSpan? Selection) Shown()
     {
         string? value = Value(); TextSpan? selection = value == null ? null : Selection();
-        if (emptyEditor == null || value == null) return (value, selection);
+        if (value == null) return (value, selection);
+        if (emptyEditor == null) return (View(value, selection), selection);
         var view = EditorPlaceholder.Seen(value, selection, emptyEditor.Text);
-        return (view.Value, view.Selection);
+        return (View(view.Value, view.Selection), view.Selection);
     }
 
     public bool CanWriteRanges()
@@ -108,6 +128,7 @@ internal sealed class LiveKeyField : ILiveTextField
         var state = State();
         if (state.Element != LiveFieldState.Target || state.Value is not string value || state.Selection != new TextSpan(range.Start, 0) || range.Start > value.Length) return false;
         string expected = value[..range.Start] + text + value[range.Start..];
+        expectedView = expected; expectedCaret = new TextSpan(range.Start + text.Length, 0);
         if (!SendChecked(Native.UnicodeText(text))) return false;
         var caret = new TextSpan(range.Start + text.Length, 0);
         return Until(() => Shown() is var shown && shown.Value != null && ReadBack.Shows(shown.Value, expected) != null && shown.Selection == caret, 800 + 15 * text.Length);
@@ -117,18 +138,20 @@ internal sealed class LiveKeyField : ILiveTextField
     /// pFlow's own words at the end of a take: selected through UI Automation (no keys) only when the field
     /// and the window are still as the key checks require and the range's text is exactly what the field
     /// shows there; then read back. Any doubt ends the selection again (Collapse) and returns false.
-    public bool Select(TextSpan range)
+    public bool Select(TextSpan range) => Select(range, false);
+    public bool Select(TextSpan range, bool requireQuiet)
     {
         if (range.Length == 0) return Until(() => Shown().Selection == range, 300);
         // From here to the first key of the finished text, any key or click of the person's refuses the replace.
         watch?.Stop(); watch = InputWatch.Start();
-        string? why = aborted ? "typing already stopped" : Unsafe();
+        if (requireQuiet && PersonActedDuringTake()) return false;
+        string? why = Unsafe();
         if (why != null) { Diagnostics.Recorder.Event("typing.guard", new DiagField("stopped", why), new DiagField("stage", "select own words")); return false; }
         try {
             var pattern = (TextPattern)element.GetCurrentPattern(TextPattern.Pattern); var document = pattern.DocumentRange;
             if (Value() is not string raw) return false;
             // The range is in what pFlow sees; in the field it starts after an empty editor's leading placeholder (W3).
-            string value = emptyEditor == null ? raw : EditorPlaceholder.Seen(raw, null, emptyEditor.Text).Value;
+            string value = View(emptyEditor == null ? raw : EditorPlaceholder.Seen(raw, null, emptyEditor.Text).Value, new TextSpan(range.End, 0));
             if (range.Start + range.Length > value.Length) return false;
             var at = emptyEditor == null ? range : EditorPlaceholder.FieldRange(range, raw, emptyEditor.Text);
             var span = document.Clone();

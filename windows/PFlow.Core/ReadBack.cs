@@ -177,7 +177,7 @@ public static class EditorPlaceholder
     {
         if (state.Value is not string raw) return state;
         var view = Seen(raw, state.Selection, placeholderText);
-        return state with { Value = view.Value, Selection = view.Selection };
+        return state with { Value = view.Value, Selection = view.Selection, EmptyViewAmbiguous = raw.Length > 0 && !string.IsNullOrEmpty(placeholderText) && Only(raw, placeholderText) };
     }
 
     /// The field a write goes to, as pFlow sees it: unchanged unless it began as a placeholder (`start`). The

@@ -79,16 +79,17 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
             incoming.Add((16, Allocate(BitConverter.GetBytes(Native.GetSystemDefaultLCID()))));
             if (rtf != null) incoming.Add((Native.RegisterClipboardFormat("Rich Text Format"), Allocate(Encoding.ASCII.GetBytes(rtf + "\0"))));
             Open();
+            bool wrote = false;
             try {
                 if (Preserve && Native.GetClipboardSequenceNumber() != (Installed ? InstalledSequence : SourceSequence)) throw new InvalidOperationException("The clipboard changed. Your text is in History.");
                 if (!Native.EmptyClipboard()) throw new InvalidOperationException("Windows blocked the clipboard.");
-                Installed = true;
+                Installed = true; wrote = true;
                 for (int i = 0; i < incoming.Count; i++) {
                     var item = incoming[i];
                     if (SetData(item.Format, item.Handle) == IntPtr.Zero) throw new InvalidOperationException("Windows blocked the clipboard. Your text is in History.");
                     incoming[i] = (item.Format, IntPtr.Zero);
                 }
-            } finally { InstalledSequence = Native.GetClipboardSequenceNumber(); Native.CloseClipboard(); }
+            } finally { if (wrote) InstalledSequence = Native.GetClipboardSequenceNumber(); Native.CloseClipboard(); }
         } finally { foreach (var item in incoming) Free(item.Format, item.Handle); }
     }
     /// SetClipboardData; the native checks make one format fail.
