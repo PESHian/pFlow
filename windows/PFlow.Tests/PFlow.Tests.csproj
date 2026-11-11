@@ -5,4 +5,5 @@
     <Content Include="../../fixtures/live-text/**/*.json" Link="live-text/%(RecursiveDir)%(Filename)%(Extension)"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="../fixtures/settings/settings-before-live-text.json" Link="settings-before-live-text.json"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content></ItemGroup>
   <ItemGroup><ProjectReference Include="../PFlow.Core/PFlow.Core.csproj"/></ItemGroup>
+  <ItemGroup><Compile Include="../PFlow.App/Native.cs" Link="Native.cs"/><Using Include="System.Runtime.InteropServices"/></ItemGroup>
 </Project>

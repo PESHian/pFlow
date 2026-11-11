@@ -264,7 +264,7 @@ public sealed class LiveInlineOwnership
             && state.Element == LiveFieldState.Target && state.Value is string changed && state.Selection is { Length: 0 } end
             && end.Start > Original.Start && end.Start <= changed.Length && changed.Length >= before.Length && ReadBack.Plain(changed[..before.Length]) == ReadBack.Plain(before)
             && ReadBack.Plain(changed[end.Start..]) == ReadBack.Plain(after) && !SplitsCharacter(changed, end.Start)
-            && WordRewrite(changed[Original.Start..end.Start], attempted?.Owned ?? Owned)) {
+            && WordRewrite(changed[Original.Start..end.Start], unconfirmedKeys && attempted is { } last ? last.Owned : Owned)) {
             PageRewritten = state.Selection != Caret || ReadBack.Shows(changed, ExpectedValue) == null;
             Owned = changed[Original.Start..end.Start]; Caret = end; Stopped = null;
         }
@@ -280,7 +280,10 @@ public sealed class LiveInlineOwnership
     {
         var a = ReadBack.Plain(changed).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         var b = ReadBack.Plain(sent).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        return a.Length > 0 && a.Length == b.Length && a.Zip(b).Count(pair => pair.First != pair.Second) <= 2;
+        if (a.Length == 0 || a.Length != b.Length) return false;
+        if (a[0] != b[0] && a[0].EndsWith(b[0], StringComparison.Ordinal)) return false;
+        if (a[^1] != b[^1] && (a[^1].StartsWith(b[^1], StringComparison.Ordinal) || b[^1].StartsWith(a[^1], StringComparison.Ordinal))) return false;
+        return a.Zip(b).Count(pair => pair.First != pair.Second) <= 2;
     }
 
     /// The same words as the finished text: nothing to replace.

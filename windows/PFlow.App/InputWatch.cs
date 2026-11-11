@@ -11,9 +11,7 @@ internal sealed class InputWatch
     /// Is this key event the activation key (set by Program from the keyboard hook)? Its repeats and its release
     /// never count.
     internal static Func<Native.HookKey, bool>? ActivationKey { get; set; }
-    /// Test seam: input a program sends with this extra-info tag counts as the person's (the live checks cannot
-    /// make input Windows does not mark as injected). All input except pFlow's own tagged keys counts.
-    internal static nuint CountedTag { get; set; }
+    // All input except pFlow's own tagged keys counts, including injected harness keys.
     /// The longest a watch lives: by then it has either answered or no longer vouches for anything.
     const int Lifetime = 5000;
     const int WM_QUIT = 0x0012, WM_TIMER = 0x0113, WM_APP_FLUSH = 0x8001;
