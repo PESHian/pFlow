@@ -53,6 +53,7 @@ internal sealed class LiveRecognizer
         FinishedPiece? piece;
         lock (pieceSync) { if (piecesFailed || pieces.Failed) return false; piece = pieces.Next(); }
         if (piece == null) return false;
+        if (!LiveAudioGate.HasSpeech(piece.Samples)) { completedPieces.Add((piece, "")); return true; }
         computingPiece = true;
         try {
             string text = await whisper.TranscribePiece(piece.Samples, language, vocabulary!, cancel);
@@ -74,7 +75,7 @@ internal sealed class LiveRecognizer
             FinishedPiece? tail; lock (pieceSync) tail = pieces.Tail(keptSamples);
             if (tail == null) return null;
             var words = completedPieces.Select(p => p.Text).ToList();
-            if (tail.Samples.Length > 0) {
+            if (LiveAudioGate.HasSpeech(tail.Samples)) {
                 words.Add(await whisper.TranscribePiece(tail.Samples, language, vocabulary, cancel));
                 PieceCpuMs += Math.Max(0, whisper.LastMetrics.WorkerCpuMs);
             }
