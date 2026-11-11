@@ -16,7 +16,7 @@ def read(n):
 def number(): return struct.unpack('<I', read(4))[0]
 def kind():
     k = number()
-    while k == 4: k = number()
+    while k == 6: k = number()
     return k
 def piece(pcm):
     f = array.array('f', (s / 32768 for s in array.array('h', pcm)))
