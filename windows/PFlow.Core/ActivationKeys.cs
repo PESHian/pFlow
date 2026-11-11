@@ -106,7 +106,8 @@ public sealed class ActivationRouter
     static readonly uint[] modifiers = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
     readonly Trigger trigger = new();
     bool blockedUntilUp, passUntilUp;
-    public ActivationKey Selected { get; private set; }
+    volatile ActivationKey selected = ActivationKeys.Resolve(ActivationKeys.DefaultId);
+    public ActivationKey Selected { get => selected; private set => selected = value; }
     public bool Enabled { get; private set; } = true;
     public bool Held => trigger.Down || blockedUntilUp || passUntilUp;
     public bool CanRebind => !Held && !trigger.Recording;

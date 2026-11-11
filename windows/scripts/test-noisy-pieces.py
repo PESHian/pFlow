@@ -28,7 +28,13 @@ try:
     assert kind() == 1; read(8); assert number() == 5
     rng = random.Random(7)
     noise = array.array('h', (round(rng.gauss(0, 0.0015 * 32768)) for _ in range(11200))).tobytes()
-    invented = sum(bool(piece(noise[:int(seconds * 32000)])) for seconds in (0.2, 0.5, 0.7))
+    invented = 0
+    for floor in (0.0005, 0.0015):
+        for seed in (7, 17, 27):
+            randomizer = random.Random(seed)
+            room = array.array('h', (round(randomizer.gauss(0, floor * 32768)) for _ in range(8 * 16000))).tobytes()
+            for seconds in (0.2, 0.3, 0.5, 0.7, 1, 2, 4, 6, 8):
+                invented += bool(piece(room[:int(seconds * 32000)]))
     with wave.open(a.fixture) as w: speech = w.readframes(160000)
     assert len(speech) == 320000, 'fixture must hold at least 10 seconds'
     raw = out / 'ten-seconds-then-room-noise.pcm'; raw.write_bytes(speech + noise)
@@ -36,7 +42,7 @@ try:
     tail = (speech + noise)[(cuts[-1] if cuts else 0) * 2:]
     result = piece(tail)
     marker = any(s in result.lower() for s in ('[blank_audio]', '[silence]', '[no audio]'))
-    print(json.dumps(dict(noiseOnlyInvented=invented, cuts=cuts, tailSamples=len(tail)//2, tailHasMarker=marker)))
+    print(json.dumps(dict(noiseOnlyTested=54, noiseOnlyInvented=invented, cuts=cuts, tailSamples=len(tail)//2, tailHasMarker=marker)))
     assert invented == 0, 'noise-only piece reached recognition'
     assert cuts == [], 'cut in final pause'
     assert not marker, 'room noise tail invented marker'

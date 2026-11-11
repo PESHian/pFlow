@@ -15,6 +15,7 @@ internal sealed partial class Program : Application
     PromptCard prompt = null!;
     // Live text for the current take only; the setting is read once when a take starts.
     LiveRecognizer? live;
+    IDisposable? takeInput;
     readonly LiveTranscriptReconciler transcript = new();
     // "Type in the current app": at most one take types at a time, and only while it records.
     readonly LiveInlineSlot typing = new();
@@ -257,6 +258,7 @@ internal sealed partial class Program : Application
                 Diagnostics.Recorder.BeginTake(new DiagField("trigger", action == TriggerAction.Continuous ? triggerSource == "key" ? "double tap (hands-free)" : triggerSource : "hold"),
                     new DiagField("key", store.Preferences.ActivationKey), new DiagField("liveText", LiveTextModes.Resolve(store.Preferences.LiveTextMode)));
                 if (!whisper.FilesPresent) throw new InvalidOperationException("Install the Whisper model in Settings first. The complete Windows package must include its engine.");
+                takeInput?.Dispose(); takeInput = LiveKeyField.BeginTakeTracking();
                 sessionId = operations.Start(); takePressed = at;
                 listening = new WaveRecorder(); microphoneOpenMs = Environment.TickCount64 - at;
                 Cue(true);
@@ -308,6 +310,7 @@ internal sealed partial class Program : Application
                     try { Diagnostics.Recorder.Event("capture.detail", DiagnosticEnvironment.Take(target)); }
                     catch (Exception error) { Diagnostics.Recorder.Event("capture.detail", new DiagField("unreadable", error.GetType().Name)); }
             } catch (Exception error) {
+                takeInput?.Dispose(); takeInput = null;
                 // Refused (a password field, pFlow's own window, no cursor) or failed: the microphone stops and what it
                 // heard is gone; nothing was written. The key's actions during the start have nothing left to do.
                 starting.End();
@@ -405,7 +408,7 @@ internal sealed partial class Program : Application
             if (ReferenceEquals(live, takeLive)) EndLive();
             active.Dispose(); cancellation.Dispose(); if (ReferenceEquals(session, cancellation)) session = null;
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
-            if (operations.Complete(owner)) { sessionDirectory = null; sessionId = 0; keyboard.Reset(); }
+            if (operations.Complete(owner)) { takeInput?.Dispose(); takeInput = null; sessionDirectory = null; sessionId = 0; keyboard.Reset(); }
             InsertionTarget.Landing = null;
             timing["firstLiveUpdateMs"] = firstLiveAt == 0 ? -1 : firstLiveAt - pressed;
             timing["firstTypedMs"] = firstTypedAt == 0 ? -1 : firstTypedAt - pressed;
@@ -522,7 +525,7 @@ internal sealed partial class Program : Application
             sessionDirectory = null; session?.Dispose(); session = null;
             operations.Complete(sessionId); sessionId = 0;
         }
-        EndLive(); keyboard?.Reset(); if (phase != Phase.Inserting) Set(Phase.Canceled);
+        takeInput?.Dispose(); takeInput = null; EndLive(); keyboard?.Reset(); if (phase != Phase.Inserting) Set(Phase.Canceled);
     }
     void Failure(Exception error) { Set(Phase.Failed, error.Message); Notify(error.Message); }
     void Notify(string text) { if (tray != null) { tray.BalloonTipTitle = "pFlow by Pesh"; tray.BalloonTipText = text; tray.ShowBalloonTip(6000); } }

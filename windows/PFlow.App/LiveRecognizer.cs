@@ -13,6 +13,7 @@ internal sealed class LiveRecognizer
     readonly Action onFailure;
     readonly Action? onTooSlow;
     readonly TimeSpan windowLimit;
+    internal static bool RecognizePieces { get; set; } = false;
     readonly FinishedPiecePlanner pieces = new();
     readonly object pieceSync = new();
     readonly List<(FinishedPiece Piece, string Text)> completedPieces = [];
@@ -35,7 +36,7 @@ internal sealed class LiveRecognizer
     internal LiveRecognizer(uint take, Whisper whisper, string language, Action<TranscriptUpdate> onUpdate, Action onFailure, TimeSpan? tick = null,
         Action? onTooSlow = null, TimeSpan? windowLimit = null, IEnumerable<string>? vocabulary = null, bool liveEnabled = true, CancellationToken takeCancel = default)
     {
-        this.vocabulary = vocabulary?.ToArray(); this.liveEnabled = liveEnabled; this.takeCancel = takeCancel;
+        this.vocabulary = RecognizePieces ? vocabulary?.ToArray() : null; this.liveEnabled = liveEnabled; this.takeCancel = takeCancel;
         session = new LiveSession(take, clock: () => Environment.TickCount64); this.whisper = whisper; this.language = language;
         this.onUpdate = onUpdate; this.onFailure = onFailure; this.tick = tick ?? TimeSpan.FromMilliseconds(LiveSession.CheckMs);
         this.onTooSlow = onTooSlow; this.windowLimit = windowLimit ?? TimeSpan.FromMilliseconds(LiveSession.WindowLimitMs);

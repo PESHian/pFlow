@@ -26,12 +26,13 @@ internal sealed class InputWatch
     volatile bool broken, expired, ended;
     bool asked;
 
-    InputWatch() { keyboardCallback = OnKey; mouseCallback = OnMouse; }
+    readonly int lifetime;
+    InputWatch(int lifetime) { this.lifetime = lifetime; keyboardCallback = OnKey; mouseCallback = OnMouse; }
 
     /// Starts watching now. A watch that could not start answers "acted" (nothing is vouched for).
-    internal static InputWatch Start()
+    internal static InputWatch Start(int lifetime = Lifetime)
     {
-        var watch = new InputWatch();
+        var watch = new InputWatch(lifetime);
         var thread = new Thread(watch.Run) { IsBackground = true, Name = "pFlow input watch" };
         thread.Start();
         if (!watch.ready.Wait(500)) watch.broken = true;
@@ -44,7 +45,7 @@ internal sealed class InputWatch
         keyboard = Native.SetWindowsHookEx(13, keyboardCallback, Native.GetModuleHandle(null), 0);
         mouse = Native.SetWindowsHookEx(14, mouseCallback, Native.GetModuleHandle(null), 0);
         if (keyboard == IntPtr.Zero || mouse == IntPtr.Zero) broken = true;
-        SetTimer(IntPtr.Zero, IntPtr.Zero, Lifetime, IntPtr.Zero);
+        if (lifetime > 0) SetTimer(IntPtr.Zero, IntPtr.Zero, checked((uint)lifetime), IntPtr.Zero);
         ready.Set();
         try {
             while (!broken && GetMessage(out var message, IntPtr.Zero, 0, 0) > 0) {

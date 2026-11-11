@@ -512,7 +512,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         return await Paste(lease, text, rtf, keepClipboard, "path=clipboard keep=" + keepClipboard + " rich=" + (rtf != null) + " field " + InsertionLog.Length(before) + " -> expected " + InsertionLog.Length(expected),
             async () => { var (status, late) = await Confirm(expected, ReadBack.PasteMs, pasted: true, beforeText: readBefore); busy = late; return status; }, () => busy, () => Answers(app, ClipboardReturn.AskWaitMs), cancel, !Win32 && own == null ? () => {
                 var current = ValidatePaste(); readBefore = current.Text;
-                var latest = Prepare(current, words, richWords);
+                var latest = Prepare(current, words, richWords, EmptyEditor);
                 expected = latest.Expected;
                 return latest;
             } : null);
@@ -530,12 +530,13 @@ internal sealed class InsertionTarget : IInsertionTarget
         if (refresh == null) Validate(); cancel.ThrowIfCancellationRequested();
         try {
             Log(log);
-            // The clipboard first (it may wait for a busy clipboard), then every check, then Ctrl+V with no wait between.
+            // Build once before the clipboard wait, then validate again without another write.
+            if (refresh != null) { var prepared = refresh(); text = prepared.Text; rtf = prepared.Rtf; }
             lease.Put(text, rtf);
             ClipboardStep?.Invoke("put", lease.InstalledSequence);
             if (refresh != null) {
                 var latest = refresh();
-                if (latest.Text != text || latest.Rtf != rtf) lease.Put(latest.Text, latest.Rtf);
+                if (latest.Text != text || latest.Rtf != rtf) throw new InvalidOperationException("The field changed. Your text is in History.");
             } else Validate();
             cancel.ThrowIfCancellationRequested();
             ClipboardStep?.Invoke("checked", lease.InstalledSequence);

@@ -40,6 +40,7 @@ internal static partial class Program
     /// `mode` Off: the same take with no live words (Program starts no live typing then).
     static async Task<TypeResult> TypeTake(string name, string audio, Whisper whisper, StateStore store, LocalTextModel textModel, LivePreview preview, Capsule capsule, IntPtr owner, string directory, string? expectApp = null, string mode = LiveTextModes.TypeInApp)
     {
+        using var takeInput = LiveKeyField.BeginTakeTracking();
         var result = new TypeResult(); var recorder = Diagnostics.Recorder;
         // Program hides the card when a take ends; an Off take after a Type take starts with it hidden.
         if (mode == LiveTextModes.Off) preview.Clear();
@@ -174,12 +175,15 @@ internal static partial class Program
         string name = "pflow-fictional-live-" + variant + "-" + Guid.NewGuid().ToString("N");
         string html = Path.Combine(root, name + ".html");
         string field = variant switch {
-            "mail" or "mail-rewrite" => "<div id=nest><div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional mail body'>" + prefix + "<br><div id=sig>Fictional signature.</div></div></div><span id=ghost style='color:gray'></span>"
+            "mail" or "mail-rewrite" or "mail-late" => "<div id=nest><div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional mail body'>" + prefix + "<br><div id=sig>Fictional signature.</div></div></div>"
                 + "<script>var body=document.getElementById('b'),nest=document.getElementById('nest');for(var i=0;i<60;i++){var d=document.createElement('div');nest.parentNode.insertBefore(d,nest);d.appendChild(nest);nest=d;}"
                 + "for(var i=0;i<5000;i++){var n=document.createElement('span');n.hidden=true;n.textContent='fictional';document.body.appendChild(n);}"
-                + "var suggestion;body.addEventListener('input',function(){clearTimeout(suggestion);suggestion=setTimeout(function(){document.getElementById('ghost').textContent='fictional suggestion';},400);});"
+                + "var suggestion,removing=false;function unghost(){var g=document.getElementById('ghost');if(g){removing=true;g.remove();removing=false;}}"
+                + "document.addEventListener('selectionchange',function(){var g=document.getElementById('ghost'),s=getSelection();if(!g||removing||!s.rangeCount)return;var r=document.createRange();r.setStartBefore(g);r.collapse(true);if(!s.isCollapsed||s.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START,r)!==0)unghost();});"
+                + "body.addEventListener('input',function(){clearTimeout(suggestion);suggestion=setTimeout(function(){var s=getSelection();if(!s.rangeCount||!s.isCollapsed)return;var r=s.getRangeAt(0).cloneRange();if(!body.contains(r.startContainer))return;unghost();var g=document.createElement('span');g.id='ghost';g.contentEditable='false';g.style.color='gray';g.textContent='fictional suggestion';r.insertNode(g);r.setStartBefore(g);r.collapse(true);s.removeAllRanges();s.addRange(r);},400);});"
                 + "setInterval(function(){var end=performance.now()+30;while(performance.now()<end){}},100);"
-                + (variant == "mail-rewrite" ? "setTimeout(function(){var sig=document.getElementById('sig');sig.textContent='Fictional signature changed by page.';},6000);" : "")
+                + (variant == "mail-rewrite" ? "var rewritten=false;body.addEventListener('input',function(){if(rewritten)return;setTimeout(function(){var s=getSelection();if(!s.rangeCount||!s.isCollapsed)return;var n=s.anchorNode;if(n.nodeType!==3||n.textContent.length<12)return;var at=s.anchorOffset;n.textContent=n.textContent.replace(/[a-zA-Z]{4,}/,function(w){rewritten=true;return 'z'.repeat(w.length);});var r=document.createRange();r.setStart(n,Math.min(at,n.length));r.collapse(true);s.removeAllRanges();s.addRange(r);},20);});" : "")
+                + (variant == "mail-late" ? "var replaying=false;body.addEventListener('beforeinput',function(e){if(replaying)return;e.preventDefault();var t=e.data||'';setTimeout(function(){unghost();replaying=true;document.execCommand('insertText',false,t);replaying=false;},1500);});" : "")
                 + "</script>",
             "password" => "<input id=b type=password aria-label='Fictional secret'>",
             "textarea" => "<textarea id=b aria-label='Fictional area' rows=6 cols=60>" + prefix + "</textarea>",
