@@ -122,8 +122,10 @@ internal sealed class LiveKeyField : ILiveTextField
     /// Adds `text` at the caret, which must be right after pFlow's own words (`range` is empty and there).
     /// Anything else (a revision) sends no key and returns false. True once the field reads back as
     /// expected with the caret after the new text.
+    public bool LastReplaceSentKeys { get; private set; }
     public bool Replace(TextSpan range, string text)
     {
+        LastReplaceSentKeys = false;
         if (aborted || range.Length != 0 || text.Length == 0 || text.IndexOfAny(['\r', '\n']) >= 0 || !ReadyToWrite) return false;
         var state = State();
         if (state.Element != LiveFieldState.Target || state.Value is not string value || state.Selection != new TextSpan(range.Start, 0) || range.Start > value.Length) return false;
@@ -229,6 +231,7 @@ internal sealed class LiveKeyField : ILiveTextField
             Diagnostics.Recorder.Event("typing.guard", new DiagField("stopped", why));
             return false;
         }
+        LastReplaceSentKeys = true; // Even a partial SendInput must remain uncertain.
         return Send(inputs);
     }
 

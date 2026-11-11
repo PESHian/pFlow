@@ -7,7 +7,7 @@ public static class LiveSuggestion
 {
     public static string View(string value, TextSpan? caret, string? expected, TextSpan expectedCaret)
     {
-        if (expected == null || caret is not { Length: 0 } at || at.Start < 0 || at.Start > value.Length
+        if (expected == null || caret is not { Length: 0 } at || at.Start < expectedCaret.Start || at.Start < 0 || at.Start > value.Length
             || expectedCaret.Start < 0 || expectedCaret.Start > expected.Length) return value;
         string suffix = expected[expectedCaret.Start..];
         string tail = value[at.Start..];

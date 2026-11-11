@@ -8,11 +8,19 @@ internal static class Fix030Checks
         public string Value = "Note: "; public TextSpan Caret = new(6, 0);
         public bool Accept = true, Send = true, Acted, Secure; public int QuietReads; public bool LateAction; public long App = 1; public string Element = LiveFieldState.Target;
         public bool AppendOnly => true;
+        public bool LastReplaceSentKeys => Send;
+        public bool SuggestionView, Delayed;
+        string? expected; TextSpan expectedCaret;
+        LiveFieldState Read() {
+            expected ??= Value;
+            return new(App, Element, Secure, true, SuggestionView ? LiveSuggestion.View(Value, Caret, expected, expectedCaret) : Value, Caret);
+        }
         public string LineBreak => " ";
-        public LiveFieldState State() => new(App, Element, Secure, true, Value, Caret);
+        public LiveFieldState State() => Read();
         public bool CanWriteRanges() => true;
         public bool Replace(TextSpan range, string text) {
-            if (Send) { Value = Value[..range.Start] + text + Value[range.End..]; Caret = new(range.Start + text.Length, 0); }
+            expected = Value[..range.Start] + text + Value[range.End..]; expectedCaret = new(range.Start + text.Length, 0);
+            if (Send && !Delayed) { Value = Value[..range.Start] + text + Value[range.End..]; Caret = new(range.Start + text.Length, 0); }
             return Accept;
         }
         public bool Select(TextSpan range) { Caret = range; return true; }
@@ -21,6 +29,40 @@ internal static class Fix030Checks
     }
     public static void Run(string? only = null)
     {
+        if (only == "round2" || only == null) {
+            foreach (string alien in new[] { "other writer's text at pFlow's start", "harbor lights plus extra", "one two three four" }) {
+                var f = new Field { SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "harbor lights", "harbor lights");
+                f.Value = "Note: " + alien; f.Caret = new(f.Value.Length, 0);
+                Check("R2 alien span refuses " + alien, slot.Finalize("t", "Harbor lights glow.").Result == LiveFinal.Left && f.Caret.Length == 0);
+            }
+            {
+                var f = new Field { Value = "Hi Bo", Caret = new(5, 0), SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "thanks for the notes", "thanks for the notes");
+                f.Value = "Hi Bob, thanks for the notes"; f.Caret = new(f.Value.Length, 0);
+                Check("R2 stale hand typed prefix refuses", slot.Finalize("t", "Thanks for the notes.").Result == LiveFinal.Left);
+            }
+            Check("R2 suggestion preserves words beyond earlier caret", LiveSuggestion.View("Note: harbor lights glow softly", new(19, 0), "Note: harbor lights glow softly", new(31, 0)) == "Note: harbor lights glow softly");
+            foreach (int at in new[] { 12, 19 }) {
+                var f = new Field { SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "harbor lights glow softly", "harbor lights glow softly");
+                f.Caret = new(at, 0);
+                Check("R2 caret inside own words refuses " + at, slot.Finalize("t", "Harbor lights glow softly.").Result == LiveFinal.Left && f.Caret.Length == 0);
+            }
+            foreach (bool first in new[] { true, false }) {
+                var f = new Field { SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                if (!first) slot.ReconcileCommitted("t", "harbor lights", "harbor lights");
+                f.Delayed = true; f.Accept = false;
+                slot.ReconcileCommitted("t", "harbor lights glow softly", "harbor lights glow softly");
+                Check("R2 delayed sent keys stay uncertain " + first, slot.Finalize("t", "Harbor lights glow softly.").Result == LiveFinal.Left && f.Caret.Length == 0);
+            }
+            {
+                var f = new Field { Value = "Hi Bob,\u00a0", Caret = new(8, 0), SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "harbor lights", "harbor lights");
+                f.Value = "Hi Bob, harbour lights"; f.Caret = new(f.Value.Length, 0);
+                Check("R2 Gmail trailing space rewrite lands", slot.Finalize("t", "Harbor lights glow.").Result == LiveFinal.Replace && slot.Selection("t")?.Text == "harbour lights");
+            }
+        }
         if (only == null || only == "pause") {
             var planner = new FinishedPiecePlanner();
             planner.Append(Enumerable.Repeat((short)10000, 10 * 16000).ToArray());

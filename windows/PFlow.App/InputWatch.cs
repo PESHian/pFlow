@@ -12,7 +12,7 @@ internal sealed class InputWatch
     /// never count.
     internal static Func<Native.HookKey, bool>? ActivationKey { get; set; }
     /// Test seam: input a program sends with this extra-info tag counts as the person's (the live checks cannot
-    /// make input Windows does not mark as injected). 0, the default, counts no injected input at all.
+    /// make input Windows does not mark as injected). All input except pFlow's own tagged keys counts.
     internal static nuint CountedTag { get; set; }
     /// The longest a watch lives: by then it has either answered or no longer vouches for anything.
     const int Lifetime = 5000;
@@ -64,7 +64,7 @@ internal sealed class InputWatch
     {
         if (code >= 0) {
             var key = Marshal.PtrToStructure<Native.HookKey>(lp);
-            bool injected = (key.Flags & 0x10) != 0 && !(CountedTag != 0 && key.Extra == CountedTag);
+            bool injected = key.Extra == Native.OwnInputTag;
             bool activation = ActivationKey?.Invoke(key) == true;
             if (PersonInput.Counts((int)wp.ToInt64(), injected, activation)) Interlocked.Increment(ref seen);
         }
@@ -75,7 +75,7 @@ internal sealed class InputWatch
     {
         if (code >= 0) {
             var mouse = Marshal.PtrToStructure<HookMouse>(lp);
-            bool injected = (mouse.Flags & 0x01) != 0 && !(CountedTag != 0 && mouse.Extra == CountedTag);
+            bool injected = false; // Count touch, pen, and other programs as person input.
             if (PersonInput.Counts((int)wp.ToInt64(), injected, false)) Interlocked.Increment(ref seen);
         }
         return Native.CallNextHookEx(this.mouse, code, wp, lp);

@@ -98,8 +98,11 @@ internal static class Native
         }
         return inputs;
     }
+    internal const nuint OwnInputTag = 0x50464C57;
     internal static void Send(params Input[] inputs)
     {
+        for (int i = 0; i < inputs.Length; i++)
+            if (inputs[i].Type == 1) inputs[i].Data.Keyboard.Extra = OwnInputTag;
         if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length)
             throw new InvalidOperationException("Windows blocked keyboard input. Your text is in History.");
     }
