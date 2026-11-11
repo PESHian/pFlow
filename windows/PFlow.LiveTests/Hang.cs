@@ -118,12 +118,9 @@ internal static partial class Program
         try {
             foreach (int hang in new[] { 3000, 15000 }) {
                 await Front(app.Window, "the fictional hang app"); await Task.Delay(300);
-                // A low-level key hook on this thread, as pFlow's is: when it is called for F24 (a key nothing uses).
-                var called = new List<long>(); Native.HookProc probe = (code, wp, lp) => {
-                    if (code >= 0 && System.Runtime.InteropServices.Marshal.PtrToStructure<Native.HookKey>(lp).Vk == 0x87) lock (called) called.Add(Environment.TickCount64);
-                    return Native.CallNextHookEx(IntPtr.Zero, code, wp, lp);
-                };
-                IntPtr hook = Native.SetWindowsHookEx(13, probe, Native.GetModuleHandle(null), 0);
+                var called = new List<long>();
+                KeyboardHook.KeySeen = (code, at) => { if (code == 0x87) lock (called) called.Add(at); };
+                using var listener = new KeyboardHook(_ => { });
                 var posted = new List<(long Posted, long Ran)>(); long t0 = 0; bool sampling = true;
                 var poster = new Thread(() => {
                     while (Volatile.Read(ref sampling)) {
@@ -150,13 +147,14 @@ internal static partial class Program
                 Native.Send(Native.Key(0x87), Native.Key(0x87, true)); await Task.Delay(300);
                 bool alive; long promptMs; lock (called) { alive = called.Count > before; promptMs = alive ? called[before] - after : -1; }
                 Volatile.Write(ref sampling, false); poster.Join();
-                Native.UnhookWindowsHookEx(hook); GC.KeepAlive(probe);
+                listener.Dispose(); KeyboardHook.KeySeen = null;
                 List<(long Posted, long Ran)> during; lock (posted) during = posted.Where(p => p.Posted >= t0 && p.Posted < t1).ToList();
                 int ranDuring = during.Count(p => p.Ran < t1);
                 long hookAt; lock (called) hookAt = called.Count > 0 ? called[0] : 0;
                 Console.WriteLine($"HANG premise {hang} ms: pFlow's field lookup took {t1 - t0} ms ({outcome}); work posted to its thread during the lookup: {during.Count}, run during it: {ranDuring}" +
                     $"{(during.Count > 0 ? $" (first ran {during[0].Ran - during[0].Posted} ms after it was posted)" : "")}; a key pressed {Volatile.Read(ref keySent) - t0} ms into the lookup reached the key hook " +
                     $"{(hookAt > 0 ? $"{hookAt - Volatile.Read(ref keySent)} ms later ({(hookAt < t1 ? "during" : "after")} the lookup)" : "never")}; the hook {(alive ? $"still answers after it ({promptMs} ms)" : "NO LONGER ANSWERS after it")}");
+                Check($"A7 key seen within 100 ms during {hang} ms hang", hookAt > 0 && hookAt - Volatile.Read(ref keySent) <= 100);
                 results.Add((hang, t1 - t0, alive));
                 // The next round starts once the app answers again.
                 Console.WriteLine($"HANG premise {hang} ms: the app answers again: {await app.Text() != null}");

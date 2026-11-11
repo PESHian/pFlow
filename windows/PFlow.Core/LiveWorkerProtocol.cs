@@ -20,7 +20,7 @@ public static class LiveWorkerProtocol
     /// Version 4: the hello carries two thread counts (finished text, live), the
     /// main model and the live model; the finished-text pass (PFQ1) sends
     /// `Progress` frames while it works.
-    public const uint Version = 4, Ready = 1, Result = 4, Error = 5, Progress = 6;
+    public const uint Version = 5, Ready = 1, Result = 4, Error = 5, Progress = 6;
     public const int MaximumPath = 32768;
 
     /// The hello frame. `liveModel` null or empty means live windows run on the main model.
@@ -67,6 +67,26 @@ public static class LiveWorkerProtocol
         BinaryPrimitives.WriteUInt32LittleEndian(span[at..], (uint)samples.Length); at += 4;
         for (int index = 0; index < samples.Length; index++, at += 4) BinaryPrimitives.WriteSingleLittleEndian(span[at..], samples[index]);
         return bytes;
+    }
+
+    public const uint Piece = 0x32514650;
+    /// PFQ2: version, language, dictionary prompt and at most 30 seconds of floats.
+    /// Reply and progress frames are the same as the whole-recording pass.
+    public static byte[] EncodePiece(string language, string prompt, ReadOnlySpan<float> samples)
+    {
+        if (samples.Length == 0 || samples.Length > 30 * 16000) throw new InvalidDataException("Invalid speech piece size.");
+        using var data = new MemoryStream(); using var writer = new BinaryWriter(data, Encoding.UTF8, true);
+        void Text(string text, int max) {
+            byte[] bytes = Encoding.UTF8.GetBytes(text);
+            if (bytes.Length > max || text.Contains('\0')) throw new InvalidDataException("Invalid speech setting.");
+            writer.Write(bytes.Length); writer.Write(bytes);
+        }
+        writer.Write(Piece); writer.Write(Version); Text(language, 64); Text(prompt, 8192); writer.Write(samples.Length);
+        foreach (float sample in samples) {
+            if (!float.IsFinite(sample) || sample < -1 || sample > 1) throw new InvalidDataException("Invalid speech sample.");
+            writer.Write(sample);
+        }
+        return data.ToArray();
     }
 
     public static byte[] EncodeCancel(uint session, uint sequence)

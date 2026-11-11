@@ -135,7 +135,8 @@ public static class LiveStartRetry
 /// One step of a take's transcript. `Text` is the whole transcript so far,
 /// never an appended chunk. Same shape as the Mac app and the shared fixtures
 /// in `fixtures/live-text/transcript-updates`.
-public sealed record TranscriptUpdate(string Session, long Sequence, string Text, bool IsFinal);
+public sealed record TranscriptUpdate(string Session, long Sequence, string Text, bool IsFinal)
+{ public string Committed { get; init; } = ""; }
 
 /// Decides which transcript updates count: drops updates from another take,
 /// out of order or repeated updates, and anything after finish or cancel.

@@ -118,10 +118,10 @@ internal static partial class Program
             foreach (string mode in SpeedOption("modes", LiveTextModes.TypeInApp).Split(',')) {
                 take++;
                 var transcripts = new List<string>();
-                var report = await FeedTake($"{label}-{audio}-{mode}-{take}", audio, mode, false, whisper, store, preview, capsule, typed: transcripts.Add);
+                var report = await FeedTake($"{label}-{audio}-{mode}-{take}", audio, mode, false, whisper, store, preview, capsule, typed: (text, _) => transcripts.Add(text));
                 timing.Clear();
                 var final = Stopwatch.StartNew();
-                var prepared = await pipeline.Prepare(Path.Combine(root, audio), report.AudioMs / 1000, directory, (_, _) => { }, CancellationToken.None);
+                var prepared = await pipeline.Prepare(Path.Combine(root, audio), report.AudioMs / 1000, directory, (_, _) => { }, CancellationToken.None, report.FinishedPieces);
                 report.FinalMs = final.Elapsed.TotalMilliseconds; report.Final = prepared.Text; preview.Clear();
                 var gaps = report.Updates.Where(u => u.Ms <= report.AudioEndMs).Zip(report.Updates.Skip(1).Where(u => u.Ms <= report.AudioEndMs), (a, b) => b.Ms - a.Ms).OrderBy(x => x).ToList();
                 string reference = Reference(audio);

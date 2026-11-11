@@ -80,7 +80,7 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
             if (rtf != null) incoming.Add((Native.RegisterClipboardFormat("Rich Text Format"), Allocate(Encoding.ASCII.GetBytes(rtf + "\0"))));
             Open();
             try {
-                if (Preserve && Native.GetClipboardSequenceNumber() != SourceSequence) throw new InvalidOperationException("The clipboard changed. Your text is in History.");
+                if (Preserve && Native.GetClipboardSequenceNumber() != (Installed ? InstalledSequence : SourceSequence)) throw new InvalidOperationException("The clipboard changed. Your text is in History.");
                 if (!Native.EmptyClipboard()) throw new InvalidOperationException("Windows blocked the clipboard.");
                 Installed = true;
                 for (int i = 0; i < incoming.Count; i++) {

@@ -74,7 +74,7 @@ function Get-PFlowExecutableArchitecture([string]$Path) {
 function Assert-PFlowArchitecture([string]$Source, [string]$Expected = (Get-PFlowArchitecture), [string]$App = 'pFlow.exe') {
     # x64 payloads also carry the AVX2 speech worker; without it dictation would silently run the slow baseline.
     # $App is pFlow.exe everywhere a package is installed; build-windows.ps1 passes pFlowDev.exe for a pFlow Dev build.
-    $names = @($App, 'engine\whisper-cli.exe', 'engine\pflow-whisper.exe'); if ($Expected -eq 'x64') { $names += 'engine\pflow-whisper-avx2.exe' }
+    $names = @($App, 'engine\whisper-cli.exe', 'engine\pflow-whisper.exe'); if ($Expected -eq 'x64') { $names += 'engine\pflow-whisper-avx.exe', 'engine\pflow-whisper-avx2.exe' }
     foreach ($name in $names) {
         $path = Join-Path $Source $name
         if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-PFlowExecutableArchitecture $path) -ne $Expected) {

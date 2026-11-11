@@ -53,7 +53,7 @@ internal sealed class Whisper : IAsyncDisposable
     public bool LiveModelReady => worker is { Exited: false } w ? w.LiveModelLoaded : LiveModelPresent && !SpeechWorker.LiveModelRejected;
     /// The AVX2 build on x64 processors that have it, else the baseline build (one rule: SpeechEngine.Choose).
     public string Executable => System.IO.Path.Combine(assets, "engine", SpeechEngine.Choose(
-        RuntimeInformation.ProcessArchitecture == Architecture.X64, Native.Avx2Ready, name => File.Exists(System.IO.Path.Combine(assets, "engine", name))));
+        RuntimeInformation.ProcessArchitecture == Architecture.X64, Native.Avx2Ready, Native.AvxReady, name => File.Exists(System.IO.Path.Combine(assets, "engine", name))));
     /// Removes unfinished speech model downloads an earlier version left in pFlow's folder.
     public int SweepPartials() => PartialDownloads.Sweep(root, SpeechModels.Small.FileName) + SpeechModels.RetiredFiles.Sum(file => PartialDownloads.Sweep(root, file));
     /// Deletes the speech models 0.1.25 could download and 0.1.26 removed (SpeechModels.RetiredFiles),
@@ -87,7 +87,7 @@ internal sealed class Whisper : IAsyncDisposable
     }
     public bool FilesPresent => File.Exists(ModelPath) && new FileInfo(ModelPath).Length == SpeechModels.Small.Bytes && File.Exists(Executable);
     /// For Settings: "x64, fast speech engine (AVX2)" and the like (one rule: SpeechEngine.Describe).
-    public string EngineDescription => SpeechEngine.Describe(RuntimeInformation.ProcessArchitecture.ToString(), System.IO.Path.GetFileName(Executable), LiveModelReady);
+    public string EngineDescription => SpeechEngine.Describe(RuntimeInformation.ProcessArchitecture.ToString(), System.IO.Path.GetFileName(Executable), LiveModelReady) + $", threads {SpeechThreads.Final(SpeechWorker.LogicalProcessors)} final / {SpeechThreads.Live(SpeechWorker.LogicalProcessors)} live";
     public Whisper(string root, string? assetsRoot = null) { this.root = root; assets = assetsRoot ?? AppContext.BaseDirectory; }
     void ResetWorker() { worker?.Dispose(); worker = null; }
     /// A live worker is kept for every take; one that was lost is replaced (as 0.1.23 did, one model).
@@ -148,6 +148,20 @@ internal sealed class Whisper : IAsyncDisposable
         string text = result.Text.Trim();
         if (string.IsNullOrWhiteSpace(text)) throw new IOException("No speech was found. Check the microphone and try again.");
         return TextProcessing.JoinRecognitionLines(text);
+    }
+    internal async Task<string> TranscribePiece(float[] samples, string language, IEnumerable<string> vocabulary, CancellationToken cancel)
+    {
+        await modelLock.WaitAsync(cancel);
+        try {
+            bool reused = worker != null && !worker.Exited;
+            var watch = Stopwatch.StartNew(); await EnsureWorker(cancel);
+            double initialization = watch.Elapsed.TotalMilliseconds;
+            var terms = string.Join(", ", vocabulary.Where(x => !string.IsNullOrWhiteSpace(x))).Trim();
+            var result = await worker!.Transcribe("", language, terms[..Math.Min(terms.Length, 2000)], cancel, samples);
+            LastMetrics = result.Metrics with { Reused = reused, InitializationMs = initialization };
+            return TextProcessing.JoinRecognitionLines(result.Text.Trim());
+        } catch { ResetWorker(); throw; }
+        finally { modelLock.Release(); }
     }
     /// Live windows sent to the worker; Off never sends any.
     internal int LiveRequests => Volatile.Read(ref liveRequests);

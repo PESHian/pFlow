@@ -29,6 +29,8 @@ internal sealed partial class Program : Application
     long takePressed, startOver;
     double microphoneOpenMs, captureMs;
     bool previewUp, lookPending;
+    long firstLiveAt, firstTypedAt;
+    string typingStopCode = "none";
     // Fix round 1: while a held key keeps the words out of the app, it is asked again every 200 ms (in silence no
     // transcript update comes to notice the key went up). Runs only then.
     DispatcherTimer? keyCheck;
@@ -172,12 +174,14 @@ internal sealed partial class Program : Application
         long? accepted = transcript.LastSequence;
         bool changed = transcript.Apply(update);
         if (transcript.LastSequence == accepted) return;
+        if (firstLiveAt == 0 && update.Text.Length > 0) firstLiveAt = Environment.TickCount64;
         if (changed) preview.ShowText(transcript.Text);
         Diagnostics.Recorder.Detail("live.update", new DiagField("seq", update.Sequence), new DiagField("changed", changed), new DiagField("words", DiagnosticRecorder.Words(transcript.Text)),
             new DiagField("typing", typingSession == owner.SessionName && recorder != null));
         // A repeat of the same words still goes to typing: it is how the last words settle.
         if (typingSession != owner.SessionName || recorder == null) return;
-        if (typing.Reconcile(typingSession, transcript.Text) is LiveStop stop) { TypingStopped(stop); return; }
+        if (typing.ReconcileCommitted(typingSession, transcript.Text, update.Committed) is LiveStop stop) { TypingStopped(stop); return; }
+        if (firstTypedAt == 0 && typing.Typed(typingSession)) firstTypedAt = Environment.TickCount64;
         // A held key keeps the words out of the app (nothing is written): past a second they show in the card.
         bool keyUp = place.KeyUp;
         if (place.Held(typing.HeldBack(typingSession), Environment.TickCount64) || keyUp) PlaceLiveWords();
@@ -200,7 +204,7 @@ internal sealed partial class Program : Application
     }
     /// Typing in the app ended for this take: the words show in the card from now on, with the note;
     /// the finished words go in at the end the normal way.
-    void TypingStopped(LiveStop stop) { place.TypingStopped(stop); InsertionLog.Record("live: " + LiveInlineText.StoppedNote(stop)); PlaceLiveWords(); }
+    void TypingStopped(LiveStop stop) { typingStopCode = stop.ToString(); place.TypingStopped(stop); InsertionLog.Record("live: " + LiveInlineText.StoppedNote(stop)); PlaceLiveWords(); }
     /// Live recognition itself stopped: the card shows the plain line that says so.
     void RecognitionStopped(string note) { place.RecognitionStopped(note); InsertionLog.Record("live: " + note); PlaceLiveWords(); }
     /// The words typed live for this take, as the pipeline finishes it.
@@ -264,12 +268,14 @@ internal sealed partial class Program : Application
                 sessionDirectory = Path.Combine(store.DirectoryPath, "recording-" + Guid.NewGuid()); Directory.CreateDirectory(sessionDirectory);
                 string mode = takeMode = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
                 typing.Abandon(); typingSession = null;
+                firstLiveAt = firstTypedAt = 0; typingStopCode = "none";
                 takeStarted = Environment.TickCount64; place.Begin(takeStarted); previewUp = false; keyCheck?.Stop();
-                if (LiveTextModes.ShowsPreview(mode)) {
+                {
                     LiveRecognizer recognizer = null!;
                     recognizer = new LiveRecognizer(unchecked((uint)sessionId), whisper, store.Preferences.Language,
                         update => Dispatcher.InvokeAsync(() => ShowLive(recognizer, update)), () => Dispatcher.InvokeAsync(() => LiveStopped(recognizer)),
-                        onTooSlow: () => Dispatcher.InvokeAsync(() => LiveTooSlow(recognizer)));
+                        onTooSlow: () => Dispatcher.InvokeAsync(() => LiveTooSlow(recognizer)),
+                        vocabulary: store.Preferences.DictionaryTerms, liveEnabled: LiveTextModes.ShowsPreview(mode), takeCancel: session.Token);
                     live = recognizer; transcript.Begin(recognizer.SessionName); preview.Begin();
                     if (mode == LiveTextModes.TypeInApp) {
                         // Checked against the field just captured, before any pFlow window shows.
@@ -360,6 +366,11 @@ internal sealed partial class Program : Application
         var timing = new Dictionary<string, double> { ["releaseDelayMs"] = elapsed.Elapsed.TotalMilliseconds,
             ["microphoneOpenMs"] = microphoneOpenMs, ["captureMs"] = captureMs, ["holdMs"] = stopped - pressed };
         string outcome = "unfinished";
+        long landedAt = 0, dispatchedAt = 0;
+        InsertionTarget.Landing = confirmed => {
+            if (confirmed && landedAt == 0) landedAt = Environment.TickCount64;
+            if (!confirmed && dispatchedAt == 0) dispatchedAt = Environment.TickCount64;
+        };
         try {
             // W11d: nothing heard later than the stop plus StopWaitMs is kept, however long the field lookup ran; W11f: only
             // when the stop came before the start was over (TakeStart.KeptBytes), so a long take keeps its whole recording.
@@ -374,17 +385,18 @@ internal sealed partial class Program : Application
             }
             // W11c: the hold counts, from the key press to the stop, never the field lookup (TakeStart.TooShort).
             if (tooShort = TakeStart.TooShort(pressed, stopped, seconds)) { CancelTyping(takeTyping); Set(Phase.Canceled); return; }
-            Cue(false);
+            _ = Task.Run(() => Cue(false));
             // W11: LibreOffice's look at the start could not finish: one more look now, before delivery, at the same spot.
             var atEnd = originalTarget.AtTakeEnd();
             if (!ReferenceEquals(atEnd, originalTarget)) { originalTarget = atEnd; target = atEnd; }
             processing = true; var pipeline = new DictationPipeline(store, whisper, textModel) { Timing = (name, ms) => timing[name] = ms };
-            var result = await pipeline.Run(path, seconds, originalTarget, folder, capsule.Handle, Set, cancellation.Token, liveWords, TypingFor(takeTyping));
+            var result = await pipeline.Run(path, seconds, originalTarget, folder, capsule.Handle, Set, cancellation.Token, liveWords, TypingFor(takeTyping),
+                takeLive == null ? null : token => takeLive.FinishedText((long)Math.Round(seconds * 16000), token));
             InsertionLog.Record("take done: " + seconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, status=" + result.Status);
             outcome = result.Status;
             // Words that did not go in are shown in the card to copy; the card says why, so no balloon then.
             if (result.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, capsule.Handle);
-            else if (result.Notice != null) Notify(result.Notice);
+            else { prompt.Dismiss(); if (result.Notice != null) Notify(result.Notice); }
         } catch (OperationCanceledException) { InsertionLog.Record("take canceled"); outcome = "canceled"; Set(Phase.Canceled); }
         catch (Exception error) { InsertionLog.Record("take failed: " + InsertionLog.Reason(error)); outcome = "failed"; Failure(error); }
         finally {
@@ -394,17 +406,29 @@ internal sealed partial class Program : Application
             active.Dispose(); cancellation.Dispose(); if (ReferenceEquals(session, cancellation)) session = null;
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
             if (operations.Complete(owner)) { sessionDirectory = null; sessionId = 0; keyboard.Reset(); }
+            InsertionTarget.Landing = null;
+            timing["firstLiveUpdateMs"] = firstLiveAt == 0 ? -1 : firstLiveAt - pressed;
+            timing["firstTypedMs"] = firstTypedAt == 0 ? -1 : firstTypedAt - pressed;
+            timing["releaseToTextMs"] = landedAt != 0 ? landedAt - stopped : dispatchedAt != 0 ? dispatchedAt - stopped : -1;
+            timing["liveSlowWindows"] = takeLive?.Session.SlowWindows ?? 0;
+            timing["finalThreads"] = SpeechThreads.Final(SpeechWorker.LogicalProcessors);
+            timing["liveThreads"] = SpeechThreads.Live(SpeechWorker.LogicalProcessors);
             timing["totalAfterReleaseMs"] = elapsed.Elapsed.TotalMilliseconds; timing["recordingSeconds"] = seconds;
             if (processing) {
                 var speech = whisper.LastMetrics;
                 timing["warmModelReused"] = speech.Reused ? 1 : 0; timing["modelInitializationMs"] = speech.InitializationMs;
+                timing["workerCpuMs"] = takeLive?.UsedPieces == true ? takeLive.PieceCpuMs : speech.WorkerCpuMs;
                 timing["nativeRecognitionMs"] = speech.RecognitionMs; timing["audioContextFrames"] = speech.AudioContext;
                 // The worker sends 0 for stages whisper.cpp does not report for its finished-text state.
                 if (speech.EncodeMs > 0) timing["encoderMs"] = speech.EncodeMs;
                 if (speech.DecodeMs > 0) timing["decoderMs"] = speech.DecodeMs;
             }
             // One private, overwritten timing record. No words, audio, paths, or application names.
-            try { store.Write("last-processing-times.json", timing); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            var evidence = timing.ToDictionary(x => x.Key, x => (object)x.Value);
+            evidence["engine"] = Path.GetFileName(whisper.Executable);
+            evidence["liveStopCode"] = takeLive?.Session.TooSlow == true ? "tooSlow" : takeLive?.Session.Failed == true ? "failed" : "none";
+            evidence["typingStopCode"] = typingStopCode;
+            try { store.Write("last-processing-times.json", evidence); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             Diagnostics.Recorder.EndTake([new DiagField("result", tooShort ? "too short" : outcome), .. timing.Select(t => new DiagField(t.Key, t.Value))]);
         }
     }
@@ -474,7 +498,7 @@ internal sealed partial class Program : Application
         if (refused != null) { InsertionLog.Record("live typing not started: " + refused); return detail; }
         typingSession = recognizer.SessionName; place.LooksOver();
         preview.SetNote(field.TypingNote);
-        if (transcript.Text.Length > 0 && typing.Reconcile(typingSession, transcript.Text) is LiveStop stop) TypingStopped(stop);
+        if (transcript.Text.Length > 0 && typing.ReconcileCommitted(typingSession, transcript.Text, recognizer.Session.Committed) is LiveStop stop) TypingStopped(stop);
         else PlaceLiveWords();
         return null;
     }

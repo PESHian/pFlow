@@ -15,6 +15,16 @@ if (!$UseBundledEngine) {
     if (!(Test-Path $archive)) { Invoke-WebRequest 'https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.5.tar.gz' -OutFile $archive }
     if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'ff1a9053feb509ff9d7729703355541ae9690073a6b1c40eb692c962e0dc1720') { throw 'Whisper source checksum mismatch.' }
     if (!(Test-Path "$cache\whisper.cpp-1.9.5")) { tar -xf $archive -C $cache; if ($LASTEXITCODE) { throw 'Could not extract Whisper.' } }
+    $patch = Join-Path $root 'native\patches\ggml-wait.patch'
+    if ((Get-FileHash $patch -Algorithm SHA256).Hash -ne 'fb405ff1137a447d7be6ebf7fd3682303e0848607c0853dc95b3dd31bfb610b7') { throw 'Whisper wait patch checksum mismatch.' }
+    # Re-extract each build so no stale or partially patched source can be reused.
+    Remove-Item "$cache\whisper.cpp-1.9.5" -Recurse -Force
+    tar -xf $archive -C $cache
+    if ($LASTEXITCODE) { throw 'Could not extract Whisper.' }
+    git -C "$cache\whisper.cpp-1.9.5" apply --check $patch
+    if ($LASTEXITCODE) { throw 'Whisper wait patch does not apply.' }
+    git -C "$cache\whisper.cpp-1.9.5" apply $patch
+    if ($LASTEXITCODE) { throw 'Whisper wait patch failed.' }
     $platform = @{arm64='ARM64';x64='x64';x86='Win32'}[$arch]
     $compiler = if ($arch -eq 'arm64') { @('-T','ClangCL','-DGGML_CPU_ARM_ARCH=armv8-a') } else { @() }
     # The baseline worker uses nothing newer than SSE2, so it runs on any processor. Without AVX2/FMA/F16C
@@ -23,7 +33,8 @@ if (!$UseBundledEngine) {
     # when the processor has AVX2, FMA, F16C and BMI2 (PFlow.Core SpeechEngine.Choose).
     $baseline = @('-DGGML_SSE42=OFF','-DGGML_AVX=OFF','-DGGML_AVX2=OFF','-DGGML_BMI2=OFF','-DGGML_FMA=OFF','-DGGML_F16C=OFF')
     $avx2 = @('-DGGML_SSE42=ON','-DGGML_AVX=ON','-DGGML_AVX2=ON','-DGGML_BMI2=ON','-DGGML_FMA=ON','-DGGML_F16C=ON')
-    $variants = @(@{Name='';Isa=$baseline}); if ($arch -eq 'x64') { $variants += @{Name='-avx2';Isa=$avx2} }
+    $avx = @('-DGGML_SSE42=ON','-DGGML_AVX=ON','-DGGML_AVX2=OFF','-DGGML_BMI2=OFF','-DGGML_FMA=OFF','-DGGML_F16C=ON')
+    $variants = @(@{Name='';Isa=$baseline}); if ($arch -eq 'x64') { $variants += @{Name='-avx';Isa=$avx}; $variants += @{Name='-avx2';Isa=$avx2} }
     New-Item -ItemType Directory -Force $engine | Out-Null
     foreach ($variant in $variants) {
         $build = "$cache\worker-$arch$($variant.Name)"
@@ -37,6 +48,7 @@ if (!$UseBundledEngine) {
 }
 if (!(Test-Path "$engine\whisper-cli.exe") -or !(Test-Path "$engine\pflow-whisper.exe")) { throw "Missing CPU engine for $rid." }
 if ($arch -eq 'x64' -and !(Test-Path "$engine\pflow-whisper-avx2.exe")) { throw "Missing AVX2 speech worker for $rid." }
+if ($arch -eq 'x64' -and !(Test-Path "$engine\pflow-whisper-avx.exe")) { throw "Missing AVX speech worker for $rid." }
 if ($arch -ne 'x86' -and !(Test-Path "$root\text-engine\$rid\llama-completion.exe")) { & "$PSScriptRoot\prepare-text-engine.ps1" -Architecture $arch }
 dotnet run --project "$root\PFlow.Tests" -c Release
 if ($LASTEXITCODE) { throw 'Core checks failed.' }

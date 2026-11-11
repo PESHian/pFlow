@@ -153,6 +153,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     public bool Closed { get; private set; }
     public bool Failed { get; private set; }
     /// Live words ended for this take because two windows in a row were slower than real time.
+    public int SlowWindows { get; private set; }
     public bool TooSlow { get; private set; }
     int slowRun;
     public int Inferences { get; private set; }
@@ -163,6 +164,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     public int RingCapacity => ring.Capacity;
     public bool Busy { get { lock (sync) return inFlight != null; } }
     public long TotalSamples { get { lock (sync) return ring.Total; } }
+    public string Committed { get { lock (sync) return merger.Committed; } }
     public string Text { get { lock (sync) return merger.Text; } }
 
     /// 16 kHz mono PCM from the recorder thread. Ignored after Close.
@@ -221,7 +223,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
             inFlight = null;
             Rest(request, canceled: false);
             if (Closed || Failed) return null;
-            return merger.Apply(request.Window(segments)) ? new TranscriptUpdate(Session.ToString(), request.Sequence, merger.Text, false) : null;
+            return merger.Apply(request.Window(segments)) ? new TranscriptUpdate(Session.ToString(), request.Sequence, merger.Text, false) { Committed = merger.Committed } : null;
         }
     }
 
@@ -241,7 +243,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
         if (clock == null || Closed) { LastVerdict = new(ended.Sequence, audioMs, took, -1, canceled, false, false, slowRun, TooSlow); return; }
         long limit = Math.Max(audioMs, SlowWindowFloorMs);
         bool slow = canceled || took > limit;
-        if (slow) { if (++slowRun >= SlowWindowsBeforeStop) TooSlow = true; }
+        if (slow) { SlowWindows++; if (++slowRun >= SlowWindowsBeforeStop) TooSlow = true; }
         else slowRun = 0;
         LastVerdict = new(ended.Sequence, audioMs, took, limit, canceled, true, slow, slowRun, TooSlow);
     }

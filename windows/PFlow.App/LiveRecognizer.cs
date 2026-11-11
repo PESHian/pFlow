@@ -13,6 +13,16 @@ internal sealed class LiveRecognizer
     readonly Action onFailure;
     readonly Action? onTooSlow;
     readonly TimeSpan windowLimit;
+    readonly FinishedPiecePlanner pieces = new();
+    readonly object pieceSync = new();
+    readonly List<(FinishedPiece Piece, string Text)> completedPieces = [];
+    readonly string[]? vocabulary;
+    readonly bool liveEnabled;
+    readonly CancellationToken takeCancel;
+    bool piecesFailed;
+    internal bool UsedPieces { get; private set; }
+    internal double PieceCpuMs { get; private set; }
+    volatile bool computingPiece;
     readonly CancellationTokenSource stopping = new();
     readonly TimeSpan tick;
     Task? loop;
@@ -23,15 +33,58 @@ internal sealed class LiveRecognizer
     /// words end for the take, the words shown stay, the final pass runs as usual.
     /// `windowLimit` (default LiveSession.WindowLimitMs) cancels a window that runs too long; it then counts as slow.
     internal LiveRecognizer(uint take, Whisper whisper, string language, Action<TranscriptUpdate> onUpdate, Action onFailure, TimeSpan? tick = null,
-        Action? onTooSlow = null, TimeSpan? windowLimit = null)
+        Action? onTooSlow = null, TimeSpan? windowLimit = null, IEnumerable<string>? vocabulary = null, bool liveEnabled = true, CancellationToken takeCancel = default)
     {
+        this.vocabulary = vocabulary?.ToArray(); this.liveEnabled = liveEnabled; this.takeCancel = takeCancel;
         session = new LiveSession(take, clock: () => Environment.TickCount64); this.whisper = whisper; this.language = language;
         this.onUpdate = onUpdate; this.onFailure = onFailure; this.tick = tick ?? TimeSpan.FromMilliseconds(LiveSession.CheckMs);
         this.onTooSlow = onTooSlow; this.windowLimit = windowLimit ?? TimeSpan.FromMilliseconds(LiveSession.WindowLimitMs);
     }
 
     /// 16-bit PCM from the recorder's writer thread (never the audio callback).
-    internal void Append(byte[] pcm) => session.Append(MemoryMarshal.Cast<byte, short>(pcm.AsSpan(0, pcm.Length & ~1)));
+    internal void Append(byte[] pcm)
+    {
+        var samples = MemoryMarshal.Cast<byte, short>(pcm.AsSpan(0, pcm.Length & ~1));
+        session.Append(samples);
+        if (vocabulary != null) lock (pieceSync) pieces.Append(samples);
+    }
+    async Task<bool> NextPiece(CancellationToken cancel)
+    {
+        FinishedPiece? piece;
+        lock (pieceSync) { if (piecesFailed || pieces.Failed) return false; piece = pieces.Next(); }
+        if (piece == null) return false;
+        computingPiece = true;
+        try {
+            string text = await whisper.TranscribePiece(piece.Samples, language, vocabulary!, cancel);
+            PieceCpuMs += Math.Max(0, whisper.LastMetrics.WorkerCpuMs);
+            completedPieces.Add((piece, text));
+        } catch (Exception error) when (error is not OperationCanceledException) {
+            piecesFailed = true;
+            Diagnostics.Recorder.Event("piece.failed", new DiagField("reason", PrivateLog.Reason(error)));
+        } finally { computingPiece = false; }
+        return true;
+    }
+    /// Called after Stop and after the recorder's cut. Any missing or failed piece uses the whole file instead.
+    internal async Task<string?> FinishedText(long keptSamples, CancellationToken cancel)
+    {
+        if (vocabulary == null || piecesFailed || pieces.Failed || pieces.Cuts == 0) return null;
+        try {
+            while (await NextPiece(cancel)) { }
+            if (piecesFailed || completedPieces.Any(p => p.Piece.End > keptSamples)) return null;
+            FinishedPiece? tail; lock (pieceSync) tail = pieces.Tail(keptSamples);
+            if (tail == null) return null;
+            var words = completedPieces.Select(p => p.Text).ToList();
+            if (tail.Samples.Length > 0) {
+                words.Add(await whisper.TranscribePiece(tail.Samples, language, vocabulary, cancel));
+                PieceCpuMs += Math.Max(0, whisper.LastMetrics.WorkerCpuMs);
+            }
+            string text = string.Join(" ", words.Where(w => !string.IsNullOrWhiteSpace(w)));
+            UsedPieces = !string.IsNullOrWhiteSpace(text);
+            return UsedPieces ? text : null;
+        } catch (Exception error) when (error is not OperationCanceledException) {
+            Diagnostics.Recorder.Event("piece.failed", new DiagField("stage", "tail"), new DiagField("reason", PrivateLog.Reason(error))); return null;
+        }
+    }
 
     internal void Start() => loop = Task.Run(Run);
 
@@ -40,7 +93,8 @@ internal sealed class LiveRecognizer
         try {
             while (!stopping.IsCancellationRequested) {
                 await Task.Delay(tick, stopping.Token);
-                if (session.Next() is not { } request) continue;
+                if (vocabulary != null && await NextPiece(takeCancel)) continue;
+                if (!liveEnabled || session.Next() is not { } request) continue;
                 IReadOnlyList<WhisperWindowSegment>? segments;
                 // A window that outlives the limit is canceled (the worker keeps its warm model) and counts as slow.
                 using var window = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
@@ -48,7 +102,7 @@ internal sealed class LiveRecognizer
                 try { segments = await whisper.RecognizeLive(request, language, window.Token, started: () => { began = Environment.TickCount64; session.Begin(request); window.CancelAfter(windowLimit); }); }
                 catch (Exception error) when (!stopping.IsCancellationRequested) {
                     Diagnostics.Recorder.Event("live.failed", new DiagField("window", request.Sequence), new DiagField("reason", PrivateLog.Reason(error)));
-                    session.Fail(); onFailure(); return;
+                    session.Fail(); onFailure(); continue;
                 }
                 TranscriptUpdate? update = null;
                 if (segments == null) session.Abandon(request);
@@ -59,13 +113,13 @@ internal sealed class LiveRecognizer
                 if (session.TooSlow) {
                     Diagnostics.Recorder.Event("live.tooSlow", new DiagField("afterWindows", session.Inferences), new DiagField("slowInARow", LiveSession.SlowWindowsBeforeStop),
                         new DiagField("floorMs", LiveSession.SlowWindowFloorMs), new DiagField("windowLimitMs", (long)windowLimit.TotalMilliseconds));
-                    onTooSlow?.Invoke(); return;
+                    onTooSlow?.Invoke();
                 }
             }
         } catch (OperationCanceledException) { }
         catch (Exception error) {
             // W10: live words that stop for any reason say so (the card's plain line), never silently.
-            session.Fail();
+            piecesFailed = true; session.Fail();
             if (!stopping.IsCancellationRequested) {
                 Diagnostics.Recorder.Event("live.failed", new DiagField("stage", "live loop"), new DiagField("reason", PrivateLog.Reason(error)));
                 onFailure();
@@ -108,6 +162,7 @@ internal sealed class LiveRecognizer
         stopping.Cancel();
         Diagnostics.Recorder.Event("live.stop", new DiagField("windows", session.Inferences), new DiagField("silentSkipped", session.SilentWindows),
             new DiagField("tooSlow", session.TooSlow), new DiagField("failed", session.Failed), new DiagField("words", DiagnosticRecorder.Words(text)));
+        if (loop != null && computingPiece) await loop;
         if (loop != null && await Task.WhenAny(loop, Task.Delay(limit ?? TimeSpan.FromSeconds(3))) != loop) {
             whisper.EndWorker();
             await loop;

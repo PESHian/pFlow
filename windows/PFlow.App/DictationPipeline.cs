@@ -17,7 +17,7 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
     /// reason line, whenever the words did not go into the app (one rule: InsertionPrompt.Offer).
     internal readonly record struct Result(string Status, string? Notice, (string Text, string Reason)? Prompt = null);
     internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, bool ReportUnavailable);
-    internal async Task<Prepared> Prepare(string audio, double seconds, string folder, Action<Phase, string?> state, CancellationToken cancel)
+    internal async Task<Prepared> Prepare(string audio, double seconds, string folder, Action<Phase, string?> state, CancellationToken cancel, Func<CancellationToken, Task<string?>>? pieces = null)
     {
         state(Phase.Processing, "Transcribing");
         string raw;
@@ -26,7 +26,8 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
             // quiet (StallLimit), so a slow processor is never cut off while it is still working.
             // This outer limit only bounds the whole wait: ten times the recording plus two minutes.
             transcription.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(seconds * 10 + 120, 120, 3600)));
-            try { raw = await Measure("recognitionMs", () => whisper.Transcribe(audio, store.Preferences.Language, store.Preferences.DictionaryTerms, transcription.Token)); }
+            try { raw = await Measure("recognitionMs", async () => (pieces == null ? null : await pieces(transcription.Token))
+                ?? await whisper.Transcribe(audio, store.Preferences.Language, store.Preferences.DictionaryTerms, transcription.Token)); }
             catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new RecognitionFailure("Transcription took too long. Try a shorter recording.", null); }
             catch (Exception error) when (error is not OperationCanceledException) { throw new RecognitionFailure(error.Message, error); }
         }
@@ -61,10 +62,10 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
         return new Prepared(text, rtf, TextProcessing.WordCount(raw), unavailable);
     }
     internal async Task<Result> Run(string audio, double seconds, IInsertionTarget originalTarget, string folder,
-        IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, string? liveWords = null, LiveTyping? typing = null)
+        IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, string? liveWords = null, LiveTyping? typing = null, Func<CancellationToken, Task<string?>>? pieces = null)
     {
         Prepared prepared;
-        try { prepared = await Prepare(audio, seconds, folder, state, cancel); }
+        try { prepared = await Prepare(audio, seconds, folder, state, cancel, pieces); }
         catch (RecognitionFailure error) when (LiveTake.Recoverable(liveWords) is { } kept) {
             // Recognition of the whole take failed after live words appeared: keep them, say so, type nothing more.
             bool typed = typing?.Typed() == true;
@@ -94,6 +95,7 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
             // Plain text replaces the provisional words once; styles cannot be set through a text range.
             var clock = Stopwatch.StartNew(); var (final, stop) = typing.Finalize(text); Timing?.Invoke("insertionMs", clock.Elapsed.TotalMilliseconds);
             if (final == LiveFinal.Applied) {
+                InsertionTarget.Landing?.Invoke(true);
                 result = rtf != null ? InsertionTarget.PlainOnly : "Inserted";
                 // The finished words only, once; the live words never touch the clipboard.
                 if (preferences.CopyDictationToClipboard) {

@@ -75,7 +75,9 @@ internal static partial class Program
             long now = clock.ElapsedMilliseconds;
             if (result.Report.FailedAtMs >= 0 && place.LiveStopNote == null) place.RecognitionStopped("Live words stopped");
             if (result.Report.TooSlowAtMs >= 0 && place.LiveStopNote == null) place.RecognitionStopped(LiveTake.TooSlowNote);
-            if (result.CardWordsMs < 0 && place.Shows(mode, true, typing, now) && (lastText.Trim().Length > 0 || place.LiveStopNote != null)) { result.CardWordsMs = now; result.CardNote = place.Note(true, typing) ?? target.TypingNote; }
+            bool cardUp = place.Shows(mode, true, typing, now);
+            if (cardUp) preview.Reveal(capsule.Handle); else preview.Conceal();
+            if (result.CardWordsMs < 0 && cardUp && (lastText.Trim().Length > 0 || place.LiveStopNote != null)) { result.CardWordsMs = now; result.CardNote = place.Note(true, typing) ?? target.TypingNote; }
         }
         async Task During(TakeReport report, LiveRecognizer? live)
         {
@@ -123,12 +125,12 @@ internal static partial class Program
             if (look >= looks.Length) place.LooksOver();
         }
         result.Report = await FeedTake(name, audio, mode, false, whisper, store, preview, capsule, During,
-            typed: text => {
+            typed: (text, committed) => {
                 lastText = text;
-                if (typing && slot.Reconcile(session, text) is LiveStop stop) { result.Stops.Add(stop); place.TypingStopped(stop); InsertionLog.Record("live: " + LiveInlineText.StoppedNote(stop)); }
+                if (typing && slot.ReconcileCommitted(session, text, committed) is LiveStop stop) { result.Stops.Add(stop); place.TypingStopped(stop); InsertionLog.Record("live: " + LiveInlineText.StoppedNote(stop)); }
                 else if (typing) place.Held(slot.HeldBack(session), clock.ElapsedMilliseconds);
                 Shown(null);
-            });
+            }, showCard: false);
         result.Typed = typing && slot.Typed(session);
         InsertionLog.Record("live: windows=" + result.Report.Windows + " typed=" + result.Typed);
         string wav = Path.Combine(directory, name + ".wav"); File.Copy(Path.Combine(root, audio), wav, true);
@@ -140,7 +142,7 @@ internal static partial class Program
         DictationPipeline.Result run;
         try {
             run = await pipeline.Run(wav, result.Report.AudioMs / 1000, target, directory, owner, (_, _) => { }, CancellationToken.None, result.Report.LiveWords,
-                typing ? new LiveTyping(text => slot.Finalize(session, text), () => slot.Typed(session), () => slot.Cancel(session), () => slot.Collapse(session), () => slot.Selection(session)) : null);
+                typing ? new LiveTyping(text => slot.Finalize(session, text), () => slot.Typed(session), () => slot.Cancel(session), () => slot.Collapse(session), () => slot.Selection(session)) : null, result.Report.FinishedPieces);
         } catch (RecognitionFailure error) {
             // As Program.Finish does: the take failed; the recorder says so.
             InsertionLog.Record("take failed: " + InsertionLog.Reason(error));
@@ -150,6 +152,7 @@ internal static partial class Program
             return result;
         }
         result.Report.FinalMs = final.Elapsed.TotalMilliseconds;
+        preview.Clear();
         result.Status = run.Status; result.Final = store.History.Count > 0 ? store.History[0].Text : ""; result.Card = run.Prompt != null;
         InsertionLog.Record("take done: " + (result.Report.AudioMs / 1000).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, status=" + run.Status);
         recorder.EndTake([new DiagField("result", run.Status), .. timing.Select(t => new DiagField(t.Key, t.Value))]);
@@ -171,6 +174,13 @@ internal static partial class Program
         string name = "pflow-fictional-live-" + variant + "-" + Guid.NewGuid().ToString("N");
         string html = Path.Combine(root, name + ".html");
         string field = variant switch {
+            "mail" or "mail-rewrite" => "<div id=nest><div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional mail body'>" + prefix + "<br><div id=sig>Fictional signature.</div></div></div><span id=ghost style='color:gray'></span>"
+                + "<script>var body=document.getElementById('b'),nest=document.getElementById('nest');for(var i=0;i<60;i++){var d=document.createElement('div');nest.parentNode.insertBefore(d,nest);d.appendChild(nest);nest=d;}"
+                + "for(var i=0;i<5000;i++){var n=document.createElement('span');n.hidden=true;n.textContent='fictional';document.body.appendChild(n);}"
+                + "var suggestion;body.addEventListener('input',function(){clearTimeout(suggestion);suggestion=setTimeout(function(){document.getElementById('ghost').textContent='fictional suggestion';},400);});"
+                + "setInterval(function(){var end=performance.now()+30;while(performance.now()<end){}},100);"
+                + (variant == "mail-rewrite" ? "setTimeout(function(){var sig=document.getElementById('sig');sig.textContent='Fictional signature changed by page.';},6000);" : "")
+                + "</script>",
             "password" => "<input id=b type=password aria-label='Fictional secret'>",
             "textarea" => "<textarea id=b aria-label='Fictional area' rows=6 cols=60>" + prefix + "</textarea>",
             "input" => "<input id=b type=text aria-label='Fictional line' size=80 value='" + prefix + "'>",
@@ -186,7 +196,7 @@ internal static partial class Program
         File.WriteAllText(html, "<!doctype html><meta charset=utf-8><title>" + name + "</title><style>body{font:16px sans-serif;margin:24px}[contenteditable]{min-height:120px;border:1px solid #888;padding:8px}</style>"
             + "<p>Fictional compose</p>" + field
             + "<script>var b=document.getElementById('b');function mirror(){var t=b.type==='password'?('len:'+b.value.length):(b.value!==undefined?b.value:b.innerText);var p=document.getElementById('p');document.title='" + name + " | '+t.replace(/\\s+/g,' ')+(p?' | pw len:'+p.value.length:'');}"
-            + "function end(){b.focus();if(b.setSelectionRange){b.setSelectionRange(b.value.length,b.value.length);}else{var r=document.createRange();r.selectNodeContents(b);r.collapse(false);var s=getSelection();s.removeAllRanges();s.addRange(r);}}"
+            + "function end(){b.focus();if(b.setSelectionRange){b.setSelectionRange(b.value.length,b.value.length);}else{var r=document.createRange();r.selectNodeContents(b);var sig=document.getElementById('sig');if(sig){r.setEndBefore(sig);r.collapse(false);}else r.collapse(false);var s=getSelection();s.removeAllRanges();s.addRange(r);}}"
             + "b.addEventListener('input',mirror);var pw=document.getElementById('p');if(pw)pw.addEventListener('input',mirror);window.addEventListener('load',function(){end();mirror();});</script>");
         string path = browser == "chrome" ? @"C:\Program Files\Google\Chrome\Application\chrome.exe"
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe");

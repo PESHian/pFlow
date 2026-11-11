@@ -110,7 +110,7 @@ internal sealed class LiveKeyField : ILiveTextField
         string expected = value[..range.Start] + text + value[range.Start..];
         if (!SendChecked(Native.UnicodeText(text))) return false;
         var caret = new TextSpan(range.Start + text.Length, 0);
-        return Until(() => Shown() is var shown && shown.Value == expected && shown.Selection == caret, 800 + 15 * text.Length);
+        return Until(() => Shown() is var shown && shown.Value != null && ReadBack.Shows(shown.Value, expected) != null && shown.Selection == caret, 800 + 15 * text.Length);
     }
 
     /// An empty range: no keys, the caret is already where the last write left it; this only checks.

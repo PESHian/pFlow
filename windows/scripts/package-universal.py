@@ -96,7 +96,7 @@ for architecture, machine in machines.items():
     shutil.copytree(source, dest)
     required = ['pFlow.exe', 'engine/whisper-cli.exe', 'engine/pflow-whisper.exe']
     if architecture == 'x64':
-        required.append('engine/pflow-whisper-avx2.exe')  # chosen at run time on processors with AVX2 (SpeechEngine.Choose)
+        required.extend(['engine/pflow-whisper-avx.exe', 'engine/pflow-whisper-avx2.exe'])  # chosen at run time on processors with AVX2 (SpeechEngine.Choose)
     for name in required:
         assert pe(dest / name)[0] == machine, name
     for name in ('install-windows.ps1', 'WindowsArchitecture.ps1'):
