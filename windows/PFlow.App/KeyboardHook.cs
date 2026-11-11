@@ -34,7 +34,7 @@ internal sealed class KeyboardHook : IDisposable
     /// A keyboard layout on this PC types with Right Alt (AltGr): Right Alt is then neither offered nor learned (ActivationKeys.Refusal).
     public bool LayoutHasAltGr => altGr();
     /// Test seam: input a program sends with this extra-info tag counts as the person's (the live checks cannot make
-    /// input Windows does not mark as injected). 0, the default, counts no injected input at all.
+    /// input Windows does not mark as injected). 0, the default, counts no injected input; pFlow's own tag is distinct and never matches.
     internal static nuint PersonTag { get; set; }
     /// W11c: when the key event behind the action being run happened (Environment.TickCount64's clock), or 0 outside one.
     /// A take's 0.3 s minimum counts the key itself: the field lookup at a take's start can hold its actions back.

@@ -29,6 +29,38 @@ internal static class Fix030Checks
     }
     public static void Run(string? only = null)
     {
+        if (only == null || only == "round3-words") {
+            foreach (var (prefix, late, words) in new[] { ("Hi ", "Bob,", "thanks for"), ("", "Hi", "thanks for"), ("Note: ", "Ana:", "harbor lights") }) {
+                var f = new Field { Value = prefix, Caret = new(prefix.Length, 0), SuggestionView = true };
+                var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", words, words);
+                f.Value = prefix + late + words; f.Caret = new(f.Value.Length, 0);
+                string unchanged = f.Value;
+                Check("R3 glued typed word survives " + late, slot.Finalize("t", "Thanks for the notes.").Result == LiveFinal.Left && f.Value == unchanged && f.Caret.Length == 0 && slot.Selection("t") == null);
+            }
+            {
+                var f = new Field(); var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "teh harbor lights", "teh harbor lights");
+                f.Value = "Note: the harbor lights"; f.Caret = new(f.Value.Length, 0);
+                Check("R3 first word autocorrect lands", slot.Finalize("t", "The harbor lights glow.").Result == LiveFinal.Replace);
+            }
+        }
+        if (only == null || only == "round3-batch") {
+            var f = new Field(); var slot = new LiveInlineSlot(); slot.Begin("t", f);
+            slot.ReconcileCommitted("t", "harbor lights", "harbor lights");
+            f.Send = false; f.Accept = false;
+            slot.ReconcileCommitted("t", "harbor lights glow softly", "harbor lights glow softly");
+            f.Value = "Note: harbour lights"; f.Caret = new(f.Value.Length, 0);
+            Check("R3 unsent batch compares confirmed words", slot.Finalize("t", "Harbor lights glow.").Result == LiveFinal.Replace);
+        }
+        if (only == null || only == "round3-tags") {
+            Check("R3 own and person tags differ", PFlow.Windows.Native.OwnInputTag != PFlow.Windows.Native.PersonInputTag);
+            var keys = new[] { PFlow.Windows.Native.Key(0x51), PFlow.Windows.Native.Key(0x51), PFlow.Windows.Native.Key(0x51) };
+            keys[1].Data.Keyboard.Extra = PFlow.Windows.Native.PersonInputTag; keys[2].Data.Keyboard.Extra = 123;
+            PFlow.Windows.Native.TagOwnInput(keys);
+            Check("R3 untagged key gets own tag", keys[0].Data.Keyboard.Extra == PFlow.Windows.Native.OwnInputTag);
+            Check("R3 tagged keys keep tags", keys[1].Data.Keyboard.Extra == PFlow.Windows.Native.PersonInputTag && keys[2].Data.Keyboard.Extra == 123);
+        }
         if (only == "round2" || only == null) {
             foreach (string alien in new[] { "other writer's text at pFlow's start", "harbor lights plus extra", "one two three four" }) {
                 var f = new Field { SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);

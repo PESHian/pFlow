@@ -182,7 +182,7 @@ internal static partial class Program
                 + "document.addEventListener('selectionchange',function(){var g=document.getElementById('ghost'),s=getSelection();if(!g||removing||!s.rangeCount)return;var r=document.createRange();r.setStartBefore(g);r.collapse(true);if(!s.isCollapsed||s.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START,r)!==0)unghost();});"
                 + "body.addEventListener('input',function(){clearTimeout(suggestion);suggestion=setTimeout(function(){var s=getSelection();if(!s.rangeCount||!s.isCollapsed)return;var r=s.getRangeAt(0).cloneRange();if(!body.contains(r.startContainer))return;unghost();var g=document.createElement('span');g.id='ghost';g.contentEditable='false';g.style.color='gray';g.textContent='fictional suggestion';r.insertNode(g);r.setStartBefore(g);r.collapse(true);s.removeAllRanges();s.addRange(r);},400);});"
                 + "setInterval(function(){var end=performance.now()+30;while(performance.now()<end){}},100);"
-                + (variant == "mail-rewrite" ? "var rewritten=false;body.addEventListener('input',function(){if(rewritten)return;setTimeout(function(){var s=getSelection();if(!s.rangeCount||!s.isCollapsed)return;var n=s.anchorNode;if(n.nodeType!==3||n.textContent.length<12)return;var at=s.anchorOffset;n.textContent=n.textContent.replace(/[a-zA-Z]{4,}/,function(w){rewritten=true;return 'z'.repeat(w.length);});var r=document.createRange();r.setStart(n,Math.min(at,n.length));r.collapse(true);s.removeAllRanges();s.addRange(r);},20);});" : "")
+                + (variant == "mail-rewrite" ? "var rewritten=false;body.addEventListener('input',function(e){if(rewritten||e.inputType!=='insertText')return;setTimeout(function(){var s=getSelection();if(!s.rangeCount||!s.isCollapsed)return;var n=s.anchorNode;if(n.nodeType!==3||n.textContent.length<12)return;var at=s.anchorOffset,oldLength=n.length;n.textContent=n.textContent.replace(/[a-zA-Z]{4,}/,function(w){rewritten=true;return 'harbour';});var r=document.createRange();r.setStart(n,Math.min(at+n.length-oldLength,n.length));r.collapse(true);s.removeAllRanges();s.addRange(r);},20);});" : "")
                 + (variant == "mail-late" ? "var replaying=false;body.addEventListener('beforeinput',function(e){if(replaying||e.inputType!=='insertText')return;e.preventDefault();var t=e.data||'';setTimeout(function(){unghost();replaying=true;document.execCommand('insertText',false,t);replaying=false;},1500);});" : "")
                 + "</script>",
             "password" => "<input id=b type=password aria-label='Fictional secret'>",
@@ -488,6 +488,17 @@ internal static partial class Program
                         Check("slow read-back: nothing more is typed for the take", slot.Reconcile("slow", "harbor lights glow over the quiet water tonight again and again") == null && Flat(Shown()) == after);
                         continue;
                     }
+                    {
+                        var (slot, before) = await Begin("rewrite-person-tag");
+                        Native.Send(Native.Key(0x10));
+                        for (int i = 0; i < "harbor lights".Length; i++) Native.Send(Native.Key(0x25, extended: true), Native.Key(0x25, true, true));
+                        Native.Send(Native.Key(0x10, true)); Native.Send(Native.UnicodeText("harbour lights"));
+                        await Task.Delay(300);
+                        Native.Send(PersonKey(0x10), PersonKey(0x10, true)); await Task.Delay(200);
+                        string unchanged = Shown();
+                        Check("tagged person key during rewritten take refuses landing", slot.Finalize("rewrite-person-tag", "Harbor lights glow tonight.").Result == LiveFinal.Left
+                            && Flat(unchanged) == Flat(before[..^"harbor lights".Length] + "harbour lights") && Shown() == unchanged && Selected().Length == 0);
+                    }
                     // 1. Another window comes to the front just before the key batch.
                     {
                         var (slot, before) = await Begin("away");
@@ -586,7 +597,7 @@ internal static partial class Program
                     }
                     // Fix round 2: the person clicks, or Shift+clicks, in the field right after pFlow selected its words (at once,
                     // and 50 ms later). Chrome's UI Automation can still report pFlow's selection then, so only the person-input
-                    // watch can see it. The harness's own input is marked as the person's (InputWatch.CountedTag).
+                    // watch can see it. The harness's own input is marked as the person's (PersonTag).
                     // -1: at the worst moment, after the last read of the field and before the last checks (InsertionTarget.BeforeReady),
                     // when Chrome has not even drawn the click yet, so no read of the selection could show it.
                     foreach (var (take, shift, after) in new[] { ("replace-click", false, 0), ("replace-shift-click", true, 50), ("replace-click-last", false, -1), ("replace-shift-click-last", true, -1) }) {
@@ -594,7 +605,6 @@ internal static partial class Program
                         var target = InsertionTarget.Capture();
                         var box = Find("Fictional body").Current.BoundingRectangle;
                         GetPhysicalCursorPos(out var previous); SetPhysicalCursorPos((int)(box.Left + 6), (int)(box.Top + box.Height / 2));
-                        InputWatch.CountedTag = PersonTag;
                         string status, readBack = "?"; long clickMs, answerMs; LiveFinal final;
                         try {
                             (final, _) = slot.Finalize(take, "Harbor lights glow tonight.");
@@ -608,7 +618,7 @@ internal static partial class Program
                             clickMs = after >= 0 ? at : 0;
                             try { status = await target.InsertOverSelection("Harbor lights glow tonight.", slot.Selection(take)!, IntPtr.Zero, false, CancellationToken.None); } catch (InvalidOperationException error) { status = error.Message; }
                             answerMs = clock.ElapsedMilliseconds; if (after < 0) clickMs = at;
-                        } finally { InputWatch.CountedTag = 0; InsertionTarget.BeforeReady = null; SetPhysicalCursorPos(previous.X, previous.Y); }
+                        } finally { InsertionTarget.BeforeReady = null; SetPhysicalCursorPos(previous.X, previous.Y); }
                         await Task.Delay(600);
                         string settled = Selected();
                         bool collapsed = slot.Collapse(take); await Task.Delay(300);
@@ -700,7 +710,7 @@ internal static partial class Program
         } finally { LiveKeyField.Enabled = wasEnabled; await CloseOurNotepadTab(notepad, noteName); try { Directory.Delete(directory, true); } catch (IOException) { } }
     }
     /// The live checks' stand-in for the person: input marked with this tag counts as the person's in InputWatch.
-    const nuint PersonTag = 0x50464C57;
+    const nuint PersonTag = Native.PersonInputTag;
     static Native.Input PersonKey(ushort key, bool up = false) => new() { Type = 1, Data = new() { Keyboard = new() { Vk = key, Flags = up ? Native.KEYEVENTF_KEYUP : 0, Extra = PersonTag } } };
     static Native.Input PersonMouse(uint flags) => new() { Type = 0, Data = new() { Mouse = new() { Flags = flags, Extra = PersonTag } } };
     /// `part` is empty or the first whole words of `spoken` (never half a word).
