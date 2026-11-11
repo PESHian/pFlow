@@ -226,7 +226,8 @@ public sealed class LiveInlineOwnership
 
     /// Reports how the write went and what the field shows now. Anything but
     /// the exact expected result ends live typing for the take.
-    public LiveStep Confirm(bool accepted, LiveFieldState state)
+    bool unconfirmedKeys;
+    public LiveStep Confirm(bool accepted, LiveFieldState state, bool keysSent = true)
     {
         if (pending is not { } written) return LiveStep.None;
         var (owned, words, caret) = written;
@@ -235,6 +236,7 @@ public sealed class LiveInlineOwnership
         string expected = before + owned + after;
         lastWrite = (expected, caret);
         attempted = written;
+        unconfirmedKeys = keysSent;
         if (!accepted || !state.Trusted || state.App != app || state.Element != LiveFieldState.Target || state.Secure
             || ReadBack.Shows(state.Value ?? "", expected) == null || state.Selection != caret) return Stop(LiveStop.Uncertain);
         Owned = owned; typedWords = words; Caret = caret;
@@ -255,13 +257,14 @@ public sealed class LiveInlineOwnership
         if (Stopped == LiveStop.Uncertain && state.Trusted && !state.Secure && state.App == app && state.Element == LiveFieldState.Target) {
             if (attempted is { } write && state.Selection == write.Caret && ReadBack.Shows(state.Value ?? "", before + write.Owned + after) != null) {
                 Owned = write.Owned; typedWords = write.Words; Caret = write.Caret; Stopped = null;
-            } else if (!state.EmptyViewAmbiguous && state.Value?.Length == ExpectedValue.Length && state.Selection == Caret && ReadBack.Shows(state.Value ?? "", ExpectedValue) != null) Stopped = null;
+            } else if (!unconfirmedKeys && !state.EmptyViewAmbiguous && state.Value?.Length == ExpectedValue.Length && state.Selection == Caret && ReadBack.Shows(state.Value ?? "", ExpectedValue) != null) Stopped = null;
         }
         // A page rewrite is ours only with a quiet take and both original boundaries intact.
         if (!personActed && Touched && Original.Length == 0 && state.Trusted && !state.Secure && state.App == app
             && state.Element == LiveFieldState.Target && state.Value is string changed && state.Selection is { Length: 0 } end
-            && end.Start > Original.Start && end.Start <= changed.Length && changed.StartsWith(before, StringComparison.Ordinal)
-            && changed[end.Start..] == after && !SplitsCharacter(changed, end.Start)) {
+            && end.Start > Original.Start && end.Start <= changed.Length && changed.Length >= before.Length && ReadBack.Plain(changed[..before.Length]) == ReadBack.Plain(before)
+            && ReadBack.Plain(changed[end.Start..]) == ReadBack.Plain(after) && !SplitsCharacter(changed, end.Start)
+            && WordRewrite(changed[Original.Start..end.Start], attempted?.Owned ?? Owned)) {
             PageRewritten = state.Selection != Caret || ReadBack.Shows(changed, ExpectedValue) == null;
             Owned = changed[Original.Start..end.Start]; Caret = end; Stopped = null;
         }
@@ -271,6 +274,13 @@ public sealed class LiveInlineOwnership
             || ReadBack.Shows(value.Substring(Original.Start, Owned.Length), Owned) == null) return null;
         int lead = Owned.Length - Owned.TrimStart().Length, words = Owned.Trim().Length;
         return words == 0 ? null : new TextSpan(Original.Start + lead, words);
+    }
+
+    static bool WordRewrite(string changed, string sent)
+    {
+        var a = ReadBack.Plain(changed).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var b = ReadBack.Plain(sent).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return a.Length > 0 && a.Length == b.Length && a.Zip(b).Count(pair => pair.First != pair.Second) <= 2;
     }
 
     /// The same words as the finished text: nothing to replace.
@@ -340,6 +350,7 @@ public interface ILiveTextField
     /// Selects `range` and replaces it with `text` through a native text-range
     /// operation, never with keys or the clipboard.
     bool Replace(TextSpan range, string text);
+    bool LastReplaceSentKeys => true;
     bool Select(TextSpan range);
     bool Select(TextSpan range, bool requireQuiet) => (!requireQuiet || !PersonActedDuringTake()) && Select(range);
     /// The line break the field stores: "\r\n" for an edit control, "\r" for rich edit.
@@ -508,7 +519,7 @@ public sealed class LiveInlineSession
                 bool accepted = field.Replace(write.Range, write.Text);
                 if (accepted && write.Select is TextSpan select) accepted = field.Select(select);
                 var after = field.State();
-                var confirmed = ownership.Confirm(accepted, after);
+                var confirmed = ownership.Confirm(accepted, after, field.LastReplaceSentKeys);
                 bool matched = confirmed is not LiveStep.Stopped;
                 Recorder.Detail("typing.write", new DiagField("stage", stage), new DiagField("method", field.Method), new DiagField("replaces", write.Range.Length), new DiagField("chars", write.Text.Length),
                     new DiagField("accepted", accepted), new DiagField("readBackMatches", matched), new DiagField("ms", Environment.TickCount64 - started));
