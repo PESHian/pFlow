@@ -306,23 +306,23 @@ struct AboutYouEditor: View {
                 VStack(alignment: .leading, spacing: Theme.s4) {
                     Self.note("Tell pFlow about you and your work. It listens for your names and words every time you dictate, and your reports use your details. Fill in only what helps. It is saved only on this Mac, and Apple Intelligence sees your details only while it sorts a report.")
                     SectionLabel("You")
-                    LabeledBox("Name, as it goes on your reports") { TextField("Officer Sam Rivera", text: $draft.name) }
-                    LabeledBox("Job title") { TextField("Patrol officer", text: $draft.jobTitle) }
-                    LabeledBox("ID or badge number") { TextField("Badge 4471", text: $draft.idNumber) }
-                    LabeledBox("Where you work") { TextField("Maple Hollow Police Department", text: $draft.organization) }
-                    LabeledBox("Team, unit or shift") { TextField("Patrol, night shift", text: $draft.team) }
-                    Self.note("Apple Intelligence uses these so “I” in your dictation means you, and it never names someone else as the writer. Type a number with its word, like Badge 4471. A section set to About you shows your details just as you typed them.")
+                    LabeledBox("Name, as it goes on your reports") { TextField("Sam Rivera", text: $draft.name) }
+                    LabeledBox("Job title") { TextField("Project manager", text: $draft.jobTitle) }
+                    LabeledBox("Employee ID number") { TextField("Employee ID 4471", text: $draft.idNumber) }
+                    LabeledBox("Where you work") { TextField("Bright Path Home Services", text: $draft.organization) }
+                    LabeledBox("Team, department or shift") { TextField("North team, day shift", text: $draft.team) }
+                    Self.note("Apple Intelligence uses these so “I” in your dictation means you, and it never names someone else as the writer. Type a number with its word, like Employee ID 4471. A section set to About you shows your details just as you typed them.")
                     SectionLabel("Your world")
-                    LabeledBox("People you often mention") { Self.list("Sgt. Lee Park, Dr. Amy Chen", $draft.people) }
-                    Self.note("Partners, your boss, coworkers, regular clients or patients. Put commas between names.")
-                    LabeledBox("Places you often mention") { Self.list("Elm Street, St. Mary’s Hospital, Pine Valley", $draft.places) }
-                    Self.note("Streets, buildings, towns, schools, courts and landmarks. The hard-to-spell ones help most.")
-                    LabeledBox("Words of your work") { Self.list("Narcan, CAD, Code 3, PRN", $draft.workWords) }
-                    Self.note("Terms, codes, short forms, and brand or drug names. pFlow listens for all of these every time you dictate, not only in reports.")
+                    LabeledBox("People you often mention") { Self.list("Lee Park, Dr. Amy Chen", $draft.people) }
+                    Self.note("Your boss, coworkers, partners, and regular clients, customers or patients. Put commas between names.")
+                    LabeledBox("Places you often mention") { Self.list("Elm Street, Harbor Mall, Pine Valley", $draft.places) }
+                    Self.note("Streets, offices, job sites, towns and landmarks. The hard-to-spell ones help most.")
+                    LabeledBox("Words of your work") { Self.list("CRM, HVAC, PO number, PRN", $draft.workWords) }
+                    Self.note("Terms, codes, short forms, and product or brand names. pFlow listens for all of these every time you dictate, not only in reports.")
                     SectionLabel("How your reports should read")
-                    TextField("Past tense. Short sentences. Names as LAST, First.", text: $draft.howReportsRead, axis: .vertical)
+                    TextField("Past tense. Short sentences. Plain words.", text: $draft.howReportsRead, axis: .vertical)
                         .lineLimit(2...5)
-                    Self.note("Think about who reads them: a judge, your boss, a patient’s chart, a client. Apple Intelligence follows this in the sections it sorts. Numbers, times and dates stay as you said them, and a section with everything you said keeps your own words.")
+                    Self.note("Think about who reads them: your boss, a client, a patient’s chart, a court. Apple Intelligence follows this in the sections it sorts. Numbers, times and dates stay as you said them, and a section with everything you said keeps your own words.")
                     Button("Save") { onSave(draft) }
                         .buttonStyle(PrimaryButtonStyle())
                     Text("Check each report before you send it. Apple Intelligence can still get things wrong.")

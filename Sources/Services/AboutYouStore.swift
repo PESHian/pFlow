@@ -4,10 +4,10 @@ import Observation
 /// What a person tells pFlow about themselves and their work, on Templates › About you.
 /// Saved only on this Mac. It shapes reports and what pFlow listens for; the log never sees it.
 struct AboutYou: Codable, Equatable {
-    /// As it goes on reports ("Officer Sam Rivera").
+    /// As it goes on reports ("Sam Rivera", "Dr. Amy Chen").
     var name = ""
     var jobTitle = ""
-    /// As typed, with the person's own label ("Badge 4471").
+    /// As typed, with the person's own label ("Employee ID 4471").
     var idNumber = ""
     var organization = ""
     var team = ""
@@ -28,9 +28,9 @@ struct AboutYou: Codable, Equatable {
     var hasDetails: Bool { !detailLines.isEmpty }
 
     /// What Apple Intelligence is told about the speaker, as typed. A detail with a number is told only
-    /// with words ("Badge 4471", "Shift 2"): a number alone ("4471") could pass for any count or year.
+    /// with words ("Employee ID 4471", "Shift 2"): a number alone ("4471") could pass for any count or year.
     private var spokenDetails: [(String, String)] {
-        [("Name", name), ("Job title", jobTitle), ("ID or badge number", idNumber), ("Organization", organization), ("Team, unit or shift", team)]
+        [("Name", name), ("Job title", jobTitle), ("Employee ID", idNumber), ("Organization", organization), ("Team, department or shift", team)]
             .map { ($0.0, Self.clean($0.1)) }
             .filter { detail in
                 let value = detail.1
@@ -45,7 +45,7 @@ struct AboutYou: Codable, Equatable {
         spokenDetails.map { $0.1.components(separatedBy: .decimalDigits).joined(separator: " ") }.joined(separator: "\n")
     }
 
-    /// The speaker's details that hold a number. Written exactly so ("Badge 4471", "Shift 2") a
+    /// The speaker's details that hold a number. Written exactly so ("Employee ID 4471", "Shift 2") a
     /// report may have them; "2 suspects" still has to be said.
     var knownPhrases: [String] { spokenDetails.map(\.1).filter { $0.rangeOfCharacter(from: .decimalDigits) != nil } }
 
@@ -61,14 +61,16 @@ struct AboutYou: Codable, Equatable {
     }
 
     /// For Apple Intelligence: who "I" is. Without it a report named whoever came up as its
-    /// officer, the suspect too. Worded from tries on the model itself (2026-11-09): "the speaker,
-    /// who wrote this report, is ..." lost the name in the writer's section, and asking for that
-    /// section to be left empty named another officer.
-    var speakerNote: String {
+    /// writer, in one police report the suspect. Worded from tries on the model itself: "the
+    /// speaker, who wrote this report, is ..." lost the name in the writer's section, and this
+    /// wording put the right person in a police report and a home-repair report alike (2026-11-11).
+    /// Nil with no details: every note tried then made reports worse (a home-repair report came
+    /// back as the request's own words), so an empty About you changes nothing.
+    var speakerNote: String? {
         let who = spokenDetails.map(\.1).joined(separator: ", ")
-        let me = "In the dictation, I, me and my mean the speaker, unless the speaker is quoting someone."
-        guard !who.isEmpty else { return "The speaker wrote this report. \(me) Never name anyone else as the speaker or the writer." }
-        return "The speaker wrote this report. Speaker: \(who). \(me) A section about who wrote the report, or about the reporting officer, is about the speaker."
+        guard !who.isEmpty else { return nil }
+        return "The speaker wrote this report. Speaker: \(who). In the dictation, I, me and my mean the speaker, unless the speaker is quoting someone."
+            + " A section about who wrote or prepared the report is about the speaker."
     }
 
     /// The person's own writing rules, under the template's. Numbers stay as said: one written

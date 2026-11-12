@@ -97,19 +97,21 @@ struct AboutYouTests {
         let told = try #require(fake.told.first)
         #expect(told.hasPrefix("The speaker wrote this report. Speaker: Officer Sam Rivera, Patrol officer, Badge 4471, Maple Hollow Police Department, Night shift."
             + " In the dictation, I, me and my mean the speaker, unless the speaker is quoting someone."
-            + " A section about who wrote the report, or about the reporting officer, is about the speaker.\n"))
+            + " A section about who wrote or prepared the report is about the speaker.\n"))
         #expect(told.contains("How the speaker wants reports to read, unless the template instructions say otherwise: Past tense. Short sentences. Keep numbers, times and dates as dictated."))
         #expect(told.hasSuffix("Template instructions: Write a factual report."))
         // The world is for listening only: in every request it would make them longer and offer names to put in.
         for name in ["Lee Park", "Amy Chen", "Tess Ngata", "Pine Valley", "Narcan"] { #expect(!told.contains(name)) }
     }
 
-    @Test func withNoDetailsAppleIntelligenceIsStillToldWhoIIs() async throws {
+    @Test func anEmptyAboutYouChangesNothing() async throws {
         let fake = AskedDrafting()
         _ = await formatter(fake, AboutYou()).format(take, using: template([reportingOfficer, narrative]), vocabulary: [])
-        let told = try #require(fake.told.first)
-        #expect(told.hasPrefix("The speaker wrote this report. In the dictation, I, me and my mean the speaker, unless the speaker is quoting someone."
-            + " Never name anyone else as the speaker or the writer.\nTemplate instructions: "))
+        #expect(fake.told == ["Template instructions: Write a factual report."])
+        // Only the way reports read, and nothing about the speaker.
+        let styleOnly = AskedDrafting()
+        _ = await formatter(styleOnly, AboutYou(howReportsRead: "Short sentences.")).format(take, using: template([reportingOfficer, narrative]), vocabulary: [])
+        #expect(styleOnly.told.first?.hasPrefix("How the speaker wants reports to read") == true)
     }
 
     @Test func theSpeakersOwnDetailsAreNotMadeUp() async throws {
@@ -137,7 +139,7 @@ struct AboutYouTests {
         }
         // A number alone could pass for any count or year, so Apple Intelligence never hears it.
         let bare = AboutYou(name: "Officer Sam Rivera", idNumber: "4471", team: "7")
-        #expect(bare.speakerNote.hasPrefix("The speaker wrote this report. Speaker: Officer Sam Rivera. ") && bare.knownPhrases.isEmpty)
+        #expect(bare.speakerNote?.hasPrefix("The speaker wrote this report. Speaker: Officer Sam Rivera. ") == true && bare.knownPhrases.isEmpty)
         #expect(TemplateFormatter.without(["Shift 2"], in: "Shift 20, shift 2 and Shift  2.") == "Shift 20, shift 2 and  .")
     }
 
@@ -147,6 +149,14 @@ struct AboutYouTests {
         #expect(!TemplateFormatter.onlyDetails("Officer Jo Li, Maple Hollow Police Department", known: told), "another officer")
         #expect(!TemplateFormatter.onlyDetails("Night shift, 22:00 to 06:00", known: told), "times nobody typed")
         #expect(!TemplateFormatter.onlyDetails("", known: told))
+    }
+
+    @Test func anyJobWorksTheSame() {
+        let tech = AboutYou(name: "Sam Rivera", jobTitle: "Field technician", idNumber: "Employee ID 4471", organization: "Bright Path Home Services")
+        #expect(tech.speakerNote?.hasPrefix("The speaker wrote this report. Speaker: Sam Rivera, Field technician, Employee ID 4471, Bright Path Home Services. ") == true)
+        #expect(tech.knownPhrases == ["Employee ID 4471"])
+        #expect(tech.detailLines == ["Sam Rivera, Field technician, Employee ID 4471", "Bright Path Home Services"])
+        #expect(!(tech.speakerNote ?? "").lowercased().contains("officer"))
     }
 
     @Test func aHeadingRepeatedAsTheFirstLineIsDropped() {
