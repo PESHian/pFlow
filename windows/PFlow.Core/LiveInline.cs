@@ -263,7 +263,7 @@ public sealed class LiveInlineOwnership
         if (!personActed && Touched && Original.Length == 0 && state.Trusted && !state.Secure && state.App == app
             && state.Element == LiveFieldState.Target && state.Value is string changed && state.Selection is { Length: 0 } end
             && end.Start > Original.Start && end.Start <= changed.Length && changed.Length >= before.Length && ReadBack.Plain(changed[..before.Length]) == ReadBack.Plain(before)
-            && ReadBack.Plain(changed[end.Start..]) == ReadBack.Plain(after) && !SplitsCharacter(changed, end.Start)
+            && ReadBack.Plain(changed[end.Start..]).TrimStart('\n') == ReadBack.Plain(after).TrimStart('\n') && !SplitsCharacter(changed, end.Start)
             && WordRewrite(changed[Original.Start..end.Start], unconfirmedKeys && attempted is { } last ? last.Owned : Owned)) {
             PageRewritten = state.Selection != Caret || ReadBack.Shows(changed, ExpectedValue) == null;
             Owned = changed[Original.Start..end.Start]; Caret = end; Stopped = null;

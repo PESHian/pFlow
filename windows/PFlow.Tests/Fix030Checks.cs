@@ -137,6 +137,84 @@ internal static class Fix030Checks
                 Check("changed boundaries or selection refuse " + change, slot.Finalize("t", "Harbor lights glow.").Result == LiveFinal.Left);
             }
         }
+        if (only == null || only == "consult") {
+            // C1: the page shortens a word pFlow typed (the caret ends one before the caret pFlow expected) and shows a suggestion at the caret.
+            foreach (var (was, now) in new[] { ("Saturday", "harbour"), ("market", "harbour"), ("morning", "harbour") }) {
+                var f = new Field { SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "On Saturday morning the market", "On Saturday morning the market");
+                string typed = "On Saturday morning the market".Replace(was, now);
+                f.Value = "Note: " + typed + "fictional suggestion"; f.Caret = new(6 + typed.Length, 0);
+                var final = slot.Finalize("t", "On Saturday morning, the market.");
+                Check("C1 rewritten word (" + was + ", " + (now.Length - was.Length) + ") with a suggestion showing lands", final.Result == LiveFinal.Replace && slot.Selection("t") == new OwnedWords(6, typed));
+            }
+            // C1b: the same with text after pFlow's words, so pFlow typed a space behind them.
+            {
+                var f = new Field { Value = "Note: Signature", Caret = new(6, 0), SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "On Saturday morning the market", "On Saturday morning the market");
+                Check("C1b pFlow typed a space before the signature", f.Value == "Note: On Saturday morning the market Signature");
+                string typed = "On harbour morning the market ";
+                f.Value = "Note: " + typed + "fictional suggestion" + "Signature"; f.Caret = new(6 + typed.Length, 0);
+                var final = slot.Finalize("t", "On Saturday morning, the market.");
+                Check("C1b rewritten word before a signature with a suggestion showing lands", final.Result == LiveFinal.Replace && slot.Selection("t") == new OwnedWords(6, typed.TrimEnd()));
+            }
+            // C2: still refused: the caret inside pFlow's unchanged words (R2), with and without a suggestion after them.
+            foreach (bool ghost in new[] { false, true }) {
+                var f = new Field { SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "harbor lights glow softly", "harbor lights glow softly");
+                if (ghost) f.Value += "fictional suggestion";
+                f.Caret = new(19, 0); string unchanged = f.Value;
+                Check("C2 caret inside own unchanged words refuses, suggestion " + ghost, slot.Finalize("t", "Harbor lights glow softly.").Result == LiveFinal.Left && f.Value == unchanged);
+            }
+            // C3: still refused: a rewritten word and the caret inside pFlow's words (the word rule holds it without the caret guard).
+            foreach (int back in new[] { 1, 3, 7, 12 }) {
+                var f = new Field { SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "On Saturday morning the market", "On Saturday morning the market");
+                string typed = "On harbour morning the market";
+                f.Value = "Note: " + typed; f.Caret = new(6 + typed.Length - back, 0); string unchanged = f.Value;
+                Check("C3 rewritten word and caret " + back + " before the end refuses", slot.Finalize("t", "On Saturday morning, the market.").Result == LiveFinal.Left && f.Value == unchanged);
+            }
+            // C5: the anchor while pFlow's own words are selected.
+            {
+                string expected = "Fictional prefix.\nharbor lights Fictional signature."; var caret = new TextSpan(32, 0); var range = new TextSpan(18, 13);
+                string shown = expected[..32] + "fictional suggestion" + expected[32..];
+                var anchor = LiveSuggestion.SelectAnchor(range, caret);
+                Check("C5 selecting own words hides a suggestion behind pFlow's own space", LiveSuggestion.View(shown, anchor, expected, caret) == expected);
+                Check("C5 the view is the same once the page drops the suggestion", LiveSuggestion.View(expected, anchor, expected, caret) == expected);
+                Check("C5 a caret before the end of the selection is not the anchor", LiveSuggestion.SelectAnchor(range, new TextSpan(25, 0)) == new TextSpan(31, 0));
+                Check("C5 a selection is not the anchor", LiveSuggestion.SelectAnchor(range, new TextSpan(18, 14)) == new TextSpan(31, 0));
+                Check("C5 an unreadable caret is not the anchor", LiveSuggestion.SelectAnchor(range, null) == new TextSpan(31, 0));
+                // after a page rewrite the real caret is the anchor, not the caret pFlow expected
+                string rewritten = "Fictional prefix.\nharbr lights " + "fictional suggestion" + "Fictional signature.";
+                var real = LiveSuggestion.SelectAnchor(new TextSpan(18, 12), new TextSpan(31, 0));
+                Check("C5 after a rewrite the real caret anchors the view", LiveSuggestion.View(rewritten, real, expected, caret) == "Fictional prefix.\nharbr lights Fictional signature."
+                    && LiveSuggestion.View("Fictional prefix.\nharbr lights Fictional signature.", real, expected, caret) == "Fictional prefix.\nharbr lights Fictional signature.");
+            }
+            // C6: an empty line right under a line of text: the page puts the line break in front of pFlow's words and the one behind them goes.
+            foreach (var (start, shownAfter) in new[] { ("Fictional greeting,\n", ""), ("Fictional first paragraph.\nFictional signature.", "\nFictional signature.") }) {
+                int at = start.IndexOf('\n');
+                var f = new Field { Value = start, Caret = new(at, 0), SuggestionView = true, Accept = false, Delayed = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "harbor lights glow", "harbor lights glow");
+                f.Value = start[..at] + "\n harbor lights glow" + shownAfter; f.Caret = new(at + 1 + 19, 0);
+                var final = slot.Finalize("t", "Harbor lights glow.");
+                Check("C6 words typed on an empty line under text land, after=" + shownAfter.Length, final.Result == LiveFinal.Replace && slot.Selection("t") == new OwnedWords(at + 2, "harbor lights glow"));
+            }
+            // C6b: still refused: other text right behind pFlow's words.
+            {
+                var f = new Field { Value = "Fictional greeting,\n", Caret = new(19, 0), SuggestionView = true, Accept = false, Delayed = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "harbor lights glow", "harbor lights glow");
+                f.Value = "Fictional greeting,\n harbor lights glow\nAna: call first"; f.Caret = new(39, 0); string unchanged = f.Value;
+                Check("C6b other text behind pFlow's words still refuses", slot.Finalize("t", "Harbor lights glow.").Result == LiveFinal.Left && f.Value == unchanged);
+            }
+            // C4: the view itself.
+            {
+                string expected = "Fictional prefix.\nharbor lights Fictional signature."; var caret = new TextSpan(32, 0);
+                string shown = expected[..32] + "fictional suggestion" + expected[32..];
+                Check("C4 a caret inside pFlow's unchanged words hides nothing", LiveSuggestion.View(shown, new(25, 0), expected, caret) == shown);
+                Check("C4 a caret before pFlow's own space hides nothing while the space is there", LiveSuggestion.View(shown, new(31, 0), expected, caret) == shown);
+                string rewritten = "Fictional prefix.\nharbr lights " + "fictional suggestion" + "Fictional signature.";
+                Check("C4 after a page rewrite the suggestion at the real caret is hidden", LiveSuggestion.View(rewritten, new(31, 0), expected, caret) == "Fictional prefix.\nharbr lights Fictional signature.");
+            }
+        }
         if (only == null || only == "suggestion") {
             string expected = "Note: harbor lights signature";
             var caret = new TextSpan(19, 0);
