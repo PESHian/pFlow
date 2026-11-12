@@ -101,13 +101,15 @@ internal sealed class LiveKeyField : ILiveTextField
     }
 
     /// The field's text and caret as pFlow sees them (with an empty editor's placeholder set aside, W3).
-    (string? Value, TextSpan? Selection) Shown()
+    /// `anchor`: where the suggestion view starts while pFlow's own words are selected (LiveSuggestion.SelectAnchor);
+    /// otherwise the caret that is read.
+    (string? Value, TextSpan? Selection) Shown(TextSpan? anchor = null)
     {
         string? value = Value(); TextSpan? selection = value == null ? null : Selection();
         if (value == null) return (value, selection);
-        if (emptyEditor == null) return (View(value, selection), selection);
+        if (emptyEditor == null) return (View(value, anchor ?? selection), selection);
         var view = EditorPlaceholder.Seen(value, selection, emptyEditor.Text);
-        return (View(view.Value, view.Selection), view.Selection);
+        return (View(view.Value, anchor ?? view.Selection), view.Selection);
     }
 
     public bool CanWriteRanges()
@@ -152,33 +154,76 @@ internal sealed class LiveKeyField : ILiveTextField
         try {
             var pattern = (TextPattern)element.GetCurrentPattern(TextPattern.Pattern); var document = pattern.DocumentRange;
             if (Value() is not string raw) return false;
+            // The caret pFlow left, read before it selects: a page's suggestion sits at that caret, behind the space pFlow
+            // typed after its words, so the view hides it from there, before and after the selection (LiveSuggestion.SelectAnchor).
+            var anchor = LiveSuggestion.SelectAnchor(range, Shown().Selection);
             // The range is in what pFlow sees; in the field it starts after an empty editor's leading placeholder (W3).
-            string value = View(emptyEditor == null ? raw : EditorPlaceholder.Seen(raw, null, emptyEditor.Text).Value, new TextSpan(range.End, 0));
+            string seen = emptyEditor == null ? raw : EditorPlaceholder.Seen(raw, null, emptyEditor.Text).Value;
+            string value = View(seen, anchor);
             if (range.Start + range.Length > value.Length) return false;
             var at = emptyEditor == null ? range : EditorPlaceholder.FieldRange(range, raw, emptyEditor.Text);
-            // Chromium's character units can cross a line break and one extra character together.
-            // Find the literal text, then prove its prefix puts it at the owned offset before selecting it.
-            string documentText = document.GetText(-1);
-            if (documentText.Replace('\u00A0', ' ') != raw) return false;
-            string needle = documentText.Substring(at.Start, at.Length);
-            var search = document.Clone();
-            TextPatternRange? span = null;
-            for (int i = 0; i <= at.Start; i++) {
-                var found = search.FindText(needle, false, false);
-                if (found == null) return false;
-                var prefix = document.Clone();
-                prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, found, TextPatternRangeEndpoint.Start);
-                string before = prefix.GetText(-1).Replace('\u00A0', ' ');
-                if (before.Length == at.Start && before == raw[..at.Start]) { span = found; break; }
-                if (before.Length >= at.Start) return false;
-                search.MoveEndpointByRange(TextPatternRangeEndpoint.Start, found, TextPatternRangeEndpoint.End);
-            }
-            if (span == null || span.GetText(-1).Replace('\u00A0', ' ') != raw.Substring(at.Start, at.Length)) return false;
+            var span = OwnRange(pattern, document, raw, at, anchor.Start - range.End);
+            if (span == null) return false;
             span.Select();
-            if (Until(() => Shown() is var shown && shown.Selection == range && shown.Value == value, 500)) return true;
+            // The browser shows a selection late on some pages (Edge, paragraphs in blocks: 290 to 524 ms measured).
+            if (Until(() => Shown(anchor) is var shown && shown.Selection == range && shown.Value == value, SelectMs)) {
+                if (seen == value) return true;
+                // A suggestion was showing. Selecting the words makes the page drop it, and UI Automation shows that later
+                // still (about 0.2 s measured). Every check after this one reads the field as it is, so it must read
+                // without the suggestion first. A page that keeps its suggestion costs this wait once and goes on.
+                Until(() => Value() is string now && (emptyEditor == null ? now : EditorPlaceholder.Seen(now, null, emptyEditor.Text).Value) == value, SettleMs);
+                if (Shown(anchor) is var settled && settled.Selection == range && settled.Value == value) return true;
+            }
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException or ArgumentException) { }
         Collapse();
         return false;
+    }
+
+    const int SelectMs = 2000, SettleMs = 1000;
+
+    /// pFlow's own words as a UI Automation range, or null. Chromium counts characters in ways that disagree around line
+    /// breaks (measured 2026-11-11, Chrome and Edge alike, six page shapes): counting forward from the start of the field
+    /// lands one early right after a <br>; FindText lands one late after a paragraph break; counting back from the caret
+    /// through pFlow's own words, which hold no line break, was right every time. A candidate is used only when it reads
+    /// back as exactly pFlow's words with exactly the field's text before them (39ddfb5's check).
+    /// `gap`: the characters between the end of the words and the caret (the space pFlow typed behind them).
+    TextPatternRange? OwnRange(TextPattern pattern, TextPatternRange document, string raw, TextSpan at, int gap)
+    {
+        string words = raw.Substring(at.Start, at.Length), head = raw[..at.Start];
+        bool Own(TextPatternRange candidate)
+        {
+            if (candidate.GetText(-1).Replace('\u00A0', ' ') != words) return false;
+            var prefix = document.Clone();
+            prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, candidate, TextPatternRangeEndpoint.Start);
+            return prefix.GetText(-1).Replace('\u00A0', ' ') == head;
+        }
+        // 1. Back from the caret.
+        var selections = pattern.GetSelection();
+        if (gap >= 0 && selections.Length == 1 && selections[0].CompareEndpoints(TextPatternRangeEndpoint.Start, selections[0], TextPatternRangeEndpoint.End) == 0) {
+            var back = selections[0].Clone(); int count = at.Length + gap;
+            if (back.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -count) == -count
+                && (gap == 0 || back.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, -gap) == -gap) && Own(back)) return back;
+        }
+        // 2. The literal text.
+        string documentText = document.GetText(-1);
+        if (documentText.Replace('\u00A0', ' ') == raw) {
+            string needle = documentText.Substring(at.Start, at.Length);
+            var search = document.Clone();
+            for (int i = 0; i <= at.Start; i++) {
+                var found = search.FindText(needle, false, false);
+                if (found == null) break;
+                if (Own(found)) return found;
+                var prefix = document.Clone();
+                prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, found, TextPatternRangeEndpoint.Start);
+                if (prefix.GetText(-1).Length >= at.Start) break;
+                search.MoveEndpointByRange(TextPatternRangeEndpoint.Start, found, TextPatternRangeEndpoint.End);
+            }
+        }
+        // 3. Forward from the start of the field (0.1.28).
+        var span = document.Clone();
+        span.MoveEndpointByRange(TextPatternRangeEndpoint.End, document, TextPatternRangeEndpoint.Start);
+        return span.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, at.Start + at.Length) == at.Start + at.Length
+            && span.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, at.Start) == at.Start && Own(span) ? span : null;
     }
 
     /// Ends any selection in the field at its end, through UI Automation (no keys), only while the field still
