@@ -7,6 +7,7 @@ internal static partial class Program
     static async Task FictionalMail()
     {
         if (harnessArgs.Contains("--selection-only")) { await MailSelection030(); return; }
+        if (harnessArgs.Contains("--landing-only")) { await MailLanding030(); return; }
         var rig = Rig("mail030");
         try {
             foreach (string browser in new[] { "chrome", "edge" })
@@ -35,6 +36,52 @@ internal static partial class Program
                 } finally { InsertionTarget.ClipboardStep = null; await ClosePage(browser, page); }
             }
         } finally { await CleanUp("", null, "mail030", rig); }
+    }
+    static string[] PickMail(string name, string fallback) => (Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : fallback).Split(',');
+    static async Task MailLanding030()
+    {
+        using var owner = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("pFlow fictional landing owner") { Width = 10, Height = 10 });
+        var recorder = new DiagnosticRecorder { Compact = InsertionLog.Append }; Diagnostics.Recorder = recorder;
+        const string words = "Fictional spoken words", finished = "Fictional finished text.";
+        int waitMs = int.TryParse(Environment.GetEnvironmentVariable("PFLOW_CONSULT_LANDING_WAIT_MS"), out int w) ? w : 900;
+        foreach (string browser in PickMail("PFLOW_CONSULT_BROWSERS", "chrome,edge"))
+        foreach (string variant in PickMail("PFLOW_CONSULT_VARIANTS", "mail"))
+        for (int run = 0; run < Takes(10); run++) {
+            var page = await OpenPage(browser, variant, "Fictional prefix. ", accessible: true);
+            string tag = $"{browser}/{variant}/landing/{run}";
+            try {
+                await Task.Delay(500);
+                using var takeInput = LiveKeyField.BeginTakeTracking();
+                recorder.BeginTake(new DiagField("trigger", "hold"), new DiagField("key", "none"), new DiagField("liveText", "type"));
+                var target = InsertionTarget.Capture();
+                var field = target.LiveField(out string why);
+                if (field == null) { Console.WriteLine($"CASE {tag} no live field: {why}"); Check(tag + " lands", false); recorder.EndTake(new DiagField("result", "no field")); continue; }
+                var element = System.Windows.Automation.AutomationElement.FocusedElement;
+                var pattern = (System.Windows.Automation.TextPattern)element.GetCurrentPattern(System.Windows.Automation.TextPattern.Pattern);
+                var slot = new LiveInlineSlot(); string session = "landing-" + browser + "-" + variant + "-" + run;
+                var refused = slot.Begin(session, field, out string detail);
+                var stopped = refused == null ? slot.ReconcileCommitted(session, words, words) : null;
+                await Task.Delay(waitMs);
+                string raw = pattern.DocumentRange.GetText(-1);
+                bool suggestion = raw.Contains("fictional suggestion", StringComparison.Ordinal);
+                string status;
+                if (refused != null) status = "live typing: refused=" + refused + " (" + detail + ")";
+                else {
+                    if (stopped != null) Console.WriteLine($"CASE {tag} live typing stopped: {stopped}");
+                    var (final, stop) = slot.Finalize(session, finished);
+                    if (final == LiveFinal.Replace && slot.Selection(session) is { } own) {
+                        try { status = await target.InsertOverSelection(finished, own, owner.Handle, false, CancellationToken.None); }
+                        catch (Exception error) when (error is InvalidOperationException) { status = "refused: " + error.Message; slot.Collapse(session); }
+                    } else status = "final=" + final + " stop=" + stop;
+                }
+                recorder.EndTake(new DiagField("result", status));
+                await Task.Delay(350);
+                string shown = Title(page.Window); int bar = shown.IndexOf(" | ", StringComparison.Ordinal); string body = Flat(bar >= 0 ? shown[(bar + 3)..] : shown);
+                Console.WriteLine($"CASE {tag} status=[{status}] suggestionShowing={suggestion} page=[{body}]");
+                Check(tag + " lands", status == "Inserted" && Occurrences(body, finished) == 1 && !body.Contains("spoken words", StringComparison.Ordinal));
+            }
+            finally { await ClosePage(browser, page); }
+        }
     }
     static async Task MailSelection030()
     {
