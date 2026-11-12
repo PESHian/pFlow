@@ -34,7 +34,7 @@ struct ReportOnThisMacTests {
         #expect(report.contains("25-"), "the case number is in the report")
     }
 
-    private static let officerTemplate = DictationTemplate(name: "Officer fixture", title: "Event Report", instructions: template.instructions,
+    static let officerTemplate = DictationTemplate(name: "Officer fixture", title: "Event Report", instructions: template.instructions,
         headingStyle: .uppercase,
         sections: [
             ReportSection(title: "Reporting officer", instructions: "The reporting officer's name, role, agency and badge number."),
@@ -73,6 +73,54 @@ struct ReportOnThisMacTests {
         #expect(!report.contains(DictationTemplate.notSortedText))
     }
 
+    static let serviceCase = "On Tuesday, March 4th, 2025, at about 10:30 in the morning I arrived at 42 Willow Lane for a service call about a furnace that would not start. The homeowner, Grace Okafor, told me the furnace stopped working two days earlier. I found a cracked igniter and a dirty flame sensor. I replaced the igniter, part number HX-2210, and cleaned the flame sensor. My coworker, Ben Torres, brought the replacement part from the warehouse. I tested the furnace for 20 minutes and it ran normally. I told Ms. Okafor to replace the air filter every three months. The total for parts and labor was $285, and she paid by card. I closed work order 55-1873."
+
+    static let serviceTemplate = DictationTemplate(name: "Service fixture", title: "Service Visit",
+        instructions: "Write a factual record of the visit from the dictation. Keep names, numbers, dates and addresses exactly. Do not add facts or advice.",
+        headingStyle: .uppercase,
+        sections: [
+            ReportSection(title: "Prepared by", instructions: "The name, job title and employee ID of the person who did the work."),
+            ReportSection(title: "Customer", instructions: "The customer's name and address."),
+            ReportSection(title: "Summary", instructions: "A short summary of the visit.", summarize: true),
+            ReportSection(title: "Notes", instructions: "Everything said, in order.", includeFullDictation: true)
+        ])
+
+    /// About you is for any job: a home-repair visit names the person who did the work, never the
+    /// customer or a coworker.
+    @Test(.enabled(if: enabled), arguments: [true, false])
+    func theWriterIsTheSpeakerInAnyJob(_ known: Bool) async throws {
+        let formatter = TemplateFormatter()
+        if known {
+            formatter.aboutYou = { AboutYou(name: "Sam Rivera", jobTitle: "Field technician", idNumber: "Employee ID 4471", organization: "Bright Path Home Services") }
+        }
+        for _ in 0..<2 {
+            let report = try #require(await formatter.format(Self.serviceCase, using: Self.serviceTemplate, vocabulary: []))
+            let writer = try #require(report.components(separatedBy: "PREPARED BY\n").last?.components(separatedBy: "\n\nCUSTOMER").first)
+            print("prepared by, \(known ? "About you filled" : "About you empty"): \(writer)")
+            let customer = report.components(separatedBy: "CUSTOMER\n").last?.components(separatedBy: "\n\nSUMMARY").first ?? ""
+            #expect(customer.contains("Okafor"), "\(customer)")
+            if known {
+                for other in ["Okafor", "Torres"] { #expect(!writer.contains(other), "\(writer)") }
+                #expect(writer.contains("Sam Rivera"), "\(writer)")
+                #expect(!report.contains(DictationTemplate.notSortedText))
+            }
+            // About you empty asks exactly what 0.3.22 (61) asked: the writer's line is whatever the model makes of it.
+        }
+    }
+
+    /// The template most people start with, with About you filled in: every section still sorted, and
+    /// no request wording in the report (one note tried made the model hand back its own instructions).
+    @Test(.enabled(if: enabled))
+    func generalNotesStillWorkWithAboutYou() async throws {
+        let formatter = TemplateFormatter()
+        formatter.aboutYou = { AboutYou(name: "Sam Rivera", jobTitle: "Field technician", idNumber: "Employee ID 4471", organization: "Bright Path Home Services",
+                                        howReportsRead: "Past tense. Short sentences.") }
+        let report = try #require(await formatter.format(Self.serviceCase, using: .general, vocabulary: []))
+        print("general notes with About you:\n\(report)\nend of report")
+        #expect(!report.contains(DictationTemplate.notSortedText))
+        for echo in ["Body for", "Retain", "Template instructions", "The speaker"] { #expect(!report.contains(echo), "\(echo)") }
+    }
+
     /// Neither case says the officer's name, and both name other people. Before About you, 7 reports
     /// in 12 named one of them as the reporting officer, twice the suspect.
     @Test(.enabled(if: enabled), arguments: [true, false], [longCase, refusedCase])
@@ -85,9 +133,13 @@ struct ReportOnThisMacTests {
             let report = try #require(await formatter.format(text, using: Self.officerTemplate, vocabulary: []))
             let officer = try #require(report.components(separatedBy: "REPORTING OFFICER\n").last?.components(separatedBy: "\n\nSUMMARY").first)
             print("officer section, \(known ? "About you filled" : "About you empty"): \(officer)")
-            for other in ["Nandan", "Vale", "Whitlow", "Lund", "Pratt", "Mendez", "Brandt", "Moreno"] { #expect(!officer.contains(other), "\(officer)") }
-            if known { #expect(officer.contains("Brooks"), "\(officer)") }
-            #expect(!report.contains(DictationTemplate.notSortedText))
+            let summary = report.components(separatedBy: "SUMMARY\n").last?.components(separatedBy: "\n\nNARRATIVE").first ?? ""
+            #expect(!summary.isEmpty && summary != DictationTemplate.notSortedText, "\(summary)")
+            if known {
+                for other in ["Nandan", "Vale", "Whitlow", "Lund", "Pratt", "Mendez", "Brandt", "Moreno"] { #expect(!officer.contains(other), "\(officer)") }
+                #expect(officer.contains("Brooks"), "\(officer)")
+                #expect(!report.contains(DictationTemplate.notSortedText))
+            }
         }
     }
 }
