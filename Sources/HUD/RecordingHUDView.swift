@@ -114,7 +114,7 @@ struct RecordingHUDView: View {
     /// tooltip and VoiceOver label. Nil while pFlow listens or works.
     static func afterTake(_ phase: HUDPhase) -> (words: String, icon: String)? {
         switch phase {
-        case .listening, .confirmCancel, .transcribing, .cleaning, .restarting: return nil
+        case .listening, .confirmCancel, .confirmStop, .transcribing, .cleaning, .restarting: return nil
         case .templateOn: return ("Template on", "checkmark.circle")
         case .pasteUnconfirmed: return ("Check your text", "info.circle")
         case .copied: return ("On the clipboard", "doc.on.clipboard")
@@ -163,7 +163,7 @@ struct RecordingHUDView: View {
 
     // Working states with no waveform, so a spinner shows they're still running.
     private var isProcessingPhase: Bool {
-        model.phase == .transcribing || model.phase == .cleaning
+        model.phase == .transcribing || model.phase == .cleaning || model.phase == .confirmStop
     }
 
     private var title: String {
@@ -185,6 +185,7 @@ struct RecordingHUDView: View {
         switch phase {
         case .listening: return "Listening"
         case .confirmCancel: return "Press esc again to cancel"
+        case .confirmStop: return "Press esc again to stop waiting"
         case .transcribing: return "Transcribing…"
         case .cleaning: return "Cleaning up…"
         case .failed: return "Dictation could not finish."
@@ -388,7 +389,7 @@ private struct LivePreviewCard<Status: View>: View {
     }
 
     private var isProcessingPhase: Bool {
-        model.phase == .transcribing || model.phase == .cleaning
+        model.phase == .transcribing || model.phase == .cleaning || model.phase == .confirmStop
     }
 
     // A fixed box of whole lines, filled from the bottom: the newest words stay

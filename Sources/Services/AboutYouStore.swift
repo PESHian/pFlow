@@ -121,6 +121,15 @@ extension AboutYou {
 /// What pFlow writes in a template section itself, with no model.
 enum SectionFill: String, CaseIterable {
     case aboutYou, today, aboutYouAndToday
+
+    /// What the section asks for in words, for a pFlow from before About you.
+    var olderCopyInstructions: String {
+        switch self {
+        case .aboutYou: return "The name, job title and ID of the person who wrote this, only if stated."
+        case .today: return "The date and time of the report, only if stated."
+        case .aboutYouAndToday: return "The name, job title and ID of the person who wrote this, then the date and time, only if stated."
+        }
+    }
 }
 
 @MainActor

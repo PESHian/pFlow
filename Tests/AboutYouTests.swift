@@ -140,7 +140,11 @@ struct AboutYouTests {
         // A number alone could pass for any count or year, so Apple Intelligence never hears it.
         let bare = AboutYou(name: "Officer Sam Rivera", idNumber: "4471", team: "7")
         #expect(bare.speakerNote?.hasPrefix("The speaker wrote this report. Speaker: Officer Sam Rivera. ") == true && bare.knownPhrases.isEmpty)
-        #expect(TemplateFormatter.without(["Shift 2"], in: "Shift 20, shift 2 and Shift  2.") == "Shift 20, shift 2 and  .")
+        #expect(TemplateFormatter.without(["Shift 2"], in: "Shift 20, shift 2 and Shift  2.") == "Shift 20,   and  .")
+        // Written in another case it is still the detail typed (review 2026-11-11).
+        fake.reply = { _, _ in "Officer Sam Rivera, badge 4471" }
+        let recased = try #require(await formatter(fake, shiftTwo).format(take, using: template([reportingOfficer, narrative]), vocabulary: []))
+        #expect(recased.contains("REPORTING OFFICER\nOfficer Sam Rivera, badge 4471\n"))
     }
 
     @Test func onlyARepeatOfYourOwnDetailsIsDropped() {
@@ -157,6 +161,23 @@ struct AboutYouTests {
         #expect(tech.knownPhrases == ["Employee ID 4471"])
         #expect(tech.detailLines == ["Sam Rivera, Field technician, Employee ID 4471", "Bright Path Home Services"])
         #expect(!(tech.speakerNote ?? "").lowercased().contains("officer"))
+    }
+
+    @Test func withAboutYouEmptyTheRequestIsTheOneBeforeAboutYou() {
+        let sections = [ReportSection(title: "Summary", instructions: "What happened.", summarize: true)]
+        let asked = AppleIntelligenceDrafting.allPrompt(take, sections: sections,
+                                                        instructions: TemplateFormatter.guidance(template(sections), about: AboutYou()), vocabulary: ["Ngata"])
+        #expect(asked.hasPrefix("Template instructions: Write a factual report.\nPreserve these names only if already dictated; never substitute them for other words: Ngata\nSections in order:\n1. Summary: What happened."))
+        #expect(asked.hasSuffix("<dictation>\n\(take)\n</dictation>"))
+    }
+
+    @Test func aSectionFilledByPFlowTellsAnOlderCopyWhatItIs() {
+        var officer = ReportSection(title: "Prepared by")
+        officer.source = .filled(.aboutYou)
+        #expect(officer.instructions == SectionFill.aboutYou.olderCopyInstructions)
+        var own = ReportSection(title: "Prepared by", instructions: "My own words.")
+        own.source = .filled(.today)
+        #expect(own.instructions == "My own words.", "the person's own instructions stay")
     }
 
     @Test func aHeadingRepeatedAsTheFirstLineIsDropped() {

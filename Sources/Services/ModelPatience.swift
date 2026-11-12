@@ -43,3 +43,21 @@ private final class Watch {
     var stopped: ModelStopped?
     init(_ start: ContinuousClock.Instant) { lastWords = start }
 }
+
+/// Runs `work` until it ends, `deadline` passes or `stop` says so, then cancels it: `work` must answer
+/// a cancel with what it has (the cleanup gives back the words as they were). A report's wait, and a
+/// cleanup's, then has an end the person can see coming, and Escape can end it sooner.
+@MainActor
+func untilDeadline<Value: Sendable>(_ deadline: ContinuousClock.Instant, now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
+                                    stop: @escaping @MainActor () -> Bool = { false },
+                                    _ work: @escaping @MainActor () async throws -> Value) async throws -> Value {
+    let job = Task { @MainActor in try await work() }
+    let watcher = Task { @MainActor in
+        while !Task.isCancelled {
+            if now() >= deadline || stop() { job.cancel(); return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+    defer { watcher.cancel() }
+    return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+}

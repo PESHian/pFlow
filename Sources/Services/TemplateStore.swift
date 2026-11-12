@@ -28,7 +28,11 @@ struct ReportSection: Codable, Equatable, Identifiable {
         set {
             // Unset stays unset for older copies; one that was set says plainly that it is off.
             includeFullDictation = newValue == .everything ? true : includeFullDictation == nil ? nil : false
-            if case .filled(let kind) = newValue { fill = kind.rawValue } else { fill = nil }
+            if case .filled(let kind) = newValue {
+                fill = kind.rawValue
+                // An older pFlow does not know `fill` and asks Apple Intelligence for the section: it gets these.
+                if instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { instructions = kind.olderCopyInstructions }
+            } else { fill = nil }
         }
     }
 }
@@ -142,8 +146,9 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
         renderStyled(bodies, source: source).string
     }
 
-    /// `unsorted`: the sections Apple Intelligence could not fill, by index.
-    func renderStyled(_ bodies: [String], source: String? = nil, unsorted: Set<Int> = []) -> NSAttributedString {
+    /// `unsorted`: the sections Apple Intelligence could not fill, by index. `keepWords`: it found
+    /// nothing for any section, so the words go in whole.
+    func renderStyled(_ bodies: [String], source: String? = nil, unsorted: Set<Int> = [], keepWords: Bool = false) -> NSAttributedString {
         let output = NSMutableAttributedString(string: "")
         func append(_ heading: String, body: String? = nil) {
             if output.length > 0 { output.append(NSAttributedString(string: "\n\n")) }
@@ -168,11 +173,11 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
                 ? source! : (index < bodies.count ? bodies[index].trimmingCharacters(in: .whitespacesAndNewlines) : "")
             append(styled(section.title), body: unsorted.contains(index) ? Self.notSortedText : body.isEmpty ? missingText : body)
         }
-        // Nothing the person said may go missing: not when a section could not be sorted, and not
-        // when pFlow fills every section itself.
+        // Nothing the person said may go missing: not when a section could not be sorted, not when
+        // Apple Intelligence found nothing for any section, and not when pFlow fills every section itself.
         let keepsWords = sections.contains { $0.includeFullDictation == true }
         let sortsWords = sections.contains { $0.includeFullDictation != true && $0.filled == nil }
-        if let source, !keepsWords, !unsorted.isEmpty || !sortsWords {
+        if let source, !keepsWords, !unsorted.isEmpty || !sortsWords || keepWords {
             append(styled(Self.fullDictationHeading), body: source)
         }
         return NSAttributedString(attributedString: output)

@@ -76,9 +76,9 @@ struct SpokenTemplateCommand {
     /// Speech wrote (a period, comma, colon...). `end` is where the dictation itself begins.
     /// Each next word must fit one template together with the words before it ("Template tuning note
     /// general update": Fine tuning note). Once the words name a template whole, a next word goes on
-    /// only for that template ("Template notes general") or toward a name said in its order ("Template
-    /// notes summary"); else it is the dictation's ("Template notes detailed inspection...": General
-    /// notes, review 2026-11-07).
+    /// only toward a name said in its order ("Template notes summary"); else it is the dictation's,
+    /// even when it is a word of that name ("Template notes General Motors called": General notes, and
+    /// "General Motors called" is said, review 2026-11-11).
     private static func description(in text: String, after start: Int, templates: [DictationTemplate])
         -> (words: [String], end: Int) {
         let ns = text as NSString
@@ -99,7 +99,7 @@ struct SpokenTemplateCommand {
             let named = names.indices.filter { index in names[index].contains { covers(said, $0) } }
             let candidates = named.isEmpty
                 ? vocabularies.indices.filter { index in (said + [word]).allSatisfy { w in vocabularies[index].contains { sameWord(w, $0) } } }
-                : named + names.indices.filter { index in !named.contains(index) && names[index].contains { startsInOrder(said + [word], $0) } }
+                : names.indices.filter { index in names[index].contains { startsInOrder(said + [word], $0) } }
             var adds = false
             for index in candidates {
                 for (position, known) in vocabularies[index].enumerated() where !matched[index][position] && sameWord(word, known) {

@@ -118,9 +118,15 @@ protocol TextInjecting {
     /// The take ended without a finished text (recognition failed): the live words shown stay as they
     /// are, and pFlow Dictation lets go, so the person's input source comes back now, not at the next take.
     func endLive(session: String)
+    /// The finished text was seen to land: a next take in the same field may go right after it.
+    func noteLanded(_ text: String)
+    /// The take did not land: nothing for a next take to go right after.
+    func forgetLanded()
 }
 
 extension TextInjecting {
+    func noteLanded(_ text: String) {}
+    func forgetLanded() {}
     func finishInputMethod(session: String, text: String) async -> LiveInlineFinal? { nil }
     func liveHeldBack(session: String) -> Bool { false }
     func abandonLive(session: String) {}
@@ -188,6 +194,17 @@ final class TextInjector: TextInjecting {
     private var inputMethodCheck: Task<Void, Never>?
     /// For a moment after a take: keeps the caret after the finished text (keepCaretAfterFinished).
     private var caretKeeper: Task<Void, Never>?
+    /// pFlow's last finished text that was seen to land, the field it went in, the character it ends
+    /// with and the one after it there. The next take in that field, with no key or click of the
+    /// person's since, goes right after it: its spacing comes from these, not from the caret the app
+    /// reports. T3 Code reports its caret early once its box holds paragraphs, so the next take came
+    /// with no space before it (owner 2026-11-11).
+    private struct Landed { let field: AXUIElement; let last: Character; let next: Character?; let at: UInt64 }
+    private var landed: Landed?
+    /// This take goes right after pFlow's last text: the characters on either side of it there.
+    private var continuing: (last: Character, next: Character?)?
+    /// Whether the person pressed a key or clicked since a time; nil when nothing is watching.
+    var personActed: (UInt64) -> Bool? = { PersonInput.shared.acted(since: $0) }
     /// The first marks were taken back out and the client could not be read to prove them gone.
     private var inputMethodTakeBackUnread = false
     /// The target app's focused field is such a hidden box now (replaceable in tests). Chrome just opened
@@ -302,6 +319,7 @@ final class TextInjector: TextInjecting {
         inputMethodNothingShown = false
         inputMethodAllowed = true
         inputMethodStarted = PersonInput.now()
+        continueAfterLanded()
     }
     #endif
 
@@ -329,7 +347,29 @@ final class TextInjector: TextInjecting {
                                     markedEmpty: markedEmpty(field), webContent: isWebContent(field))
         }
         targetIsSecure = targetField.map { attribute($0, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole } ?? false
+        continueAfterLanded()
     }
+
+    /// At the start of a take: whether it goes right after pFlow's last text. Only in the same field, read
+    /// as text, with no selection, and nothing pressed or clicked since (unknown counts as pressed).
+    private func continueAfterLanded() {
+        continuing = nil
+        defer { landed = nil }
+        guard let last = landed, let field = targetField, CFEqual(field, last.field), originalValue != nil, !placeholderStart,
+              (originalSelection?.length ?? 0) == 0, personActed(last.at) == false else { return }
+        continuing = (last.last, last.next)
+        ReasonLog.note("this take goes right after pFlow's last text: its spacing from that, not the reported caret")
+    }
+
+    /// The finished text was seen to land: a next take in this field may go right after it.
+    func noteLanded(_ text: String) {
+        guard let field = targetField, originalValue != nil, !fieldIsStandIn, let last = prepared(text).text.last else { landed = nil; return }
+        let next: Character? = continuing.map { $0.next } ?? caretContext?.after.first
+        landed = Landed(field: field, last: last, next: next, at: PersonInput.now())
+    }
+
+    /// The take did not land, or another app or field is next: nothing to go right after.
+    func forgetLanded() { landed = nil }
 
     /// What a take may rely on from what Accessibility reports about its field: an unreadable field's
     /// text is not its text; a hidden box's text and caret are not the page's.
@@ -520,7 +560,13 @@ final class TextInjector: TextInjecting {
 
     /// Spacing against the text around the caret, as the paste would put it.
     private func prepared(_ text: String, formatted: NSAttributedString? = nil) -> (text: String, formatted: NSAttributedString?) {
-        placeholderStart
+        if let continuing {
+            // Right after pFlow's last text: what touches it there, whatever caret the app reports.
+            let last = String(continuing.last)
+            return InsertionSpacing.prepare(text, formatted: formatted, value: last + (continuing.next.map(String.init) ?? ""),
+                                            selection: NSRange(location: (last as NSString).length, length: 0))
+        }
+        return placeholderStart
             ? InsertionSpacing.prepare(text, formatted: formatted, value: "", selection: NSRange(location: 0, length: 0))
             : InsertionSpacing.prepare(text, formatted: formatted, value: originalValue,
                                        selection: originalSelection.map { NSRange(location: $0.location, length: $0.length) })
@@ -835,7 +881,10 @@ final class TextInjector: TextInjecting {
             // In a hidden box the client's text around the words says nothing about the page, so "could
             // not read it" is all it can ever say (Google Docs). Nothing is marked any more: that is the
             // proof there is, and the words were seen to go. A client still marking them is no proof.
-            if !cleared, fieldIsStandIn || fieldIsStandInNow(), inputMethod.lastClearReason == InputMethodTakeBack.unread.rawValue {
+            // A key or click of the person's during the take can make the app keep the words itself: then
+            // "nothing marked" is no proof, and the finished text stays on the card rather than go in twice.
+            if !cleared, fieldIsStandIn || fieldIsStandInNow(), inputMethod.lastClearReason == InputMethodTakeBack.unread.rawValue,
+               personActed(capturedAt) != true {
                 ReasonLog.note("hidden box: nothing is marked any more, so the words are gone")
                 cleared = true
             }
@@ -1069,8 +1118,19 @@ final class TextInjector: TextInjecting {
     /// moment after the commit, a caret or selection inside the finished text becomes a caret at its
     /// end. Never when the person has pressed a key or clicked since the commit.
     private func keepCaretAfterFinished(committedAt: UInt64) {
-        guard let field = targetField, let context = caretContext else { return }
-        let start = (context.before as NSString).length
+        // Only for a take at the end of the field. A caret reported inside the text is the app's word
+        // against pFlow's (T3 Code counts it its own way once the box holds paragraphs): never moved there.
+        let start: Int
+        if let continuing {
+            // Right after pFlow's last text at the end: wherever the app says the caret is, it belongs at the end.
+            guard continuing.next == nil else { return }
+            start = 0
+        } else {
+            guard let context = caretContext, context.after.isEmpty else { return }
+            start = (context.before as NSString).length
+        }
+        let after = ""
+        guard let field = targetField else { return }
         caretKeeper?.cancel()
         caretKeeper = Task { @MainActor [weak self] in
             var moved = false
@@ -1078,7 +1138,7 @@ final class TextInjector: TextInjecting {
                 if wait > 0 { try? await Task.sleep(for: .milliseconds(wait)) }
                 guard !Task.isCancelled, let self, PersonInput.shared.acted(since: committedAt) != true,
                       let read = self.readTarget(field),
-                      let end = Self.caretAfterFinished(read: read, after: context.after),
+                      let end = Self.caretAfterFinished(read: read, after: after),
                       let now = self.selection(field) else { return }
                 guard Self.caretNeedsMoving(now, start: start, end: end) else { continue }
                 var range = CFRange(location: end, length: 0)

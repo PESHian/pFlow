@@ -170,6 +170,8 @@ final class AppState {
         )
 
         // About you's names and words are for the recognizer only, never the dictionary's fixes.
+        // Today's date in a report is the day the take began, not the moment the report was done.
+        templateFormatter.today = { [weak self] in self?.coordinator?.takeStartedAt ?? Date() }
         dictation.contextualStrings = { [weak self] in
             guard let self else { return [] }
             return AboutYou.listenFor(dictionary: self.vocabulary.recognitionTerms, aboutYou: self.aboutYou.profile)

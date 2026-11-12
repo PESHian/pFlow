@@ -6,9 +6,13 @@ protocol TemplateFormatting: AnyObject {
     /// nil means unavailable/failed: retain the original dictation.
     func format(_ text: String, using template: DictationTemplate, vocabulary: [String]) async -> String?
     func formatStyled(_ text: String, using template: DictationTemplate, vocabulary: [String]) async -> NSAttributedString?
+    /// Escape while a report is made: what is sorted stays, the rest says "Not sorted.", every word is kept.
+    func stopWaiting()
 }
 
 extension TemplateFormatting {
+    func stopWaiting() {}
+
     func formatStyled(_ text: String, using template: DictationTemplate, vocabulary: [String]) async -> NSAttributedString? {
         await format(text, using: template, vocabulary: vocabulary).map(NSAttributedString.init(string:))
     }
@@ -24,6 +28,8 @@ enum TemplateMiss: String, Error, LogReason {
         switch error {
         case let miss as TemplateMiss: self = miss
         case let stopped as ModelStopped: self = stopped == .silent ? .silent : .tooSlow
+        // Only pFlow cancels a request: the report's time is up, or the person pressed Escape.
+        case is CancellationError: self = .tooSlow
         case let error as LanguageModelError:
             switch error {
             case .guardrailViolation: self = .safetyFilter
@@ -65,7 +71,13 @@ final class TemplateFormatter: TemplateFormatting {
     /// A report is worth waiting for, but nothing else can be dictated meanwhile: past this,
     /// what is not sorted yet stays that way. Far more than ten minutes of speech needs.
     var budget: Duration = .seconds(240)
+    /// The most of that the cleanup of the full dictation may use; past it the words keep their paragraphs uncleaned.
+    var cleanupBudget: Duration = .seconds(60)
     var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /// Escape pressed twice while this report is made.
+    private var stopRequested = false
+
+    func stopWaiting() { stopRequested = true }
     /// The person's own details (Templates › About you), read once for each report.
     var aboutYou: () -> AboutYou = { AboutYou() }
     /// When a section asks for today's date.
@@ -88,10 +100,19 @@ final class TemplateFormatter: TemplateFormatting {
     /// write a section the report keeps its layout, every word stays in it, and that section says so.
     func formatStyled(_ text: String, using template: DictationTemplate, vocabulary: [String]) async -> NSAttributedString? {
         guard !template.sections.isEmpty else { return nil }
+        stopRequested = false
         let mode = IntelligenceSettings.shared.resolvedMode
+        // One clock for the whole report, cleanup included: the person waits for all of it.
         let deadline = now() + budget
         let fullNarrative = template.sections.contains { $0.includeFullDictation == true }
-        let cleaned = fullNarrative && cleanupFullDictation() ? await cleanNarrative(text, vocabulary, mode) : text
+        var cleaned = text
+        if fullNarrative && cleanupFullDictation() {
+            let clean = cleanNarrative
+            cleaned = (try? await untilDeadline(min(deadline, now() + cleanupBudget), now: now, stop: { [weak self] in self?.stopRequested ?? true }) {
+                await clean(text, vocabulary, mode)
+            }) ?? text
+        }
+        guard !Task.isCancelled else { return nil }
         let source = DictationParagraphs.readable(cleaned, mergeShortParagraphs: !text.contains("\n\n"))
         // pFlow writes these itself, exactly as the person typed them: no model, nothing made up.
         let you = aboutYou()
@@ -155,7 +176,10 @@ final class TemplateFormatter: TemplateFormatting {
                 : section.summarize ? body : DictationParagraphs.readable(body, mergeShortParagraphs: true))
         }
         guard !Task.isCancelled else { return nil }
-        return template.renderStyled(final, source: source, unsorted: unsorted)
+        // Apple Intelligence found nothing for any section: the words stay, or the report would hold none of them.
+        let nothingSorted = !generatedIndices.isEmpty && generatedIndices.allSatisfy { !unsorted.contains($0) && final[$0].isEmpty }
+        if nothingSorted { ReasonLog.note("template: nothing sorted into any section, the words are kept") }
+        return template.renderStyled(final, source: source, unsorted: unsorted, keepWords: nothingSorted)
     }
 
     /// One answer for each section. All at once first; what cannot be had that way is asked for one
@@ -168,17 +192,21 @@ final class TemplateFormatter: TemplateFormatting {
         func grounded(_ output: String) -> Bool {
             Self.isGrounded(input: said, output: Self.without(phrases, in: output), vocabulary: vocabulary)
         }
-        guard now() < deadline else {
+        guard now() < deadline, !stopRequested else {
             ReasonLog.note("template sections not sorted:", TemplateMiss.tooSlow)
             return sections.map { _ in .failure(.tooSlow) }
         }
+        let stopped: @MainActor () -> Bool = { [weak self] in self?.stopRequested ?? true }
+        let drafting = self.drafting
         guard chunk.count <= TranscriptCleanupService.chunkLimit else {
             ReasonLog.note("template sections not sorted:", TemplateMiss.tooBig)
             return sections.map { _ in .failure(.tooBig) }
         }
         let miss: TemplateMiss
         do {
-            let raw = try await drafting.all(chunk, sections: sections, instructions: instructions, vocabulary: vocabulary, mode: mode)
+            let raw = try await untilDeadline(deadline, now: now, stop: stopped) {
+                try await drafting.all(chunk, sections: sections, instructions: instructions, vocabulary: vocabulary, mode: mode)
+            }
             guard let bodies = Self.normalizeDrafts(raw, sections: sections) else { throw TemplateMiss.wrongFields }
             if grounded(bodies.joined(separator: "\n")) { return bodies.map { .success($0) } }
             // One section with a number that was never said must not cost the others.
@@ -191,13 +219,15 @@ final class TemplateFormatter: TemplateFormatting {
         var answers: [Result<String, TemplateMiss>] = []
         for section in sections {
             if case .failure(let last)? = answers.last, last.stopAsking { answers.append(.failure(last)); continue }
-            guard now() < deadline else {
+            guard now() < deadline, !stopRequested else {
                 ReasonLog.note("template section not sorted:", TemplateMiss.tooSlow)
                 answers.append(.failure(.tooSlow))
                 continue
             }
             do {
-                let reply = try await drafting.one(chunk, section: section, instructions: instructions, vocabulary: vocabulary, mode: mode)
+                let reply = try await untilDeadline(deadline, now: now, stop: stopped) {
+                    try await drafting.one(chunk, section: section, instructions: instructions, vocabulary: vocabulary, mode: mode)
+                }
                 let body = Self.sectionBody(reply, title: section.title)
                 guard grounded(body) else { throw TemplateMiss.notGrounded }
                 answers.append(.success(body))
@@ -216,14 +246,14 @@ final class TemplateFormatter: TemplateFormatting {
         ([you.speakerNote, you.styleNote].compactMap { $0 } + ["Template instructions: \(template.instructions)"]).joined(separator: "\n")
     }
 
-    /// `text` with each of `phrases` taken out where it stands whole and as typed ("Shift 2", not
-    /// "Shift 20" or "shift 2"), whatever the spaces between its words.
+    /// `text` with each of `phrases` taken out where it stands whole ("Shift 2" or "shift 2", never
+    /// "Shift 20"), whatever the spaces between its words.
     nonisolated static func without(_ phrases: [String], in text: String) -> String {
         phrases.reduce(text) { text, phrase in
             let words = phrase.split(whereSeparator: \.isWhitespace).map { NSRegularExpression.escapedPattern(for: String($0)) }
             guard !words.isEmpty else { return text }
             return text.replacingOccurrences(of: #"(?<![\p{L}\p{N}])"# + words.joined(separator: #"\s+"#) + #"(?![\p{L}\p{N}])"#,
-                                             with: " ", options: .regularExpression)
+                                             with: " ", options: [.regularExpression, .caseInsensitive])
         }
     }
 
@@ -240,11 +270,15 @@ final class TemplateFormatter: TemplateFormatting {
     /// A section asked for alone is free text: a line of the model's own can lead it, and
     /// it answers NONE, or nothing at all, when nothing was said for that section.
     nonisolated static func sectionBody(_ reply: String, title: String) -> String {
+        // The model's own lead-in names what follows ("Sure! Here is the summary:"); a line of the
+        // dictation that starts with "Of course" and has a colon stays ("Of course Mr. Lee said: ...").
         let answer = reply.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"(?i)^(?:here(?:'s| is| are)|sure|certainly|of course)\b[^:\n]*:\s*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)^(?:(?:sure|certainly|of course|okay)[,!.]?\s+)?here(?:'s| is| are)\b[^:\n]{0,80}:\s*"#,
+                                  with: "", options: .regularExpression)
         let body = withoutMarkdownStars(removeRepeatedHeading(answer, title: title))
         let core = body.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
-        return core.isEmpty || core.uppercased() == "NONE" ? "" : body
+        // Only the marker it was asked for: "None." can be the answer ("There were no injuries").
+        return core.isEmpty || core == "NONE" ? "" : body
     }
 
     /// The model sometimes marks names with Markdown stars. A report is not Markdown.
@@ -310,14 +344,15 @@ final class AppleIntelligenceDrafting: TemplateDrafting {
 
     var isAvailable: Bool { IntelligenceSettings.shared.isAvailable }
 
-    private static func request(_ section: ReportSection) -> String {
+    nonisolated private static func request(_ section: ReportSection) -> String {
         "\(section.title): \(section.instructions) \(section.summarize ? "Summarize in one or two short sentences." : "Retain all relevant details.") \(section.bullets ? "Separate each item with a newline." : "Use blank lines between changes of topic or stage of events. Group 2–5 related sentences per paragraph, not one sentence per paragraph.")"
     }
 
-    func all(_ text: String, sections: [ReportSection], instructions: String, vocabulary: [String], mode: IntelligenceMode) async throws -> [String] {
-        guard let session = IntelligenceSettings.shared.session(instructions: Self.rules, using: mode) else { throw TemplateMiss.noSession }
+    /// The request for every section at once. With About you empty, `instructions` is the template's
+    /// line alone, and this is the request 0.3.21 sent.
+    nonisolated static func allPrompt(_ text: String, sections: [ReportSection], instructions: String, vocabulary: [String]) -> String {
         let sectionList = sections.enumerated().map { index, section in "\(index + 1). \(Self.request(section))" }.joined(separator: "\n")
-        let prompt = """
+        return """
             \(instructions)
             Preserve these names only if already dictated; never substitute them for other words: \(vocabulary.joined(separator: ", "))
             Sections in order:
@@ -327,6 +362,11 @@ final class AppleIntelligenceDrafting: TemplateDrafting {
             \(text)
             </dictation>
             """
+    }
+
+    func all(_ text: String, sections: [ReportSection], instructions: String, vocabulary: [String], mode: IntelligenceMode) async throws -> [String] {
+        guard let session = IntelligenceSettings.shared.session(instructions: Self.rules, using: mode) else { throw TemplateMiss.noSession }
+        let prompt = Self.allPrompt(text, sections: sections, instructions: instructions, vocabulary: vocabulary)
         return try await ModelPatience().run { wordsCame in
             // Required named fields avoid the system model returning a variable
             // number of paragraph strings or shifting them between sections.

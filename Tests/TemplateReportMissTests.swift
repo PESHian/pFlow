@@ -138,9 +138,15 @@ struct TemplateReportMissTests {
         fake.onAll = { _, _, _ in throw LanguageModelSession.GenerationError.refusal(.init(transcriptEntries: []), .init(debugDescription: "fixture")) }
         fake.onOne = { _, _ in "NONE" }
         let result = try #require(await formatter(fake).format(report, using: eventTemplate([officer, summary]), vocabulary: []))
-        #expect(result == "Event Report\n\nOFFICER\nNothing said.\n\nSUMMARY\nNothing said.")
-        #expect(TemplateFormatter.sectionBody(" None. ", title: "Officer") == "")
+        // Nothing found for any section, and no section keeps the words: they go in whole (review 2026-11-11).
+        #expect(result.hasPrefix("Event Report\n\nOFFICER\nNothing said.\n\nSUMMARY\nNothing said.\n\nFULL DICTATION\nI went to the Baker Street depot"))
+        #expect(TemplateFormatter.sectionBody(" NONE. ", title: "Officer") == "")
+        // "None." can be the answer itself ("There were no injuries").
+        #expect(TemplateFormatter.sectionBody(" None. ", title: "Injuries") == "None.")
         #expect(TemplateFormatter.sectionBody("None of the staff saw it.", title: "Officer") == "None of the staff saw it.")
+        // The model's own lead-in goes; a dictated line that starts the same way stays.
+        #expect(TemplateFormatter.sectionBody("Sure! Here is the summary: A van was taken.", title: "Summary") == "A van was taken.")
+        #expect(TemplateFormatter.sectionBody("Of course Mr. Lee said: I never touched it.", title: "Summary") == "Of course Mr. Lee said: I never touched it.")
     }
 
     @Test func aNumberThatWasNeverSaidCostsOnlyItsOwnSection() async throws {
@@ -219,12 +225,12 @@ struct TemplateReportMissTests {
 
     @Test func aCancelledTakeMakesNoReport() async throws {
         let fake = FakeDrafting()
-        fake.onAll = { _, _, _ in
-            withUnsafeCurrentTask { $0?.cancel() }
-            throw CancellationError()
-        }
-        let result = await formatter(fake).format(report, using: eventTemplate([officer, narrative]), vocabulary: [])
-        #expect(result == nil)
+        fake.onAll = { _, _, _ in throw CancellationError() }
+        let made = formatter(fake)
+        // The take is cancelled: the task making its report, whatever it is waiting on.
+        let making = Task { await made.format(report, using: eventTemplate([officer, narrative]), vocabulary: []) }
+        making.cancel()
+        #expect(await making.value == nil)
     }
 
     @Test func eachKindOfRefusalIsToldApart() {
@@ -234,7 +240,7 @@ struct TemplateReportMissTests {
         #expect(TemplateMiss(LanguageModelSession.GenerationError.decodingFailure(context)) == .modelError)
         #expect(TemplateMiss(ModelStopped.silent) == .silent)
         #expect(TemplateMiss(ModelStopped.tooLong) == .tooSlow)
-        #expect(TemplateMiss(CancellationError()) == .modelError)
+        #expect(TemplateMiss(CancellationError()) == .tooSlow)
         #expect(TemplateMiss.safetyFilter.askEachSection && TemplateMiss.refused.askEachSection && TemplateMiss.tooBig.askEachSection)
         #expect(!TemplateMiss.silent.askEachSection && !TemplateMiss.notGrounded.askEachSection && !TemplateMiss.modelError.askEachSection)
     }
