@@ -49,7 +49,10 @@ struct SpokenTemplateCommandTests {
                                        ("Template notes fine weather today.", general, "Fine weather today."),
                                        ("Template general notes detailed plans.", general, "Detailed plans."),
                                        ("Template tuning note general update.", tuning, "General update."),
-                                       ("Template notes general update.", general, "Update."),
+                                       // Named whole by "notes": a word of its name after that is the dictation's (review 2026-11-11).
+                                       ("Template notes general update.", general, "General update."),
+                                       ("Template notes General Motors called about the recall.", general, "General Motors called about the recall."),
+                                       ("Template notes general Smith arrived at noon.", general, "General Smith arrived at noon."),
                                        ("Template detailed notes fine.", detailed, "Fine.")] {
             let route = try #require(SpokenTemplateCommand.parse(said, templates: all), "\(said)")
             #expect(route.template.id == expected.id, "\(said)")

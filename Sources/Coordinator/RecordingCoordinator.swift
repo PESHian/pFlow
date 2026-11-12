@@ -9,8 +9,23 @@ final class RecordingCoordinator {
         case idle, recording, transcribing, inserting
     }
 
-    private(set) var state: State = .idle
+    private(set) var state: State = .idle {
+        didSet {
+            // A press while the last take was finishing: it starts now, if the key is still held.
+            if state == .idle, oldValue != .idle, pendingStart { Task { @MainActor [weak self] in self?.startPending() } }
+        }
+    }
     var updateInProgress = false
+    /// The key was pressed while the last take was still being finished, and is still held.
+    private var pendingStart = false
+    /// Apple Intelligence is cleaning up or sorting this take: Escape twice stops the wait.
+    private var waitingOnModel = false
+    /// Escape twice while Apple Intelligence works on this take: what it has done stays, every word is kept.
+    private var stopWaitingRequested = false
+    /// When this take began, for a report section filled with today's date.
+    private(set) var takeStartedAt: Date?
+    /// The most a plain take's cleanup may keep the person waiting; past it the words go in as they were.
+    static let cleanupLimit: Duration = .seconds(60)
     private(set) var lastOutcome: InjectionOutcome?
 
     private let session: DictationSessioning
@@ -62,7 +77,19 @@ final class RecordingCoordinator {
     }
 
     func begin() {
-        guard state == .idle, !updateInProgress else { return }
+        guard !updateInProgress else { return }
+        guard state == .idle else {
+            // Dropped without a sign until now (review 2026-11-11): it starts when the last take is done.
+            // Not after a start that failed: its card stays, and no second take follows it.
+            if state != .recording, !pendingStart, startFailed == nil {
+                pendingStart = true
+                ReasonLog.note("a press while the last take finishes: it starts when that one is done")
+            }
+            return
+        }
+        pendingStart = false
+        stopWaitingRequested = false
+        takeStartedAt = Date()
         injector.captureTarget()
         guard !injector.targetIsSecure else {
             hud.show(device: nil, livePreview: false)
@@ -158,7 +185,8 @@ final class RecordingCoordinator {
     #endif
 
     func finish() async {
-        guard state == .recording else { return }
+        // Let go before the last take was done: nothing was recorded, so nothing starts.
+        guard state == .recording else { pendingStart = false; return }
         await stopRecording()
     }
 
@@ -335,7 +363,7 @@ final class RecordingCoordinator {
     }
 
     func cancel() async {
-        guard state == .recording else { return }
+        guard state == .recording else { pendingStart = false; return }
         disarmCancel()
         stopAwaitingTyping()
         transcript.cancel()
@@ -352,6 +380,7 @@ final class RecordingCoordinator {
 
     // Two-step cancel: first press arms it, a second press within the window discards. Prevents a stray Escape (dismissing a menu, say) from destroying a dictation in progress.
     func handleEscape() {
+        if state == .transcribing, waitingOnModel { armStopWaiting(); return }
         guard state == .recording else { return }
 
         if cancelArmed {
@@ -368,6 +397,34 @@ final class RecordingCoordinator {
             self.cancelArmed = false
             if self.state == .recording { self.hud.setPhase(.listening) }
         }
+    }
+
+    /// Escape while Apple Intelligence works on a take: the first press asks, a second one stops the
+    /// wait. A report keeps what is sorted and every word; a cleanup gives back the words as they were.
+    private func armStopWaiting() {
+        if cancelArmed {
+            disarmCancel()
+            stopWaitingRequested = true
+            formatter?.stopWaiting()
+            hud.setPhase(.cleaning)
+            ReasonLog.note("escape twice while Apple Intelligence works: it stops, every word is kept")
+            return
+        }
+        cancelArmed = true
+        hud.setPhase(.confirmStop)
+        cancelArmTask = Task { [weak self] in
+            try? await Task.sleep(for: self?.cancelArmWindow ?? .milliseconds(2500))
+            guard !Task.isCancelled, let self, self.cancelArmed else { return }
+            self.cancelArmed = false
+            if self.state == .transcribing, self.waitingOnModel { self.hud.setPhase(.cleaning) }
+        }
+    }
+
+    private func startPending() {
+        guard pendingStart, state == .idle else { return }
+        pendingStart = false
+        ReasonLog.note("the press made while the last take finished starts now")
+        begin()
     }
 
     private func disarmCancel() {
@@ -473,7 +530,11 @@ final class RecordingCoordinator {
                 // The capsule names the template while Apple Intelligence formats the take.
                 hud.setTemplateName(template.name)
                 hud.setPhase(.cleaning)
-                if let report = await formatter.formatStyled(text, using: template, vocabulary: terms) {
+                waitingOnModel = true
+                let report = await formatter.formatStyled(text, using: template, vocabulary: terms)
+                waitingOnModel = false
+                disarmCancel()
+                if let report {
                     formattedText = report
                     text = report.string
                     ReasonLog.note("template formatting done")
@@ -482,7 +543,13 @@ final class RecordingCoordinator {
                 }
             } else if cleanupEnabled(), cleaner.isAvailable {
                 hud.setPhase(.cleaning)
-                text = await cleaner.process(text, cleanup: true, vocabulary: terms)
+                waitingOnModel = true
+                let raw = text, cleaner = self.cleaner
+                text = (try? await untilDeadline(ContinuousClock.now + Self.cleanupLimit, stop: { [weak self] in self?.stopWaitingRequested ?? true }) {
+                    await cleaner.process(raw, cleanup: true, vocabulary: terms)
+                }) ?? raw
+                waitingOnModel = false
+                disarmCancel()
             }
 
             // Explicit user spellings win over model cleanup and work offline
@@ -523,6 +590,8 @@ final class RecordingCoordinator {
             }
             lastOutcome = outcome
             ReasonLog.note("insertion result:", outcome)
+            // A next take in this field goes right after these words only when they were seen to land.
+            if outcome == .pasted { injector.noteLanded(text) } else { injector.forgetLanded() }
 
             history.save(text: text, duration: duration, device: recordingDevice,
                          spokenWordCount: spokenWordCount, applicationName: applicationName,

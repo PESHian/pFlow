@@ -7,6 +7,8 @@ enum HUDPhase: Equatable {
     case savedToHistory
     case listening
     case confirmCancel
+    // Escape once while Apple Intelligence works on a take: a second press stops the wait.
+    case confirmStop
     case transcribing
     // Running the transcript through the on-device cleanup model.
     case cleaning
