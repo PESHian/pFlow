@@ -156,11 +156,24 @@ internal sealed class LiveKeyField : ILiveTextField
             string value = View(emptyEditor == null ? raw : EditorPlaceholder.Seen(raw, null, emptyEditor.Text).Value, new TextSpan(range.End, 0));
             if (range.Start + range.Length > value.Length) return false;
             var at = emptyEditor == null ? range : EditorPlaceholder.FieldRange(range, raw, emptyEditor.Text);
-            var span = document.Clone();
-            span.MoveEndpointByRange(TextPatternRangeEndpoint.End, document, TextPatternRangeEndpoint.Start);
-            if (span.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, at.Start + at.Length) != at.Start + at.Length
-                || span.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, at.Start) != at.Start) return false;
-            if (span.GetText(-1).Replace('\u00A0', ' ') != raw.Substring(at.Start, at.Length)) return false;
+            // Chromium's character units can cross a line break and one extra character together.
+            // Find the literal text, then prove its prefix puts it at the owned offset before selecting it.
+            string documentText = document.GetText(-1);
+            if (documentText.Replace('\u00A0', ' ') != raw) return false;
+            string needle = documentText.Substring(at.Start, at.Length);
+            var search = document.Clone();
+            TextPatternRange? span = null;
+            for (int i = 0; i <= at.Start; i++) {
+                var found = search.FindText(needle, false, false);
+                if (found == null) return false;
+                var prefix = document.Clone();
+                prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, found, TextPatternRangeEndpoint.Start);
+                string before = prefix.GetText(-1).Replace('\u00A0', ' ');
+                if (before.Length == at.Start && before == raw[..at.Start]) { span = found; break; }
+                if (before.Length >= at.Start) return false;
+                search.MoveEndpointByRange(TextPatternRangeEndpoint.Start, found, TextPatternRangeEndpoint.End);
+            }
+            if (span == null || span.GetText(-1).Replace('\u00A0', ' ') != raw.Substring(at.Start, at.Length)) return false;
             span.Select();
             if (Until(() => Shown() is var shown && shown.Selection == range && shown.Value == value, 500)) return true;
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException or ArgumentException) { }

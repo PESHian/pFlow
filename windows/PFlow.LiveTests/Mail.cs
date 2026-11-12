@@ -6,6 +6,7 @@ internal static partial class Program
 {
     static async Task FictionalMail()
     {
+        if (harnessArgs.Contains("--selection-only")) { await MailSelection030(); return; }
         var rig = Rig("mail030");
         try {
             foreach (string browser in new[] { "chrome", "edge" })
@@ -35,4 +36,22 @@ internal static partial class Program
             }
         } finally { await CleanUp("", null, "mail030", rig); }
     }
+    static async Task MailSelection030()
+    {
+        foreach (string browser in new[] { "chrome", "edge" }) {
+            var page = await OpenPage(browser, "mail", "Fictional prefix. ", accessible: true);
+            try {
+                await Task.Delay(500);
+                var field = InsertionTarget.Capture().LiveField(out string why);
+                Check(browser + " multiline mail field readable", field != null);
+                int at = field!.State().Selection!.Value.Start;
+                const string words = "Fictional spoken words";
+                Check(browser + " multiline mail live batch read back", field.Replace(new TextSpan(at, 0), words));
+                Check(browser + " A3 selects exactly owned words after a line break", field.Select(new TextSpan(at, words.Length)));
+                Check(browser + " A3 selected range excludes prefix and signature", field.State().Selection == new TextSpan(at, words.Length));
+                field.Collapse();
+            } finally { await ClosePage(browser, page); }
+        }
+    }
+
 }
