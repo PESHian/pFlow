@@ -24,11 +24,50 @@ internal static class Fix030Checks
             return Accept;
         }
         public bool Select(TextSpan range) { Caret = range; return true; }
+        public bool Select(TextSpan range, bool requireQuiet) {
+            if (requireQuiet && PersonActedDuringTake()) return false;
+            var anchor = LiveSuggestion.SelectAnchor(range, Caret);
+            string view = SuggestionView ? LiveSuggestion.View(Value, anchor, expected, expectedCaret) : Value;
+            // The page drops its fictional suggestion on select, but retains any real trailing word.
+            string settled = Value.Replace("fictional suggestion", "", StringComparison.Ordinal);
+            if (!LiveSuggestion.Settled(requireQuiet, settled, view)) return false;
+            Value = settled;
+            return Select(range);
+        }
         public bool PersonActedDuringTake() => Acted || LateAction && ++QuietReads > 1;
         public bool PersonActedSinceSelect() => false;
     }
     public static void Run(string? only = null)
     {
+        if (only == null || only == "review-r1") {
+            foreach (var (spoken, oldWord, split) in new[] {
+                ("Let us meet at lunchtime tomorrow", "lunchtime", "lunch time"),
+                ("Saturday meet the on", "the", "to day") })
+            foreach (string suffix in new[] { "", "Signature" })
+            foreach (string ghost in new[] { "", "fictional suggestion" }) {
+                var f = new Field { Value = "Note: " + suffix, SuggestionView = true }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", spoken, spoken);
+                f.Value = f.Value.Replace(oldWord, split, StringComparison.Ordinal);
+                int at = f.Value.IndexOf(split, StringComparison.Ordinal) + split.Length;
+                f.Value = f.Value.Insert(at, ghost); f.Caret = new(at, 0); string unchanged = f.Value;
+                Check("R1 split word refuses " + spoken + "/" + suffix + "/" + ghost,
+                    slot.Finalize("t", spoken + ".").Result == LiveFinal.Left && f.Value == unchanged && slot.Selection("t") == null);
+            }
+            Check("R1 unchanged take may keep suggestion", LiveSuggestion.Settled(false, "words suggestion", "words"));
+            Check("R1 dismissed suggestion permits rewritten take", LiveSuggestion.Settled(true, "harbour", "harbour"));
+        }
+        if (only == null || only == "review-r3") {
+            foreach (string whitespace in new[] { " ", "\t", "\u00a0" })
+            foreach (bool pageSide in new[] { true, false }) {
+                string suffix = pageSide ? "" : whitespace;
+                var f = new Field { Value = "Note: " + suffix }; var slot = new LiveInlineSlot(); slot.Begin("t", f);
+                slot.ReconcileCommitted("t", "harbor lights glow", "harbor lights glow");
+                f.Value = "Note: harbour lights glow" + (pageSide ? whitespace : ""); f.Caret = new(25, 0);
+                string unchanged = f.Value;
+                Check("R3 F preserves whitespace " + (int)whitespace[0] + "/" + pageSide,
+                    slot.Finalize("t", "Harbor lights glow.").Result == LiveFinal.Left && f.Value == unchanged);
+            }
+        }
         if (only == null || only == "round3-words") {
             foreach (var (prefix, late, words) in new[] { ("Hi ", "Bob,", "thanks for"), ("", "Hi", "thanks for"), ("Note: ", "Ana:", "harbor lights") }) {
                 var f = new Field { Value = prefix, Caret = new(prefix.Length, 0), SuggestionView = true };
