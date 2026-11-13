@@ -78,7 +78,7 @@ internal static partial class Program
                 await Task.Delay(350);
                 string shown = Title(page.Window); int bar = shown.IndexOf(" | ", StringComparison.Ordinal); string body = Flat(bar >= 0 ? shown[(bar + 3)..] : shown);
                 Console.WriteLine($"CASE {tag} status=[{status}] suggestionShowing={suggestion} page=[{body}]");
-                Check(tag + " lands", status == "Inserted" && Occurrences(body, finished) == 1 && !body.Contains("spoken words", StringComparison.Ordinal));
+                Check(tag + " lands", (variant != "mail" || suggestion) && status == "Inserted" && Occurrences(body, finished) == 1 && !body.Contains("spoken words", StringComparison.Ordinal));
             }
             finally { await ClosePage(browser, page); }
         }
