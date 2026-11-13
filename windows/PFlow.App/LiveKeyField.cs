@@ -170,8 +170,9 @@ internal sealed class LiveKeyField : ILiveTextField
                 if (seen == value) return true;
                 // A suggestion was showing. Selecting the words makes the page drop it, and UI Automation shows that later
                 // still (about 0.2 s measured). Every check after this one reads the field as it is, so it must read
-                // without the suggestion first. A page that keeps its suggestion costs this wait once and goes on.
-                Until(() => Value() is string now && (emptyEditor == null ? now : EditorPlaceholder.Seen(now, null, emptyEditor.Text).Value) == value, SettleMs);
+                // without the suggestion first. A rewritten take must lose the hidden text; otherwise it may be one of pFlow's words.
+                bool cleared = Until(() => Value() is string now && (emptyEditor == null ? now : EditorPlaceholder.Seen(now, null, emptyEditor.Text).Value) == value, SettleMs);
+                if (!LiveSuggestion.Settled(requireQuiet, cleared ? value : seen, value)) { Collapse(); return false; }
                 if (Shown(anchor) is var settled && settled.Selection == range && settled.Value == value) return true;
             }
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException or ArgumentException) { }
