@@ -11,6 +11,8 @@ public static class LiveSuggestion
     public static TextSpan SelectAnchor(TextSpan range, TextSpan? caretBefore) =>
         caretBefore is { Length: 0 } caret && caret.Start >= range.End ? caret : new TextSpan(range.End, 0);
 
+    public static bool Settled(bool requireQuiet, string raw, string view) => !requireQuiet || raw == view;
+
     public static string View(string value, TextSpan? caret, string? expected, TextSpan expectedCaret)
     {
         if (expected == null || caret is not { Length: 0 } at || at.Start < 0 || at.Start > value.Length
