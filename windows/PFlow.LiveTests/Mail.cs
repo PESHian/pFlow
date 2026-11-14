@@ -10,9 +10,9 @@ internal static partial class Program
         if (harnessArgs.Contains("--landing-only")) { await MailLanding030(); return; }
         var rig = Rig("mail030");
         try {
-            foreach (string browser in new[] { "chrome", "edge" })
-            foreach (string variant in new[] { "mail", "mail-rewrite", "mail-late" })
-            foreach (string mode in new[] { LiveTextModes.TypeInApp, LiveTextModes.Off })
+            foreach (string browser in PickMail("PFLOW_CONSULT_BROWSERS", "chrome,edge"))
+            foreach (string variant in PickMail("PFLOW_CONSULT_VARIANTS", "mail,mail-rewrite,mail-late"))
+            foreach (string mode in PickMail("PFLOW_CONSULT_MODES", $"{LiveTextModes.TypeInApp},{LiveTextModes.Off}"))
             for (int take = 0; take < Takes(20); take++) {
                 var page = await OpenPage(browser, variant, "Fictional prefix. ", accessible: true);
                 try {
