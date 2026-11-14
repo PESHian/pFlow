@@ -172,6 +172,14 @@ internal static partial class Program
     /// the page with the caret at the end; the title mirrors the field (a password box: its length only).
     static async Task<(Process Process, IntPtr Window, string Name, string Html)> OpenPage(string browser, string variant, string prefix, bool accessible = false)
     {
+        // Each fresh Chromium profile causes a failed Windows sign-in on this VM.
+        // Keep launches below its ten-attempt / ten-minute lockout threshold, across runs.
+        string launchStamp = Path.Combine(root, "fixture-browser-launch.utc");
+        if (File.Exists(launchStamp) && DateTime.TryParse(File.ReadAllText(launchStamp), null, System.Globalization.DateTimeStyles.RoundtripKind, out var lastLaunch)) {
+            var wait = lastLaunch.AddSeconds(76) - DateTime.UtcNow;
+            if (wait > TimeSpan.Zero) { Console.WriteLine($"Fixture launch spacing: {wait.TotalSeconds:0} seconds"); await Task.Delay(wait); }
+        }
+        File.WriteAllText(launchStamp, DateTime.UtcNow.ToString("O"));
         string name = "pflow-fictional-live-" + variant + "-" + Guid.NewGuid().ToString("N");
         string html = Path.Combine(root, name + ".html");
         string field = variant switch {
