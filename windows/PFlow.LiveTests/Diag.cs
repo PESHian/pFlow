@@ -321,7 +321,8 @@ internal static partial class Program
             string prefix = "Fictional prefix.";
             string[] audios = ["medium-1.wav", "medium-2.wav", "medium-3.wav", "medium-4.wav", "medium-5.wav"];
             int turn = 0;
-            foreach (var (browser, variant) in new[] { ("edge", "body"), ("edge", "textarea"), ("edge", "input"), ("chrome", "body"), ("chrome", "textarea"), ("chrome", "input") })
+            foreach (var (browser, variant) in new[] { ("edge", "body"), ("edge", "textarea"), ("edge", "input"), ("chrome", "body"), ("chrome", "textarea"), ("chrome", "input") }
+                .Where(pair => PickMail("PFLOW_CONSULT_BROWSERS", "chrome,edge").Contains(pair.Item1) && PickMail("PFLOW_CONSULT_VARIANTS", "body,textarea,input").Contains(pair.Item2)))
                 for (int open = 0; open < 5; open++) {
                     var page = await OpenPage(browser, variant, prefix);
                     try {
