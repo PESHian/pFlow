@@ -223,14 +223,17 @@ internal static partial class Program
     static async Task Part10A1()
     {
         var rig=Rig("part10-a1");
+        bool rest=harnessArgs.Contains("--part10-a1-rest");
+        var deadline=SpeechWorker.StallLimit;
+        if(rest) { SpeechWorker.StallLimit=TimeSpan.FromMinutes(3); Console.WriteLine("A1 diagnostic: test-only180s progress deadline for x64 emulation; app retry is not exercised by this raw worker benchmark."); }
         try {
             var pcm=Pcm(Path.Combine(root,"short-2.wav"));var samples=new float[pcm.Length/2];
             for(int i=0;i<samples.Length;i++)samples[i]=BitConverter.ToInt16(pcm,i*2)/32768f;
-            foreach(string arch in new[]{"arm64","x64"}) {
+            foreach(string arch in rest ? new[]{"x64"} : new[]{"arm64","x64"}) {
                 string exe=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"pFlowBuild","w030","worker-"+arch+".exe");
                 using var worker=await SpeechWorker.Start(exe,Path.Combine(PackageAssets,"models",SpeechModels.Small.FileName),Path.Combine(PackageAssets,"models",LiveSpeechModel.FileName),CancellationToken.None);
                 var free=new Dictionary<string,(string Text,double Ms)>();
-                foreach(string wav in new[]{"short-1.wav","minute-1.wav"}) {
+                foreach(string wav in rest ? new[]{"minute-1.wav"} : new[]{"short-1.wav","minute-1.wav"}) {
                     var result=await worker.Transcribe(Path.Combine(root,wav),"en","",CancellationToken.None);free[wav]=(result.Text,result.Metrics.RecognitionMs);
                 }
                 var liveFree=await worker.RecognizeLive(new LiveWindowRequest(1,1,0,samples.Length,samples),"en",TimeSpan.FromSeconds(30),CancellationToken.None);
@@ -239,7 +242,7 @@ internal static partial class Program
                 var threads=Enumerable.Range(0,2).Select(_=>new Thread(()=>{while(Volatile.Read(ref running))Thread.SpinWait(1000);}){IsBackground=true}).ToArray();
                 try {
                     host.ProcessorAffinity=(IntPtr)15;child.ProcessorAffinity=(IntPtr)15;foreach(var thread in threads)thread.Start();await Task.Delay(200);
-                    foreach(string wav in new[]{"short-1.wav","minute-1.wav"}) {
+                    foreach(string wav in rest ? new[]{"minute-1.wav"} : new[]{"short-1.wav","minute-1.wav"}) {
                         var busy=await worker.Transcribe(Path.Combine(root,wav),"en","",CancellationToken.None);var before=free[wav];
                         Console.WriteLine($"A1 {arch}/{wav}: freeMs={before.Ms:F1} loadedMs={busy.Metrics.RecognitionMs:F1} ratio={busy.Metrics.RecognitionMs/before.Ms:F2}");
                         Check("A1 "+arch+" "+wav+" loaded within4x and byte-identical",busy.Text==before.Text&&busy.Metrics.RecognitionMs<=before.Ms*4);
