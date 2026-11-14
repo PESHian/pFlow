@@ -60,6 +60,8 @@ final class TakeTarget {
     var fixedSentence: Int?
     /// The take speaks this and finishes with this instead (a finished text in paragraphs).
     var fixedPair: (String, String)?
+    /// After a take with a fixed finished text, type a letter to see where the real caret is.
+    var probeCaret = true
     /// Seconds the finished text takes to arrive, as a long report does.
     var finishDelay: Double?
     /// Runs right before each real take starts (the person's clicks that lead up to it).
@@ -382,7 +384,7 @@ final class TakeHarness {
             WebAppAccessibility.enable(app)
             await pause(1.5)
             made = TakeTarget(name: name, app: app, windowTitle: pageTitle)
-        case "t3", "t3empty", "t3para", "t3paraempty":
+        case "t3", "t3empty", "t3para", "t3paraempty", "t3parachain":
             // T3 Code (Electron): its composer, a new thread without a project.
             guard let app = await open([], bundle: "com.t3tools.t3code") else { return nil }
             _ = await waitFor(20) { title(app.processIdentifier) != nil }
@@ -391,6 +393,9 @@ final class TakeHarness {
             made = TakeTarget(name: name, app: app, windowTitle: title(app.processIdentifier) ?? "T3 Code")
             made?.emptyBeforeTake = name.hasSuffix("empty")
             if name.hasPrefix("t3para") { made?.fixedPair = Self.paragraphPair }
+            // "t3parachain": takes one after another with no key of the harness's in between, as a person
+            // adds to what they just said (owner 2026-11-11): the caret is not probed with a typed letter.
+            if name == "t3parachain" { made?.probeCaret = false }
         case "t3right", "t3browser":
             // T3 Code with its right panel and its browser open (owner 2026-11-01): before each take the
             // person clicks into the browser's page and types there, then clicks into the message box.

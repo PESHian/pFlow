@@ -146,7 +146,19 @@ struct TemplateReportMissTests {
         #expect(TemplateFormatter.sectionBody("None of the staff saw it.", title: "Officer") == "None of the staff saw it.")
         // The model's own lead-in goes; a dictated line that starts the same way stays.
         #expect(TemplateFormatter.sectionBody("Sure! Here is the summary: A van was taken.", title: "Summary") == "A van was taken.")
+        #expect(TemplateFormatter.sectionBody("Here's the Officer section: Morgan Lee.", title: "Officer") == "Morgan Lee.")
         #expect(TemplateFormatter.sectionBody("Of course Mr. Lee said: I never touched it.", title: "Summary") == "Of course Mr. Lee said: I never touched it.")
+        #expect(TemplateFormatter.sectionBody("Here's what Lee told me: the van was gone.", title: "Summary") == "Here's what Lee told me: the van was gone.")
+    }
+
+    @Test func sectionsThatOnlySayNoneStillKeepTheWords() async throws {
+        let fake = FakeDrafting()
+        fake.onAll = { _, _, _ in throw LanguageModelSession.GenerationError.refusal(.init(transcriptEntries: []), .init(debugDescription: "fixture")) }
+        // Answers that pass the check that a section uses only what was said, and still say there is nothing.
+        // ("None." itself fails that check unless "none" was said, and a section that fails it keeps the words anyway.)
+        fake.onOne = { _, section in section.title == "Officer" ? "No." : "N/A" }
+        let result = try #require(await formatter(fake).format(report, using: eventTemplate([officer, summary]), vocabulary: []))
+        #expect(result.hasPrefix("Event Report\n\nOFFICER\nNo.\n\nSUMMARY\nN/A\n\nFULL DICTATION\nI went to the Baker Street depot"), "\(result)")
     }
 
     @Test func aNumberThatWasNeverSaidCostsOnlyItsOwnSection() async throws {

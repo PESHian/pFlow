@@ -76,9 +76,10 @@ struct SpokenTemplateCommand {
     /// Speech wrote (a period, comma, colon...). `end` is where the dictation itself begins.
     /// Each next word must fit one template together with the words before it ("Template tuning note
     /// general update": Fine tuning note). Once the words name a template whole, a next word goes on
-    /// only toward a name said in its order ("Template notes summary"); else it is the dictation's,
-    /// even when it is a word of that name ("Template notes General Motors called": General notes, and
-    /// "General Motors called" is said, review 2026-11-11).
+    /// only toward a name said from its start ("Template notes summary") or along the named one's own
+    /// name in its order ("Template force report" for Use of force report, spoken "force"); else it is
+    /// the dictation's, even a word of that name ("Template notes General Motors called", "Template force
+    /// report use of force was necessary", review 2026-11-11).
     private static func description(in text: String, after start: Int, templates: [DictationTemplate])
         -> (words: [String], end: Int) {
         let ns = text as NSString
@@ -88,6 +89,8 @@ struct SpokenTemplateCommand {
         var said: [String] = []
         var end = start
         var previous = start
+        // The templates the words named whole at some point: past that, never back to words in any order.
+        var namedOnce: Set<Int> = []
         for match in wordPattern.matches(in: text, range: NSRange(location: start, length: ns.length - start)) {
             let gap = ns.substring(with: NSRange(location: previous, length: match.range.location - previous))
             // Past the first word, only spaces, hyphens ("fine-tuning") or an apostrophe go between its words.
@@ -96,10 +99,13 @@ struct SpokenTemplateCommand {
             let word = ns.substring(with: match.range).lowercased()
             // The templates this word may go on with: until one is named whole, those that have every word said
             // so far and this one too; after, the one named, or one whose name goes on in the order said.
-            let named = names.indices.filter { index in names[index].contains { covers(said, $0) } }
-            let candidates = named.isEmpty
+            namedOnce.formUnion(names.indices.filter { index in names[index].contains { covers(said, $0) } })
+            let candidates = namedOnce.isEmpty
                 ? vocabularies.indices.filter { index in (said + [word]).allSatisfy { w in vocabularies[index].contains { sameWord(w, $0) } } }
-                : names.indices.filter { index in names[index].contains { startsInOrder(said + [word], $0) } }
+                : names.indices.filter { index in
+                    names[index].contains { startsInOrder(said + [word], $0) }
+                        || namedOnce.contains(index) && names[index].contains { runsInOrder(said + [word], $0) }
+                }
             var adds = false
             for index in candidates {
                 for (position, known) in vocabularies[index].enumerated() where !matched[index][position] && sameWord(word, known) {
@@ -140,6 +146,14 @@ struct SpokenTemplateCommand {
     private static func covers(_ said: [String], _ name: [String]) -> Bool {
         !said.isEmpty && !name.isEmpty && name.allSatisfy { known in said.contains { sameWord($0, known) } }
             && said.allSatisfy { word in name.contains { sameWord(word, $0) } }
+    }
+
+    /// The words said stand together in this name, in its order ("force report" in "Use of force report").
+    private static func runsInOrder(_ said: [String], _ name: [String]) -> Bool {
+        guard !said.isEmpty, said.count <= name.count else { return false }
+        return (0...(name.count - said.count)).contains { start in
+            zip(said, name[start...]).allSatisfy { sameWord($0, $1) }
+        }
     }
 
     /// The words said are the first words of this name, in its order.

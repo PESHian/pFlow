@@ -167,8 +167,17 @@ struct AboutYouTests {
         let sections = [ReportSection(title: "Summary", instructions: "What happened.", summarize: true)]
         let asked = AppleIntelligenceDrafting.allPrompt(take, sections: sections,
                                                         instructions: TemplateFormatter.guidance(template(sections), about: AboutYou()), vocabulary: ["Ngata"])
-        #expect(asked.hasPrefix("Template instructions: Write a factual report.\nPreserve these names only if already dictated; never substitute them for other words: Ngata\nSections in order:\n1. Summary: What happened."))
-        #expect(asked.hasSuffix("<dictation>\n\(take)\n</dictation>"))
+        // Word for word what 0.3.21 sent (its TemplateFormatter, commit 3ce872a).
+        #expect(asked == """
+            Template instructions: Write a factual report.
+            Preserve these names only if already dictated; never substitute them for other words: Ngata
+            Sections in order:
+            1. Summary: What happened. Summarize in one or two short sentences. Use blank lines between changes of topic or stage of events. Group 2–5 related sentences per paragraph, not one sentence per paragraph.
+            Fill each named section field. Use an empty string for each missing field; never write "unknown" or "not provided". Do not repeat section titles inside bodies.
+            <dictation>
+            \(take)
+            </dictation>
+            """)
     }
 
     @Test func aSectionFilledByPFlowTellsAnOlderCopyWhatItIs() {
@@ -178,6 +187,15 @@ struct AboutYouTests {
         var own = ReportSection(title: "Prepared by", instructions: "My own words.")
         own.source = .filled(.today)
         #expect(own.instructions == "My own words.", "the person's own instructions stay")
+        // Going back, through Everything too: the fill's instructions go with it, the person's own stay.
+        officer.source = .everything
+        #expect(officer.instructions.isEmpty, "an older copy is not asked for a fill that is gone")
+        officer.source = .filled(.today)
+        #expect(officer.instructions == SectionFill.today.olderCopyInstructions)
+        officer.source = .sorted
+        #expect(officer.instructions.isEmpty)
+        own.source = .everything
+        #expect(own.instructions == "My own words.")
     }
 
     @Test func aHeadingRepeatedAsTheFirstLineIsDropped() {

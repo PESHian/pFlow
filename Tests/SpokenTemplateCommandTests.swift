@@ -30,11 +30,22 @@ struct SpokenTemplateCommandTests {
         #expect(SpokenTemplateCommand.parse("Template notes pH was 7.", templates: [general])?.text == "pH was 7.")
     }
 
+    /// After a whole name, words that sit in the middle of another template's name are the dictation's.
+    @Test func anotherNamesMiddleDoesNotTakeTheCommand() throws {
+        let general = DictationTemplate.general
+        let meeting = template("Meeting notes summary")
+        let route = try #require(SpokenTemplateCommand.parse("Template notes summary of the call was short.", templates: [general, meeting]))
+        #expect(route.template.id == general.id)
+        #expect(route.text == "Summary of the call was short.")
+    }
+
     @Test func theClosestTemplateWinsTheOwnersExamples() throws {
         let general = DictationTemplate.general
         let detailed = template("Detailed notes")
         let tuning = template("Fine tuning note")
-        let all = [general, detailed, tuning]
+        var force = template("Use of force report")
+        force.spokenName = "force"
+        let all = [general, detailed, tuning, force]
         for (said, expected) in [("Template note.", general), ("Template notes.", general), ("Template general.", general),
                                  ("Template general notes.", general), ("Template detailed.", detailed),
                                  ("Template detailed notes.", detailed), ("Template tuning note.", tuning),
@@ -53,6 +64,9 @@ struct SpokenTemplateCommandTests {
                                        ("Template notes general update.", general, "General update."),
                                        ("Template notes General Motors called about the recall.", general, "General Motors called about the recall."),
                                        ("Template notes general Smith arrived at noon.", general, "General Smith arrived at noon."),
+                                       // A spoken name inside the name: the words after it in the name's order still name it.
+                                       ("Template force report the suspect ran.", force, "The suspect ran."),
+                                       ("Template force report use of force was necessary.", force, "Use of force was necessary."),
                                        ("Template detailed notes fine.", detailed, "Fine.")] {
             let route = try #require(SpokenTemplateCommand.parse(said, templates: all), "\(said)")
             #expect(route.template.id == expected.id, "\(said)")

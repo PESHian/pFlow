@@ -17,6 +17,9 @@ final class PersonInput: @unchecked Sendable {
 
     private let lock = NSLock()
     private var lastAction: UInt64 = 0
+    private var lastClick: UInt64 = 0
+    /// The last key or click other than Escape (pressed to stop a wait or dismiss a menu, it moves no caret).
+    private var lastActionButEscape: UInt64 = 0
     private var tracker = CompositionTracker()
     /// Tests: in place of the tap thread (a stand-in that marks the watch running).
     var launcherForTesting: ((PersonInput) -> Void)?
@@ -60,6 +63,20 @@ final class PersonInput: @unchecked Sendable {
     func acted(since time: UInt64) -> Bool? {
         guard watching else { return nil }
         return lock.withLock { lastAction >= time }
+    }
+
+    /// Whether the person pressed a key other than Escape, or clicked, at or after `time`; nil when
+    /// nothing is watching.
+    func actedButEscape(since time: UInt64) -> Bool? {
+        guard watching else { return nil }
+        return lock.withLock { lastActionButEscape >= time }
+    }
+
+    /// Whether the person clicked at or after `time` (a moment the watch missed counts); nil when
+    /// nothing is watching.
+    func clicked(since time: UInt64) -> Bool? {
+        guard watching else { return nil }
+        return lock.withLock { lastClick >= time }
     }
 
     /// At the start of a take: an open composition (CompositionTracker.snapshot)
@@ -135,7 +152,8 @@ final class PersonInput: @unchecked Sendable {
     func record(keyCode: Int64?, flags: CGEventFlags = [], clickCommits: Bool = true, at time: UInt64 = PersonInput.now()) {
         lock.withLock {
             lastAction = time
-            guard let keyCode else { tracker.click(commits: clickCommits, at: time); return }
+            if keyCode != 53 { lastActionButEscape = time }
+            guard let keyCode else { lastClick = time; tracker.click(commits: clickCommits, at: time); return }
             let shortcut = !flags.intersection([.maskCommand, .maskControl]).isEmpty
             tracker.key(keyCode, shortcut: shortcut, at: time)
         }

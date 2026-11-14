@@ -199,12 +199,18 @@ final class TextInjector: TextInjecting {
     /// person's since, goes right after it: its spacing comes from these, not from the caret the app
     /// reports. T3 Code reports its caret early once its box holds paragraphs, so the next take came
     /// with no space before it (owner 2026-11-11).
-    private struct Landed { let field: AXUIElement; let last: Character; let next: Character?; let at: UInt64 }
+    private struct Landed { let field: AXUIElement; let text: String; let last: Character; let next: Character?; let at: UInt64 }
     private var landed: Landed?
-    /// This take goes right after pFlow's last text: the characters on either side of it there.
+    /// Where this take's words go, when the app's caret cannot say: right after pFlow's last text, or
+    /// where its first live words showed. The characters on either side of that place, and its field.
     private var continuing: (last: Character, next: Character?)?
+    private var continuingField: AXUIElement?
+    /// The words of the newest live mark, before spacing, to mark them again when the spacing changes.
+    private var lastMarkedWords: String?
     /// Whether the person pressed a key or clicked since a time; nil when nothing is watching.
-    var personActed: (UInt64) -> Bool? = { PersonInput.shared.acted(since: $0) }
+    var personActed: (UInt64) -> Bool? = { PersonInput.shared.actedButEscape(since: $0) }
+    /// Whether the person clicked since a time; nil when nothing is watching.
+    var personClicked: (UInt64) -> Bool? = { PersonInput.shared.clicked(since: $0) }
     /// The first marks were taken back out and the client could not be read to prove them gone.
     private var inputMethodTakeBackUnread = false
     /// The target app's focused field is such a hidden box now (replaceable in tests). Chrome just opened
@@ -295,6 +301,9 @@ final class TextInjector: TextInjecting {
         previewNotice = nil
         inputMethodLeftWords = []
         fieldIsStandIn = false
+        continuing = nil
+        continuingField = nil
+        lastMarkedWords = nil
         targetApp = NSWorkspace.shared.frontmostApplication
         PersonInput.shared.start()
         capturedAt = PersonInput.now()
@@ -305,8 +314,14 @@ final class TextInjector: TextInjecting {
     }
 
     #if DEBUG
+    /// Tests: a second look at the field within the same take, as `retryLive` makes.
+    func recaptureForTesting() { continueAfterLanded() }
+
     /// Tests: a take on pFlow Dictation over a given field, its text and caret (no real app).
     func adoptInputMethodTakeForTesting(session: String, field: AXUIElement, value: String, caret: Int, standIn: Bool = false, noField: Bool = false) {
+        continuing = nil
+        continuingField = nil
+        lastMarkedWords = nil
         targetField = noField ? nil : field
         fieldUnreadable = standIn
         fieldIsStandIn = standIn
@@ -353,19 +368,55 @@ final class TextInjector: TextInjecting {
     /// At the start of a take: whether it goes right after pFlow's last text. Only in the same field, read
     /// as text, with no selection, and nothing pressed or clicked since (unknown counts as pressed).
     private func continueAfterLanded() {
+        guard let last = landed else {
+            // A second look at the field in the same take (retryLive): what the take follows stays, in that field only.
+            if let field = targetField, let earlier = continuingField, !CFEqual(field, earlier) { continuing = nil; continuingField = nil }
+            return
+        }
+        landed = nil
         continuing = nil
-        defer { landed = nil }
-        guard let last = landed, let field = targetField, CFEqual(field, last.field), originalValue != nil, !placeholderStart,
+        continuingField = nil
+        guard let field = targetField, CFEqual(field, last.field), let value = originalValue, !placeholderStart,
               (originalSelection?.length ?? 0) == 0, personActed(last.at) == false else { return }
+        // The field still holds pFlow's words there: an app, Voice Control or another tool can change it unseen.
+        let tail = Self.withoutSpacing(String(last.text.suffix(80))), now = Self.withoutSpacing(value)
+        guard !tail.isEmpty, last.next == nil ? now.hasSuffix(tail) : now.contains(tail) else { return }
         continuing = (last.last, last.next)
+        continuingField = field
         ReasonLog.note("this take goes right after pFlow's last text: its spacing from that, not the reported caret")
     }
 
-    /// The finished text was seen to land: a next take in this field may go right after it.
+    /// The finished text was seen to land: a next take in this field may go right after it. Any key or
+    /// click of the person's since this take began rules that out.
     func noteLanded(_ text: String) {
-        guard let field = targetField, originalValue != nil, !fieldIsStandIn, let last = prepared(text).text.last else { landed = nil; return }
-        let next: Character? = continuing.map { $0.next } ?? caretContext?.after.first
-        landed = Landed(field: field, last: last, next: next, at: PersonInput.now())
+        guard let field = targetField, originalValue != nil, !fieldIsStandIn else { landed = nil; return }
+        let put = prepared(text).text
+        guard let last = put.last else { landed = nil; return }
+        var next: Character? = continuing.map { $0.next } ?? caretContext?.after.first
+        // The field ends with the words: nothing follows them there, whatever caret the app reported.
+        let words = Self.withoutSpacing(put)
+        if !words.isEmpty, let read = readTarget(field), Self.withoutSpacing(read).hasSuffix(words) { next = nil }
+        landed = Landed(field: field, text: put, last: last, next: next, at: capturedAt)
+    }
+
+    /// Where the first live words really showed, when that is not where the app reported its caret (T3
+    /// Code once its box holds paragraphs, after a click): the spacing for the rest of the take comes from
+    /// the field's text around them. True when that changed the spacing to use.
+    private func anchorSpacingAtMarks() -> Bool {
+        guard continuing == nil, let field = targetField, let original = originalValue, let caret = originalSelection, caret.length == 0,
+              let marked = inputMethod.newestMarked, !marked.isEmpty, let read = readTarget(field) else { return false }
+        // As the marks check reads a field: no invisible characters, a no-break space as a space.
+        func plain(_ text: String) -> String { InputMethodFinish.clean(text).replacingOccurrences(of: "\u{00A0}", with: " ") }
+        let shown = plain(read), words = plain(marked), before = plain(original)
+        guard let at = Self.marksPlace(value: shown, caret: nil, words: words),
+              at != (plain((original as NSString).substring(to: min(caret.location, (original as NSString).length))) as NSString).length else { return false }
+        let all = shown as NSString, length = (words as NSString).length
+        guard all.replacingCharacters(in: NSRange(location: at, length: length), with: "") == before,
+              let last = all.substring(to: at).last else { return false }
+        continuing = (last, all.substring(from: at + length).first)
+        continuingField = field
+        ReasonLog.note("the first live words showed away from the reported caret: spacing from where they are")
+        return true
     }
 
     /// The take did not land, or another app or field is next: nothing to go right after.
@@ -587,6 +638,7 @@ final class TextInjector: TextInjecting {
                 // The first words go out once; nothing more is written through the client until
                 // they show in the target field at the caret (a client of another window would take them too).
                 if inputMethod.take?.seq == 0 {
+                    lastMarkedWords = words
                     guard inputMethod.mark(prepared(words).text) else { return stopInputMethod(.uncertain) }
                     lookForFirstMarks()
                 } else {
@@ -597,6 +649,7 @@ final class TextInjector: TextInjecting {
             // Before every further mark: the earlier ones show at the caret in the target field.
             if inputMethod.showingCandidates() != nil, marksAtCaret() == nil { return notInTarget() }
         }
+        lastMarkedWords = words
         guard inputMethod.mark(prepared(words).text) else { return stopInputMethod(.uncertain) }
         return nil
     }
@@ -631,6 +684,8 @@ final class TextInjector: TextInjecting {
                 looks += 1
                 if looks % 5 == 0, self.marksAtCaret(settled: 0.05) == nil, self.adoptFocusedFieldShowingMarks() { continue }
                 if let seq = self.marksAtCaret(settled: 0.05) {
+                    // Looked at while the words still show: the first take in an app takes them back out to check it.
+                    let anchored = self.anchorSpacingAtMarks()
                     let probation = self.inputMethod.provisional
                     var again: String?
                     if let bundle = self.inputMethod.take?.bundle, self.appMarks[bundle] == nil {
@@ -642,6 +697,9 @@ final class TextInjector: TextInjecting {
                                              : "input method words seen in the target")
                     if let words = self.inputMethodPending {
                         self.inputMethodPending = nil
+                        self.lastMarkedWords = words
+                        if !self.inputMethod.mark(self.prepared(words).text) { _ = self.stopInputMethod(.uncertain) }
+                    } else if anchored, let words = self.lastMarkedWords {
                         if !self.inputMethod.mark(self.prepared(words).text) { _ = self.stopInputMethod(.uncertain) }
                     } else if let again, !self.inputMethod.mark(again) {
                         _ = self.stopInputMethod(.uncertain)
@@ -881,10 +939,11 @@ final class TextInjector: TextInjecting {
             // In a hidden box the client's text around the words says nothing about the page, so "could
             // not read it" is all it can ever say (Google Docs). Nothing is marked any more: that is the
             // proof there is, and the words were seen to go. A client still marking them is no proof.
-            // A key or click of the person's during the take can make the app keep the words itself: then
-            // "nothing marked" is no proof, and the finished text stays on the card rather than go in twice.
+            // A click of the person's during the take can make the app keep the words itself: then "nothing
+            // marked" is no proof, and the finished text stays on the card rather than go in twice. (A key,
+            // Escape to stop waiting among them, does not.)
             if !cleared, fieldIsStandIn || fieldIsStandInNow(), inputMethod.lastClearReason == InputMethodTakeBack.unread.rawValue,
-               personActed(capturedAt) != true {
+               personClicked(capturedAt) != true {
                 ReasonLog.note("hidden box: nothing is marked any more, so the words are gone")
                 cleared = true
             }

@@ -239,7 +239,7 @@ extension TakeHarness {
         record["clipboardBack"] = board.string(forType: .string) == marker
         record["reasons"] = ReasonLog.recent
         record["caretsAtEnd"] = carets.map(String.init).joined(separator: ",")
-        if target.fixedPair != nil {
+        if target.fixedPair != nil, target.probeCaret {
             // The real caret: a person's key after the take, and where its letter lands.
             personType("Z")
             await pause(0.6)

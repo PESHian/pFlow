@@ -18,6 +18,17 @@ private final class EndlessDrafting: TemplateDrafting {
     }
 }
 
+@MainActor
+private final class QuickDrafting: TemplateDrafting {
+    var isAvailable = true
+    func all(_ text: String, sections: [ReportSection], instructions: String, vocabulary: [String], mode: IntelligenceMode) async throws -> [String] {
+        sections.map { _ in "A red bike was taken." }
+    }
+    func one(_ text: String, section: ReportSection, instructions: String, vocabulary: [String], mode: IntelligenceMode) async throws -> String {
+        "A red bike was taken."
+    }
+}
+
 private let take = "I drove to Elm Street after the call came in. Tess Ngata said a red bike was taken from her porch overnight."
 private let template = DictationTemplate(name: "Wait fixture", title: "Event Report", headingStyle: .uppercase, missingText: "Nothing said.",
     sections: [ReportSection(title: "Summary", instructions: "What happened.", summarize: true),
@@ -49,17 +60,28 @@ struct ReportWaitTests {
         #expect(report.contains("SUMMARY\n\(DictationTemplate.notSortedText)"))
     }
 
-    @Test func aCleanupThatGoesOnIsCutAndTheWordsKeepTheirParagraphs() async throws {
+    @Test func aCleanupThatGoesOnIsCutAtItsShareAndTheRestIsSorted() async throws {
         let formatter = TemplateFormatter(cleanNarrative: { text, _, _ in
             // As the real cleanup: stopped, it gives back the words as they were.
             while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
             return text
-        }, drafting: EndlessDrafting())
+        }, drafting: QuickDrafting())
         formatter.cleanupBudget = .milliseconds(300)
-        formatter.budget = .milliseconds(900)
+        formatter.budget = .seconds(30)
         let started = ContinuousClock.now
         let report = try #require(await formatter.format(take, using: template, vocabulary: []))
+        // Cut at its own share, not at the report's 30 s: the sorting still had its time.
         #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(report.contains("SUMMARY\nA red bike was taken."))
         #expect(report.contains("NARRATIVE\nI drove to Elm Street"))
+    }
+
+    @Test func aTakeCancelledWhileItsReportIsAskedForMakesNoReport() async throws {
+        let drafting = EndlessDrafting()
+        let formatter = TemplateFormatter(cleanNarrative: { text, _, _ in text }, drafting: drafting)
+        let making = Task { await formatter.format(take, using: template, vocabulary: []) }
+        while drafting.asked == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        making.cancel()
+        #expect(await making.value == nil)
     }
 }
