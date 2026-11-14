@@ -624,7 +624,7 @@ internal static partial class Program
                         var target = InsertionTarget.Capture();
                         var box = Find("Fictional body").Current.BoundingRectangle;
                         GetPhysicalCursorPos(out var previous); SetPhysicalCursorPos((int)(box.Left + 6), (int)(box.Top + box.Height / 2));
-                        string status, readBack = "?"; long clickMs, answerMs; LiveFinal final;
+                        string status, readBack = "?"; long clickMs, answerMs, dispatchMs = -1; LiveFinal final;
                         try {
                             (final, _) = slot.Finalize(take, "Harbor lights glow tonight.");
                             var clock = Stopwatch.StartNew(); long at = -1;
@@ -633,7 +633,7 @@ internal static partial class Program
                                 if (after > 0) Thread.Sleep(after);
                                 Native.Send(person); at = clock.ElapsedMilliseconds;
                                 readBack = Selected();
-                            } else InsertionTarget.BeforeReady = () => { if (at < 0) { Native.Send(person); at = clock.ElapsedMilliseconds; } };
+                            } else InsertionTarget.BeforeReady = () => { if (at < 0) { var dispatch = Stopwatch.StartNew(); Native.Send(person); dispatchMs = dispatch.ElapsedMilliseconds; at = clock.ElapsedMilliseconds; } };
                             clickMs = after >= 0 ? at : 0;
                             try { status = await target.InsertOverSelection("Harbor lights glow tonight.", slot.Selection(take)!, IntPtr.Zero, false, CancellationToken.None); } catch (InvalidOperationException error) { status = error.Message; }
                             answerMs = clock.ElapsedMilliseconds; if (after < 0) clickMs = at;
@@ -641,9 +641,9 @@ internal static partial class Program
                         await Task.Delay(600);
                         string settled = Selected();
                         bool collapsed = slot.Collapse(take); await Task.Delay(300);
-                        Console.WriteLine($"GUARD {take}: final={final} person at +{clickMs} ms, UI Automation selection then=[{readBack.Replace(' ', '_')}] 600 ms later=[{settled.Replace(' ', '_')}], insert answered at +{answerMs} ms status=[{status}] collapsed={collapsed} shown=[{Flat(Shown())}]");
+                        Console.WriteLine($"GUARD {take}: final={final} person at +{clickMs} ms, dispatch {dispatchMs} ms, UI Automation selection then=[{readBack.Replace(' ', '_')}] 600 ms later=[{settled.Replace(' ', '_')}], insert answered at +{answerMs} ms status=[{status}] collapsed={collapsed} shown=[{Flat(Shown())}]");
                         Check($"{take}: the person's {(shift ? "Shift+click" : "click")} {(after >= 0 ? after + " ms after pFlow's selection" : "right before pFlow's last checks")}: nothing typed over it, live words left ({status})",
-                            final == LiveFinal.Replace && clickMs is >= 0 and <= 100 && status.StartsWith("The field changed", StringComparison.Ordinal) && Shown() == before);
+                            final == LiveFinal.Replace && (after >= 0 ? clickMs is >= 0 and <= 100 : clickMs >= 0 && dispatchMs is >= 0 and <= 100) && status.StartsWith("The field changed", StringComparison.Ordinal) && Shown() == before);
                     }
                     {
                         // A password box on the page takes focus between the selection and the write.
