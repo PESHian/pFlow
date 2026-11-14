@@ -23,6 +23,10 @@ internal static partial class Program
                     var result = await TypeTake($"mail-{browser}-{variant}-{mode}-{take}", "medium-1.wav", rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule,
                         rig.Owner.Handle, rig.Directory, browser == "chrome" ? "chrome" : "msedge", mode);
                     string shown = Title(page.Window);
+                    for (int poll = 0; poll < 50 && Occurrences(Flat(shown), Flat(result.Final)) != 1; poll++) {
+                        await Task.Delay(100); shown = Title(page.Window);
+                    }
+                    Console.WriteLine($"MAIL final status={result.Status} finalChars={result.Final.Length} titleChars={shown.Length} copies={Occurrences(Flat(shown), Flat(result.Final))}");
                     Check("A3 final text lands once", result.Status.StartsWith("Inserted", StringComparison.Ordinal) && Occurrences(Flat(shown), Flat(result.Final)) == 1);
                     Check("A3 signature survives", shown.Contains("Fictional signature.", StringComparison.Ordinal));
                     Check("A3 card closes after landing", !result.Card && !rig.Preview.IsVisible);
