@@ -4,6 +4,21 @@ using PFlow.Windows;
 using PFlow.Core;
 internal static partial class Program
 {
+    static Task Part11ClipboardGuard()
+    {
+        using var owner = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("pFlow fictional clipboard guard") { Width = 10, Height = 10 });
+        System.Windows.Clipboard.SetText("Fictional first copy.");
+        using var lease = new ClipboardLease(owner.Handle, true);
+        lease.Put("Fictional dictation.");
+        System.Windows.Clipboard.SetText("Fictional newer copy.");
+        bool refused = false;
+        try { lease.Put("Fictional second write."); }
+        catch (InvalidOperationException) { refused = true; }
+        Check("native clipboard guard refuses a second write", refused);
+        Check("native clipboard guard keeps newer copy", System.Windows.Clipboard.GetText() == "Fictional newer copy.");
+        return Task.CompletedTask;
+    }
+
     static async Task Part9Blocked()
     {
         var rig = Rig("part10-blocked");
