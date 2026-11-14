@@ -42,7 +42,7 @@ internal static partial class Program
     {
         using var owner = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("pFlow fictional landing owner") { Width = 10, Height = 10 });
         var recorder = new DiagnosticRecorder { Compact = InsertionLog.Append }; Diagnostics.Recorder = recorder;
-        string words = Environment.GetEnvironmentVariable("PFLOW_R1") == "1" ? "Let us meet at lunchtime tomorrow" : "Fictional spoken words";
+        string words = Environment.GetEnvironmentVariable("PFLOW_R1") == "1" ? (Environment.GetEnvironmentVariable("PFLOW_R1_P7") == "1" ? "Saturday meet the on" : "Let us meet at lunchtime tomorrow") : "Fictional spoken words";
         const string finished = "Fictional finished text.";
         int waitMs = int.TryParse(Environment.GetEnvironmentVariable("PFLOW_CONSULT_LANDING_WAIT_MS"), out int w) ? w : 900;
         foreach (string browser in PickMail("PFLOW_CONSULT_BROWSERS", "chrome,edge"))
@@ -54,6 +54,13 @@ internal static partial class Program
                 await Task.Delay(500);
                 using var takeInput = LiveKeyField.BeginTakeTracking();
                 recorder.BeginTake(new DiagField("trigger", "hold"), new DiagField("key", "none"), new DiagField("liveText", "type"));
+                // Chrome can focus its client before its editable accessibility tree is ready.
+                for (int poll = 0; poll < 50; poll++) {
+                    try {
+                        if (System.Windows.Automation.AutomationElement.FocusedElement.TryGetCurrentPattern(System.Windows.Automation.TextPattern.Pattern, out _)) break;
+                    } catch (Exception error) when (error is System.Windows.Automation.ElementNotAvailableException or System.Runtime.InteropServices.COMException) { }
+                    await Task.Delay(100);
+                }
                 var target = InsertionTarget.Capture();
                 var field = target.LiveField(out string why);
                 if (field == null) { Console.WriteLine($"CASE {tag} no live field: {why}"); Check(tag + " lands", false); recorder.EndTake(new DiagField("result", "no field")); continue; }
@@ -64,6 +71,10 @@ internal static partial class Program
                 var stopped = refused == null ? slot.ReconcileCommitted(session, words, words) : null;
                 await Task.Delay(waitMs);
                 string raw = pattern.DocumentRange.GetText(-1);
+                if (variant == "mail-r1") {
+                    string split = Environment.GetEnvironmentVariable("PFLOW_R1_P7") == "1" ? "meet to day" : "lunch time";
+                    Check(tag + " R1 fixture split word", raw.Contains(split, StringComparison.Ordinal));
+                }
                 bool suggestion = raw.Contains("fictional suggestion", StringComparison.Ordinal);
                 string status;
                 if (refused != null) status = "live typing: refused=" + refused + " (" + detail + ")";
