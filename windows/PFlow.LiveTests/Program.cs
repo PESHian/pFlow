@@ -167,6 +167,12 @@ internal static partial class Program
         if (harnessArgs.Contains("--copy-button")) { await CopyButtonStates(); return; }
         if (keysOnly) { await Keys(); return; }
         if (heldOnly) { await Held(); return; }
+        if (harnessArgs.Contains("--part10-a1")) { await Part10A1(); return; }
+        if (harnessArgs.Contains("--part10-a2")) { await Part10A2(); return; }
+        if (harnessArgs.Contains("--part10-osk")) { await Part10Osk(); return; }
+        if (harnessArgs.Contains("--part10-keys")) { await Part10Keys(); return; }
+        if (harnessArgs.Contains("--part10-pointer")) { await Part10Pointer(); return; }
+        if (harnessArgs.Contains("--part9-blocked")) { await Part9Blocked(); return; }
         if (cardsOnly) { await Cards(); return; }
         if (clipboardImageOnly) { await ClipboardImage(); return; }
         if (liveShownOnly) { await LiveShown(); return; }
