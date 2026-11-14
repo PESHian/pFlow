@@ -42,7 +42,8 @@ internal static partial class Program
     {
         using var owner = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("pFlow fictional landing owner") { Width = 10, Height = 10 });
         var recorder = new DiagnosticRecorder { Compact = InsertionLog.Append }; Diagnostics.Recorder = recorder;
-        const string words = "Fictional spoken words", finished = "Fictional finished text.";
+        string words = Environment.GetEnvironmentVariable("PFLOW_R1") == "1" ? "Let us meet at lunchtime tomorrow" : "Fictional spoken words";
+        const string finished = "Fictional finished text.";
         int waitMs = int.TryParse(Environment.GetEnvironmentVariable("PFLOW_CONSULT_LANDING_WAIT_MS"), out int w) ? w : 900;
         foreach (string browser in PickMail("PFLOW_CONSULT_BROWSERS", "chrome,edge"))
         foreach (string variant in PickMail("PFLOW_CONSULT_VARIANTS", "mail"))
@@ -78,7 +79,8 @@ internal static partial class Program
                 await Task.Delay(350);
                 string shown = Title(page.Window); int bar = shown.IndexOf(" | ", StringComparison.Ordinal); string body = Flat(bar >= 0 ? shown[(bar + 3)..] : shown);
                 Console.WriteLine($"CASE {tag} status=[{status}] suggestionShowing={suggestion} page=[{body}]");
-                Check(tag + " lands", (variant != "mail" || suggestion) && status == "Inserted" && Occurrences(body, finished) == 1 && !body.Contains("spoken words", StringComparison.Ordinal));
+                if (variant == "mail-r1") Check(tag + " R1 refuses hidden own word", status != "Inserted" && !body.Contains(finished, StringComparison.Ordinal));
+                else Check(tag + " lands", (variant != "mail" || suggestion) && status == "Inserted" && Occurrences(body, finished) == 1 && !body.Contains("spoken words", StringComparison.Ordinal));
             }
             finally { await ClosePage(browser, page); }
         }
