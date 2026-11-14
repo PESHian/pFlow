@@ -67,6 +67,21 @@ struct RightCommandActivation {
         return active ? [.cancel] : []
     }
 
+    /// The key went down while the last take was still being finished: held, nothing starts yet.
+    mutating func pressWhileBusy(at time: TimeInterval) {
+        guard !isDown else { return }
+        isDown = true
+        pressedAt = time
+    }
+
+    /// The last take is done and the key pressed meanwhile is still held: a take starts now. Its
+    /// release finishes it as any hold does.
+    mutating func startHeld() -> [Effect] {
+        guard isDown else { return [] }
+        state = .recording
+        return [.start]
+    }
+
     mutating func reset() { self = RightCommandActivation() }
     mutating func beginInsertion() { if state == .processing { state = .inserting } }
     mutating func complete() { state = .idle }

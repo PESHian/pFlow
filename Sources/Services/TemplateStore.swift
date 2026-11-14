@@ -26,11 +26,14 @@ struct ReportSection: Codable, Equatable, Identifiable {
     var source: Source {
         get { includeFullDictation == true ? .everything : filled.map { .filled($0) } ?? .sorted }
         set {
+            // An older pFlow does not know `fill` and asks Apple Intelligence for the section: it gets these.
+            // They go again when the section goes back to being sorted, unless the person wrote their own.
+            let before = fill.flatMap(SectionFill.init(rawValue:))
             // Unset stays unset for older copies; one that was set says plainly that it is off.
             includeFullDictation = newValue == .everything ? true : includeFullDictation == nil ? nil : false
+            if let before, instructions == before.olderCopyInstructions { instructions = "" }
             if case .filled(let kind) = newValue {
                 fill = kind.rawValue
-                // An older pFlow does not know `fill` and asks Apple Intelligence for the section: it gets these.
                 if instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { instructions = kind.olderCopyInstructions }
             } else { fill = nil }
         }
@@ -227,6 +230,14 @@ final class TemplateStore {
         } else {
             templates = [.general]
             changed = true
+        }
+        // Test copies 62 and 63 saved filled sections with no instructions for an older pFlow to use.
+        for t in templates.indices {
+            for i in templates[t].sections.indices where templates[t].sections[i].filled != nil
+                && templates[t].sections[i].instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                templates[t].sections[i].instructions = templates[t].sections[i].filled!.olderCopyInstructions
+                changed = true
+            }
         }
         activeID = defaults.string(forKey: "pflow.template.active").flatMap(UUID.init(uuidString:))
         // Saved before General notes can be selected, so its ID lasts.

@@ -393,6 +393,40 @@ struct InputMethodInjectorTests {
         #expect(final == .notTyped, "the usual paste")
     }
 
+    /// Escape pressed during the take (to stop a wait, say) is a key, not a click: the report still goes in.
+    @Test func escapeDuringTheTakeDoesNotKeepTheReportOnTheCard() async {
+        let world = World()
+        let (injector, link) = standInTake(world)
+        injector.personActed = { _ in true }
+        injector.personClicked = { _ in false }
+        #expect(injector.reconcileLive(session: "t", transcript: "the harbor") == nil)
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true))
+        let answer = Task { @MainActor in
+            _ = await self.waitFor(2) { world.sent.contains { $0.kind == .cancel } }
+            link.receive(.init(.cleared, take: "t", ok: false, reason: "unread"))
+        }
+        let final = await injector.finishInputMethod(session: "t", text: "NOTES\n\nSUMMARY\nThe harbor.")
+        await answer.value
+        #expect(final == .notTyped, "the usual paste")
+    }
+
+    /// A click in the document during the take can make Google Docs keep the live words itself: then
+    /// "nothing marked" is no proof they are gone, and the report stays on the card (review 2026-11-11).
+    @Test func aClickInTheHiddenBoxsPageKeepsTheReportOnTheCard() async {
+        let world = World()
+        let (injector, link) = standInTake(world)
+        injector.personClicked = { _ in true }
+        #expect(injector.reconcileLive(session: "t", transcript: "the harbor") == nil)
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true))
+        let answer = Task { @MainActor in
+            _ = await self.waitFor(2) { world.sent.contains { $0.kind == .cancel } }
+            link.receive(.init(.cleared, take: "t", ok: false, reason: "unread"))
+        }
+        let final = await injector.finishInputMethod(session: "t", text: "NOTES\n\nSUMMARY\nThe harbor.")
+        await answer.value
+        #expect(final != .notTyped, "never pasted beside words the page may have kept")
+    }
+
     /// Chrome just opened: no field when the take began, the box known only by the end of it.
     @Test func aBoxKnownOnlyAtTheEndOfTheTakeStillLetsThePasteGo() async {
         let world = World()

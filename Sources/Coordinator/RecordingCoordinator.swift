@@ -11,13 +11,20 @@ final class RecordingCoordinator {
 
     private(set) var state: State = .idle {
         didSet {
-            // A press while the last take was finishing: it starts now, if the key is still held.
-            if state == .idle, oldValue != .idle, pendingStart { Task { @MainActor [weak self] in self?.startPending() } }
+            guard state == .idle, oldValue != .idle else { return }
+            // The take ended with nothing for the person to read, or on a card they should read first.
+            let quiet = !endedOnNote
+            Task { @MainActor [weak self] in self?.lastTakeDone(quiet: quiet) }
         }
     }
+    /// The last take is done (true: it went in with nothing to read). The key monitor starts a take
+    /// pressed while it was finishing, if that key is still held (review 2026-11-11).
+    var onIdle: ((Bool) -> Void)?
     var updateInProgress = false
-    /// The key was pressed while the last take was still being finished, and is still held.
+    /// Toggle pressed while the last take was still being finished: a take starts once it is done.
     private var pendingStart = false
+    /// This take ended on a card or a note for the person to read.
+    private var endedOnNote = false
     /// Apple Intelligence is cleaning up or sorting this take: Escape twice stops the wait.
     private var waitingOnModel = false
     /// Escape twice while Apple Intelligence works on this take: what it has done stays, every word is kept.
@@ -77,17 +84,9 @@ final class RecordingCoordinator {
     }
 
     func begin() {
-        guard !updateInProgress else { return }
-        guard state == .idle else {
-            // Dropped without a sign until now (review 2026-11-11): it starts when the last take is done.
-            // Not after a start that failed: its card stays, and no second take follows it.
-            if state != .recording, !pendingStart, startFailed == nil {
-                pendingStart = true
-                ReasonLog.note("a press while the last take finishes: it starts when that one is done")
-            }
-            return
-        }
+        guard state == .idle, !updateInProgress else { return }
         pendingStart = false
+        endedOnNote = false
         stopWaitingRequested = false
         takeStartedAt = Date()
         injector.captureTarget()
@@ -185,8 +184,7 @@ final class RecordingCoordinator {
     #endif
 
     func finish() async {
-        // Let go before the last take was done: nothing was recorded, so nothing starts.
-        guard state == .recording else { pendingStart = false; return }
+        guard state == .recording else { return }
         await stopRecording()
     }
 
@@ -363,7 +361,7 @@ final class RecordingCoordinator {
     }
 
     func cancel() async {
-        guard state == .recording else { pendingStart = false; return }
+        guard state == .recording else { return }
         disarmCancel()
         stopAwaitingTyping()
         transcript.cancel()
@@ -420,11 +418,23 @@ final class RecordingCoordinator {
         }
     }
 
-    private func startPending() {
-        guard pendingStart, state == .idle else { return }
+    private func lastTakeDone(quiet: Bool) {
+        guard state == .idle else { return }
+        onIdle?(quiet)
+        guard pendingStart else { return }
         pendingStart = false
-        ReasonLog.note("the press made while the last take finished starts now")
+        guard quiet else { return }
+        ReasonLog.note("the toggle pressed while the last take finished starts a take now")
         begin()
+    }
+
+    /// Apple Intelligence is done with this take, or was stopped: the capsule says so again.
+    private func endWaitingOnModel() {
+        waitingOnModel = false
+        if cancelArmed {
+            disarmCancel()
+            hud.setPhase(.cleaning)
+        }
     }
 
     private func disarmCancel() {
@@ -440,7 +450,8 @@ final class RecordingCoordinator {
         case .recording:
             await stopRecording()
         case .transcribing, .inserting:
-            break
+            // Pressed while the last take is finished: a take starts once it is done (pressed again: none).
+            if startFailed == nil { pendingStart.toggle() }
         }
     }
 
@@ -532,8 +543,7 @@ final class RecordingCoordinator {
                 hud.setPhase(.cleaning)
                 waitingOnModel = true
                 let report = await formatter.formatStyled(text, using: template, vocabulary: terms)
-                waitingOnModel = false
-                disarmCancel()
+                endWaitingOnModel()
                 if let report {
                     formattedText = report
                     text = report.string
@@ -548,8 +558,7 @@ final class RecordingCoordinator {
                 text = (try? await untilDeadline(ContinuousClock.now + Self.cleanupLimit, stop: { [weak self] in self?.stopWaitingRequested ?? true }) {
                     await cleaner.process(raw, cleanup: true, vocabulary: terms)
                 }) ?? raw
-                waitingOnModel = false
-                disarmCancel()
+                endWaitingOnModel()
             }
 
             // Explicit user spellings win over model cleanup and work offline
@@ -607,6 +616,7 @@ final class RecordingCoordinator {
                 hud.setPhase(.typingStopped)
                 hud.setReason(block.reason)
                 if block == .typingStopped(.permission) { hud.setNeedsAccessibility(true) }
+                endedOnNote = true
                 hud.offerCopy(text)
                 state = .idle
                 noteAccessibilityIfMissing()
@@ -626,6 +636,7 @@ final class RecordingCoordinator {
                 hud.setPhase(.savedToHistory)
                 hud.setReason(block.reason)
                 if block == .accessibilityOff { hud.setNeedsAccessibility(true) }
+                endedOnNote = true
                 hud.offerCopy(text)
             case .leftOnClipboard, .blockedBySecureInput:
                 // The words wait on the clipboard: the card says so (the
@@ -634,6 +645,7 @@ final class RecordingCoordinator {
                 hud.setPartial(text)
                 hud.setPhase(.copied)
                 hud.setReason(Self.onClipboardNote)
+                endedOnNote = true
                 hud.offerCopy(text)
             }
             noteAccessibilityIfMissing()
@@ -695,6 +707,7 @@ final class RecordingCoordinator {
     /// next take); with nothing to copy it goes after a few seconds. The
     /// capsule itself only ever shows an icon.
     private func explain(_ phase: HUDPhase, _ reason: String, text: String?) {
+        endedOnNote = true
         hud.setLivePreview(true)
         hud.setPhase(phase)
         hud.setReason(reason)

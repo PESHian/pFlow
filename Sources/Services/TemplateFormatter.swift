@@ -177,7 +177,8 @@ final class TemplateFormatter: TemplateFormatting {
         }
         guard !Task.isCancelled else { return nil }
         // Apple Intelligence found nothing for any section: the words stay, or the report would hold none of them.
-        let nothingSorted = !generatedIndices.isEmpty && generatedIndices.allSatisfy { !unsorted.contains($0) && final[$0].isEmpty }
+        let nothingSorted = !generatedIndices.isEmpty
+            && generatedIndices.allSatisfy { !unsorted.contains($0) && Self.saysNothing(final[$0], missing: template.missingText) }
         if nothingSorted { ReasonLog.note("template: nothing sorted into any section, the words are kept") }
         return template.renderStyled(final, source: source, unsorted: unsorted, keepWords: nothingSorted)
     }
@@ -271,14 +272,27 @@ final class TemplateFormatter: TemplateFormatting {
     /// it answers NONE, or nothing at all, when nothing was said for that section.
     nonisolated static func sectionBody(_ reply: String, title: String) -> String {
         // The model's own lead-in names what follows ("Sure! Here is the summary:"); a line of the
-        // dictation that starts with "Of course" and has a colon stays ("Of course Mr. Lee said: ...").
-        let answer = reply.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"(?i)^(?:(?:sure|certainly|of course|okay)[,!.]?\s+)?here(?:'s| is| are)\b[^:\n]{0,80}:\s*"#,
-                                  with: "", options: .regularExpression)
+        // dictation that starts the same way stays ("Of course Mr. Lee said: ...", "Here's what Lee told me: ...").
+        var answer = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let lead = answer.range(of: #"(?i)^(?:(?:sure|certainly|of course|okay)[,!.]?\s+)?here(?:'s| is| are)\b[^:\n]{0,80}:\s*"#,
+                                   options: .regularExpression) {
+            let said = answer[lead].lowercased()
+            let names = [title.lowercased(), "section", "summary", "report", "text", "information", "details", "answer", "list"]
+            if names.contains(where: { !$0.isEmpty && said.contains($0) }) { answer = String(answer[lead.upperBound...]) }
+        }
         let body = withoutMarkdownStars(removeRepeatedHeading(answer, title: title))
         let core = body.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
         // Only the marker it was asked for: "None." can be the answer ("There were no injuries").
         return core.isEmpty || core == "NONE" ? "" : body
+    }
+
+    /// A section's text that only says there is nothing for it ("None.", "N/A", the template's own words
+    /// for that). It still prints, but a report of nothing else keeps the words.
+    nonisolated static func saysNothing(_ body: String, missing: String) -> Bool {
+        let core = body.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
+        let missingCore = missing.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
+        return core.isEmpty || core == missingCore
+            || ["none", "n/a", "na", "nothing", "no", "not provided", "not mentioned", "none mentioned", "not stated", "unknown"].contains(core)
     }
 
     /// The model sometimes marks names with Markdown stars. A report is not Markdown.

@@ -213,6 +213,7 @@ final class AppState {
 
         hotkeys.disable()
         activationKeys.recordingIsBusy = { [weak self] in self?.coordinator.state != .idle }
+        coordinator.onIdle = { [weak self] quiet in self?.activationKeys.lastTakeDone(startHeld: quiet) }
         activationKeys.onActivation = { [weak self] effect in
             guard let self else { return }
             if effect == .start {
