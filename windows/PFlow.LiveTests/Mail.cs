@@ -29,6 +29,10 @@ internal static partial class Program
                     Console.WriteLine($"MAIL final status={result.Status} finalChars={result.Final.Length} titleChars={shown.Length} copies={Occurrences(Flat(shown), Flat(result.Final))}");
                     Check("A3 final text lands once", result.Status.StartsWith("Inserted", StringComparison.Ordinal) && Occurrences(Flat(shown), Flat(result.Final)) == 1);
                     Check("A3 signature survives", shown.Contains("Fictional signature.", StringComparison.Ordinal));
+                    if (Environment.GetEnvironmentVariable("PFLOW_CONSULT_STALL") == "1") {
+                        var marker = System.Text.RegularExpressions.Regex.Match(shown, @"stallMs:(\d+)");
+                        Check("A3 page stalled at least three seconds", marker.Success && int.Parse(marker.Groups[1].Value) >= 3000);
+                    }
                     Check("A3 card closes after landing", !result.Card && !rig.Preview.IsVisible);
                     Check("A3 one final paste", seen.Count(step => step == "pasted") == 1);
                     // Lease reports restoration only after the exact saved formats have been returned.
