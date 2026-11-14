@@ -176,7 +176,8 @@ internal static partial class Program
         // Keep launches below its ten-attempt / ten-minute lockout threshold, across runs.
         string launchStamp = Path.Combine(root, "fixture-browser-launch.utc");
         if (File.Exists(launchStamp) && DateTime.TryParse(File.ReadAllText(launchStamp), null, System.Globalization.DateTimeStyles.RoundtripKind, out var lastLaunch)) {
-            var wait = lastLaunch.AddSeconds(76) - DateTime.UtcNow;
+            int spacing = int.TryParse(Environment.GetEnvironmentVariable("PFLOW_FIXTURE_LAUNCH_SPACING_SECONDS"), out int configured) && configured >= 0 ? configured : 76;
+            var wait = lastLaunch.AddSeconds(spacing) - DateTime.UtcNow;
             if (wait > TimeSpan.Zero) { Console.WriteLine($"Fixture launch spacing: {wait.TotalSeconds:0} seconds"); await Task.Delay(wait); }
         }
         File.WriteAllText(launchStamp, DateTime.UtcNow.ToString("O"));
