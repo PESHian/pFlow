@@ -211,6 +211,7 @@ internal static partial class Program
                 + "<script>var replaying=false;document.getElementById('b').addEventListener('beforeinput',function(e){if(replaying)return;e.preventDefault();"
                 + "var t=e.inputType==='insertParagraph'||e.inputType==='insertLineBreak'?'\\n':(e.data!=null?e.data:(e.dataTransfer?e.dataTransfer.getData('text/plain'):''));"
                 + "setTimeout(function(){replaying=true;var b=document.getElementById('b');b.focus();document.execCommand('insertText',false,t);replaying=false;b.dispatchEvent(new Event('input'));},1500);});</script>",
+            "part9blocked" => "<div id=b contenteditable=true role=textbox aria-label='Fictional blocked field'>" + prefix + "</div><script>document.addEventListener('keydown',function(e){if(e.key==='F9'){var t=Date.now();while(Date.now()-t<2000){};document.getElementById('b').dataset.stallMs=Date.now()-t;mirror();}});</script>",
             "guard" or "slow" => "<div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional body'>" + prefix + "</div><input id=p type=password aria-label='Fictional secret'>"
                 + (variant == "slow" ? "<script>var n=0;document.getElementById('b').addEventListener('beforeinput',function(){if(++n>20){var t=Date.now();while(Date.now()-t<400){}}});</script>" : ""),
             _ => "<div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional body'>" + prefix + "</div>"

@@ -96,8 +96,15 @@ internal static partial class Program
         var late = said.Skip(7).Where(word => word.Length >= 4 && !said.Take(7).Contains(word)).Distinct().ToList();
         Console.WriteLine($"LISTEN take end {arch}: words said later than any release here plus 310 ms: {string.Join(",", late)}");
 
+        bool rest = harnessArgs.Contains("--part10-takeend-rest");
+        if(rest) {
+            string profile=WriterProfile(), name="pflow-fictional-overlap-rest-"+Guid.NewGuid().ToString("N")[..8], file=Path.Combine(pflow.Directory,name+".txt");
+            File.WriteAllText(file,"Fictional prefix. "+Reference(TakeEndAudio));
+            var writer=await OpenWriter(profile,file,name);
+            try{await PressedAsTheWaitEnds(pflow,cable,arch,writer,file,said);}finally{Kill(writer.Process);await Task.Delay(1000);}
+        }
         // 1. The long hold in a fresh Writer; 2 and 3 in the last one.
-        foreach (int hold in new[] { 350, 400, 450, 500 }) {
+        foreach (int hold in rest ? Array.Empty<int>() : new[] { 350, 400, 450, 500 }) {
             string profile = WriterProfile(), name = "pflow-fictional-listen-" + Guid.NewGuid().ToString("N")[..8], file = Path.Combine(pflow.Directory, name + ".txt");
             File.WriteAllText(file, "Fictional prefix.");
             var writer = await OpenWriter(profile, file, name);
@@ -195,6 +202,7 @@ internal static partial class Program
     static async Task PressedAsTheWaitEnds(Hosted pflow, int cable, string arch, Fixture writer, string file, string[] said)
     {
         await Front(writer.Window, "Writer, pressed again as the wait ends");
+        string savedBefore = await SavedText(writer.Window,file,"Writer before the overlapping press");
         int history = pflow.Store.History.Count; File.Delete(pflow.TimingFile);
         long released = 0, waitFrom = 0, callFrom = 0, callTo = 0;
         MicrophoneRuleHolds();
@@ -214,10 +222,11 @@ internal static partial class Program
         }
         await TakeOver(pflow, 90);
         string saved = await SavedText(writer.Window, file, "Writer after the press as the wait ended");
+        Part10Timing(pflow.TimingFile);
         var kept = Kept(pflow); string? text = pflow.Store.History.Count > history ? pflow.HistoryText : null;
         string[] got = text == null ? [] : Words(text).Split(' ');
         bool reached = waitFrom - released < 100 && callFrom + 30 < released + 300 && callTo > waitFrom + TakeStart.StopWaitMs + 10;
-        bool whole = got.Length > 0 && got[0] == said[0] && got[^1] == said[^1], once = text != null && Occurrences(Flat(saved), Flat(text)) == 1;
+        bool whole = got.Length > 0 && got[0] == said[0] && got[^1] == said[^1], once = text != null && Occurrences(Flat(saved), Flat(text)) - Occurrences(Flat(savedBefore), Flat(text)) == 1;
         Console.WriteLine($"LISTEN take end {arch} pressed again as the wait ends: the wait began {waitFrom - released} ms after the release, the call ran {callFrom - released}-{callTo - released} ms (the press at {callFrom + 30 - released}, the wait's end at about 310); " +
             $"{kept}; words '{(got.Length > 0 ? got[0] + "' ... '" + got[^1] : "")}' of '{said[0]}' ... '{said[^1]}'; in the document once: {once}");
         Check($"take end {arch}: the scenario was reached (the press posted inside the call, before the wait's end; the call past it)", reached);

@@ -123,6 +123,7 @@ internal static partial class Program
 
     static async Task LiveShown()
     {
+        bool part9Notepad = harnessArgs.Contains("--part9-notepad");
         var rig = Rig("live-shown");
         using var slow = Slow(harnessArgs);
         if (slow != null) SpeechWorker.LogicalProcessors = slow.Cpus;
@@ -166,7 +167,8 @@ internal static partial class Program
                 notepad = await WindowWith(name); var notepadEdit = await Editor(notepad);
                 await StartHost(hostDir); var host = await WindowWith(Path.GetFileName(hostDir) + " host");
                 var rich = Named(host, "Fictional rich"); var button = Named(host, "Fictional button");
-                await Run("notepad", async () => { await Place(notepad, notepadEdit); End(notepadEdit); }, "notepad");
+                await Run("notepad", async () => { await Place(notepad, notepadEdit); End(notepadEdit); }, "notepad", () => Task.FromResult(Read(notepadEdit)));
+                if (!part9Notepad) {
                 await Run("richedit", async () => { await Place(host, rich); End(rich); }, null);
                 await Run("button", async () => { await Place(host, button); }, null);
                 foreach (var (browser, variant) in new[] { ("chrome", "textarea"), ("edge", "body") }) {
@@ -175,12 +177,14 @@ internal static partial class Program
                     finally { await ClosePage(browser, page); }
                 }
             }
-            await VsCodeTargets("Fictional prefix.", slow, (label, focus, read) => Run(label, focus, "Code", read));
+            }
+            if (!part9Notepad) await VsCodeTargets("Fictional prefix.", slow, (label, focus, read) => Run(label, focus, "Code", read));
         } finally { await CleanUp(hostDir, notepad, name, rig); }
         foreach (var t in tallies)
             Console.WriteLine($"SHOWN total {t.Target}: takes={t.Takes} typingStarted={t.Started} (afterLook={t.StartedAfterLook}, late={t.StartedLate}) inCard={t.InCard} visibleBeforeRelease={t.VisibleBeforeRelease} cards={t.Cards}"
                 + (t.Read > 0 ? $" read={t.Read} cardsWithWordsOnce={t.CardsWithWords} noCardButMissing={t.NoCardMissing} wordsTwice={t.Twice}" : ""));
         foreach (var t in tallies) {
+            if (part9Notepad) Check("A4 ten Notepad takes typed and landed once", t.Takes == 10 && t.Started == 10 && t.Cards == 0 && t.Read == 10 && t.NoCardMissing == 0 && t.Twice == 0);
             Check($"W10 {t.Target}: live words visible somewhere before the key is released in every take ({t.VisibleBeforeRelease}/{t.Takes})", t.VisibleBeforeRelease == t.Takes);
             if (t.Read > 0) Check($"W9 rule in {t.Target}: the words landed once with no card, or a card and the field without them ({t.CardsWithWords} wrong cards, {t.NoCardMissing} missing, {t.Twice} twice, of {t.Read})", t.CardsWithWords == 0 && t.NoCardMissing == 0 && t.Twice == 0);
         }

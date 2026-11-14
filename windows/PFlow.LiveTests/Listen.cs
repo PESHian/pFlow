@@ -182,6 +182,7 @@ internal static partial class Program
         Native.Send(Person(ListenKey, true, ListenExtended));
         for (int i = 0; i < 900 && (pflow.Store.History.Count == before || pflow.Field("recorder") != null || pflow.Phase is Phase.Processing or Phase.Inserting); i++) await Task.Delay(100);
         await Task.Delay(800);
+        Part10Timing(pflow.TimingFile);
         return pflow.Store.History.Count > before ? pflow.HistoryText : null;
     }
     static string FirstWord(string text) => Regex.Match(text, @"[\p{L}\p{N}']+").Value.ToLowerInvariant();
@@ -190,7 +191,7 @@ internal static partial class Program
     {
         // W11f: the fictional hang app's premise opens no microphone, so it runs without the microphone rule (Hang.cs).
         if (harnessArgs.Contains("--hang-premise")) { await HangPremise(); return; }
-        string[] sets = ["writer", "notepad", "refusals", "tap", "takeend"];
+        string[] sets = ["writer", "notepad", "refusals", "tap", "takeend", "repress"];
         var chosen = sets.Where(harnessArgs.Contains).ToList(); if (chosen.Count == 0) chosen = [.. sets];
         if (chosen.Contains("tap") && !chosen.Contains("writer")) Console.WriteLine("LISTEN tap NOT RUN: the tap check runs in Writer; name writer as well.");
         int runs = Array.IndexOf(harnessArgs, "--runs") is int at and >= 0 ? int.Parse(harnessArgs[at + 1]) : 1;
@@ -273,6 +274,7 @@ internal static partial class Program
                 await Refused(pflow, cable, "pFlow's own window in front", async () => { pflow.Capsule.Reveal(); await Task.Delay(400); Front(new WindowInteropHelper(pflow.Capsule).Handle); await Task.Delay(400); }, "own window");
             }
             if (chosen.Contains("takeend")) await TakeEnd(pflow, cable, arch);
+            if (chosen.Contains("repress")) await Part10Repress(pflow,cable);
             foreach (var (app, values) in opens.Where(o => o.Value.Count > 0)) {
                 var sorted = values.OrderBy(v => v).ToList();
                 Console.WriteLine($"LISTEN key press to microphone open {arch} {app}: n={sorted.Count} min {sorted[0]:F0} median {sorted[sorted.Count / 2]:F0} max {sorted[^1]:F0} ms (aim under 30 ms: {(sorted[^1] < 30 ? "met" : "NOT met")})");
