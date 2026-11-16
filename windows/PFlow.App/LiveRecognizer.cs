@@ -131,6 +131,7 @@ internal sealed class LiveRecognizer
 
     /// One line per live window for the diagnostic report: how long it waited for the worker and took,
     /// the speed rule's verdict, and how many words it gave (never the words).
+    string recordedText = "";
     void Record(LiveWindowRequest request, IReadOnlyList<WhisperWindowSegment>? segments, TranscriptUpdate? update, long asked, long began, double cpuMs)
     {
         var verdict = session.LastVerdict;
@@ -138,10 +139,11 @@ internal sealed class LiveRecognizer
         Diagnostics.Recorder.Detail("live.window", new DiagField("seq", request.Sequence), new DiagField("audioMs", (request.EndSample - request.StartSample) / LiveWindowPlanner.SamplesPerMs),
             new DiagField("waitMs", began < 0 ? now - asked : began - asked), new DiagField("tookMs", began < 0 ? -1 : now - began),
             new DiagField("limitMs", verdict?.LimitMs ?? -1), new DiagField("slow", verdict?.Slow ?? false), new DiagField("slowInARow", verdict?.SlowRun ?? 0),
-            new DiagField("result", segments == null ? "canceled" : update == null ? "no change" : "update"), new DiagField("segments", segments?.Count ?? 0),
+            new DiagField("result", segments == null ? "canceled" : update == null || update.Text == recordedText ? "no change" : "update"), new DiagField("segments", segments?.Count ?? 0),
             new DiagField("words", DiagnosticRecorder.Words(update?.Text ?? "")), new DiagField("liveModel", whisper.LiveModelReady),
             // Processor time the worker used for the window: with tookMs it shows how many cores it really got.
             new DiagField("workerCpuMs", cpuMs >= 0 ? cpuMs : -1));
+        if (update != null) recordedText = update.Text;
     }
     Process? worker;
     /// The speech worker's processor time so far, or -1 when it cannot be read.

@@ -253,10 +253,10 @@ internal static class LiveTextChecks
         Check("600 ms after speech starts the first window covers all the audio so far", first is { Sequence: 0, StartSample: 0, EndSample: 900 * 16 } && first.Samples.Length == 900 * 16);
         Check("a first window asked for as soon as it was due came 0 ms late", take.FirstWindowLateMs == 0);
         take.Complete(first!, [new(0, 900, " Juniper", .05)]);
-        take.Append(Tone(900));
-        Check("the next window waits for a second of new audio", take.Next() == null);
+        take.Append(Tone(600));
+        Check("the next window waits for 700 ms of new audio", take.Next() == null);
         take.Append(Tone(100));
-        Check("then covers the newest audio", take.Next() is { Sequence: 1, StartSample: 0, EndSample: 1900 * 16 });
+        Check("then covers the newest audio", take.Next() is { Sequence: 1, StartSample: 0, EndSample: 1600 * 16 });
 
         var late = new LiveSession(41);
         late.Append(new short[16 * 1000]);
