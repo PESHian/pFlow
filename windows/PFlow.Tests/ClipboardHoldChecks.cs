@@ -23,14 +23,15 @@ internal static class ClipboardHoldChecks
     sealed class Lease : ClipboardHold<Saved>
     {
         readonly Board board;
-        public Lease(Returns returns, Board board, bool preserve = true) : base(returns, preserve, board.Sequence)
+        public Lease(Returns returns, Board board, bool preserve = true, bool readyOnly = false) : base(returns, preserve, board.Sequence)
         {
             this.board = board;
-            if (Copy != null) return;
+            if (Copy != null || readyOnly) return;
             if (preserve && board.Busy) throw new InvalidOperationException("The clipboard is busy. Your text is in History.");
             Copy = new Saved(preserve ? board.Text : ""); SourceSequence = board.Sequence;
         }
         public Saved? Held => Copy;
+        public bool Ready(Saved saved, uint source) => Adopt(saved, source, board.Sequence);
         public void Put(string words)
         {
             if (board.Busy) throw new InvalidOperationException("The clipboard is busy. Your text is in History.");
@@ -51,9 +52,30 @@ internal static class ClipboardHoldChecks
     public static int Run()
     {
         passed = 0;
-        SecondTakeEndsEarly(); SecondTakeSucceeds(); MootReturn();
+        SecondTakeEndsEarly(); SecondTakeSucceeds(); MootReturn(); ReadyCopies();
         Console.WriteLine($"{passed} clipboard return checks passed.");
         return passed;
+    }
+
+    static void ReadyCopies()
+    {
+        var freshReturns = new ClipboardHold<Saved>.Returns(); var freshBoard = new Board(); freshBoard.Set(PersonText);
+        var fresh = new Saved(PersonText);
+        using (var lease = new Lease(freshReturns, freshBoard, readyOnly: true)) {
+            Check("ready copy adopted without another read", lease.Ready(fresh, freshBoard.Sequence));
+            lease.Put(SecondWords); Check("ready copy goes on and comes back", lease.Restore() && freshBoard.Text == PersonText);
+        }
+        Check("ready copy freed after return", fresh.Freed);
+        var stale = new Saved(PersonText);
+        using (var lease = new Lease(freshReturns, freshBoard, readyOnly: true)) Check("ready old number not used", !lease.Ready(stale, freshBoard.Sequence - 1) && stale.Freed && lease.Held == null);
+        var unused = new Saved(PersonText);
+        using (var lease = new Lease(freshReturns, freshBoard, readyOnly: true)) lease.Ready(unused, freshBoard.Sequence);
+        Check("unused ready copy freed", unused.Freed);
+        var (returns, board, person, _) = FirstTake();
+        var ready = new Saved("Fictional unused copy");
+        using (var next = new Lease(returns, board)) {
+            Check("waiting return copy wins over ready copy", next.Ready(ready, board.Sequence) && next.Held == person && ready.Freed);
+        }
     }
 
     /// The first take at 0 ms: the person's copy saved, pFlow's words on, the app did not answer (ClipboardReturn:

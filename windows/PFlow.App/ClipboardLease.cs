@@ -12,11 +12,14 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
     /// Quit, the uninstaller and an update wait only while a return is still to make (never for a moot one).
     internal static bool Waiting => Pending.Any(Native.GetClipboardSequenceNumber());
     readonly IntPtr owner;
-    public ClipboardLease(IntPtr owner, bool preserve) : base(Pending, preserve, Native.GetClipboardSequenceNumber())
+    bool inherited;
+    public ClipboardLease(IntPtr owner, bool preserve) : this(owner, preserve, Pending, false) { }
+    ClipboardLease(IntPtr owner, bool preserve, Returns returns, bool skipRead) : base(returns, preserve, Native.GetClipboardSequenceNumber())
     {
         this.owner = owner;
         // Fix round 1: this take took over the copy of a return still waiting (ClipboardHold): nothing to save.
-        if (Copy != null) return;
+        if (Copy != null) { inherited = true; return; }
+        if (skipRead) return;
         Items original = []; Copy = original;
         if (!preserve) return;
         Open();
@@ -25,10 +28,10 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
             for (uint format = 0; (format = Native.EnumClipboardFormats(format)) != 0;) listed.Add(format);
             // A format Windows makes again from a saved one (a picture's CF_BITMAP) is never asked for (ClipboardFormats).
             foreach (uint format in ClipboardFormats.ToSave(listed)) {
-                IntPtr value = Native.GetClipboardData(format), clone;
+                IntPtr value = ReadData(format), clone;
                 if (value == IntPtr.Zero) {
                     int error = Marshal.GetLastWin32Error(); var name = new StringBuilder(256); Native.GetClipboardFormatName(format, name, name.Capacity);
-                    throw new InvalidOperationException("The clipboard could not be saved. Your text is in History.") { Data = { ["ClipboardFormat"] = format, ["FormatName"] = name.ToString(), ["Win32Error"] = error } };
+                    throw new InvalidOperationException("The clipboard could not be saved. Your text is in History.") { Data = { ["ClipboardFormat"] = format, ["FormatName"] = (name.Length > 0 ? name.ToString() : format == 13 ? "CF_UNICODETEXT" : "standard-" + format), ["Win32Error"] = error } };
                 }
                 if (format == 2) clone = Native.CopyImage(value, 0, 0, 0, 0x2000);
                 else if (format == 14) clone = Native.CopyEnhMetaFile(value, null);
@@ -48,6 +51,44 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
         } catch { Dispose(); throw; }
         finally { Native.CloseClipboard(); }
     }
+    internal static Func<uint, IntPtr> ReadData { get; set; } = Native.GetClipboardData;
+    internal static ClipboardCapture<ClipboardLease>? BeginCapture(bool keep)
+    {
+        if (keep || Pending.Any(Native.GetClipboardSequenceNumber())) return null;
+        return new(() => {
+            var clock = Stopwatch.StartNew();
+            Native.GetWindowThreadProcessId(GetClipboardOwner(), out uint pid);
+            try {
+                var saved = new ClipboardLease(IntPtr.Zero, true, new Returns(), false);
+                return (saved, saved.SourceSequence);
+            } catch (Exception error) {
+                string program = "unknown";
+                try { program = PrivateLog.AppLabel(Process.GetProcessById((int)pid).ProcessName); } catch { }
+                InsertionLog.Record($"clipboard save failed format={error.Data["ClipboardFormat"]} name={error.Data["FormatName"]} win32={error.Data["Win32Error"]} ms={clock.ElapsedMilliseconds} owner={program}");
+                throw;
+            }
+        });
+    }
+    [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+    internal static async Task<ClipboardLease?> Ready(IntPtr owner, bool keep, bool typeable, ClipboardCapture<ClipboardLease>? capture, CancellationToken cancel)
+    {
+        var lease = new ClipboardLease(owner, !keep, Pending, true);
+        if (keep || lease.fromPending) return lease;
+        int limit = typeable ? 300 : 3500;
+        var clock = Stopwatch.StartNew();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            using var pending = attempt == 0 ? capture ?? BeginCapture(false) : BeginCapture(false);
+            var saved = pending == null ? null : await pending.Take(Math.Max(0, limit - (int)clock.ElapsedMilliseconds), Native.GetClipboardSequenceNumber, cancel);
+            if (saved != null) {
+                var copy = saved.Copy!; uint sequence = saved.SourceSequence; saved.Copy = null; saved.Dispose();
+                if (lease.Adopt(copy, sequence, Native.GetClipboardSequenceNumber())) return lease;
+            }
+            else if (pending?.Changed != true) break;
+            if (clock.ElapsedMilliseconds >= limit) break;
+        }
+        lease.Dispose(); return null;
+    }
+    bool fromPending => inherited;
     /// Clipboard history, sync tools and remote-desktop helpers open the clipboard for a moment after every
     /// change: a busy clipboard gets up to half a second before the take gives up.
     void Open()

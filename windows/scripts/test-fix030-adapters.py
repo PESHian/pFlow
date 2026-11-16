@@ -5,7 +5,7 @@ Extract method bodies from this checkout, compile them against Core, then run.
 import argparse, re, subprocess
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--dotnet',required=True);p.add_argument('--out',required=True)
-p.add_argument('--mutant',choices=['placeholder','clipboard-sequence','paste-twice','key-reset','key-lock','key-replay','pieces-on']);a=p.parse_args()
+p.add_argument('--mutant',choices=['placeholder','clipboard-fallback','clipboard-sequence','paste-twice','key-reset','key-lock','key-replay','pieces-on']);a=p.parse_args()
 r=Path(__file__).resolve().parents[1];out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
 def method(file,signature):
  s=(r/'PFlow.App'/file).read_text();at=s.index(signature);start=s.index('{',at);depth=1;end=start+1
@@ -24,6 +24,7 @@ k='\n'.join(method('KeyboardHook.cs',x) for x in ['internal bool ProcessKey(', '
 recognizer=(r/'PFlow.App/LiveRecognizer.cs').read_text()
 flag=re.search(r'internal static bool RecognizePieces[^\n]*',recognizer)[0]
 assignment=re.search(r'this.vocabulary = [^;]+;',recognizer)[0]
+if a.mutant=='clipboard-fallback':paste=paste.replace('typeFallback != null','false')
 if a.mutant=='placeholder':refresh=refresh.replace(', EmptyEditor','')
 if a.mutant=='clipboard-sequence':put=put.replace('if (wrote) InstalledSequence','InstalledSequence')
 if a.mutant=='paste-twice':paste=paste.replace('throw new InvalidOperationException("The field changed. Your text is in History.")','lease.Put(latest.Text, latest.Rtf)')
@@ -47,6 +48,9 @@ class Program {
   Check("changed payload never triggers second clipboard write",refreshed.Writes==1 && !refreshed.Pasted);
   var stable=new ClipboardLease();await p.Run(stable,()=>new("fresh",null,""));
   Check("stable paste writes once and dispatches",stable.Writes==1 && stable.Pasted);
+  var changed=new ClipboardLease();Native.Sequence++;uint newer=Native.Sequence;
+  await p.Run(changed,()=>new("fresh",null,""));
+  Check("clipboard changed before Put types once without pasting or overwriting newer copy",p.Typed && !changed.Pasted && Native.Sequence==newer);
   var hook=new Hook();hook.ProcessKey(new Native.HookKey{Vk=0x78},true,1000);hook.Reset();Application.Current.Dispatcher.Drain();
   Check("queued start before reset never starts microphone",hook.Actions.Count==0);
   hook.ProcessKey(new Native.HookKey{Vk=0x78},false,1100);Application.Current.Dispatcher.Drain();
@@ -66,7 +70,8 @@ class PasteDriver {
  public readonly record struct Payload(string Text,string? Rtf,string Expected);
  PREPARE
  public Payload Refresh(FieldState current,string words,EditorPlaceholder.Start? EmptyEditor) { string? richWords=null; REFRESH return latest; }
- public Task<string> Run(ClipboardLease lease,Func<Payload> refresh)=>Paste(lease,"old",null,false,"",()=>Task.FromResult("Inserted"),()=>false,()=>true,default,refresh);
+ public bool Typed;
+ public Task<string> Run(ClipboardLease lease,Func<Payload> refresh)=>Paste(lease,"old",null,false,"",()=>Task.FromResult("Inserted"),()=>false,()=>true,default,refresh,_=>{Typed=true;return Task.FromResult("Inserted");});
  void Validate(){} void Ready(bool keys){} void Log(string s){}
  static Action<string,uint>? ClipboardStep; Action<bool>? Landing;
  PASTE

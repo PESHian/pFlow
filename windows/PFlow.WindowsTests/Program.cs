@@ -74,7 +74,7 @@ internal static partial class Program
             Check("isolated desktop", ObjectName(GetThreadDesktop(GetCurrentThreadId())) == "fixture");
             if (args.Contains("--insertion-only")) { NativeInsertion(); NativeLiveTyping(); NativeReplaceEnd(); NativeRoundTwo(); Console.WriteLine($"{passed} native insertion/caret checks passed."); return 0; }
             if (args.Contains("--learn-keys-only")) { _ = Application.Current ?? new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown }; NativeHotkeys(); NativeKeyCapture(); NativeKeyRule(); Console.WriteLine($"{passed} native learned-key checks passed."); return 0; }
-            if (args.Contains("--clipboard-only")) { using var owner = new HwndSource(new HwndSourceParameters("pFlow private clipboard fixture") { Width = 10, Height = 10 }); NativeClipboardPrivacy(owner.Handle); NativeDeferredClipboard(owner.Handle); Console.WriteLine($"{passed} native clipboard return checks passed."); return 0; }
+            if (args.Contains("--clipboard-only")) { using var owner = new HwndSource(new HwndSourceParameters("pFlow private clipboard fixture") { Width = 10, Height = 10 }); NativeClipboardPrivacy(owner.Handle); NativeDeferredClipboard(owner.Handle); NativeClipboardLatency(); Console.WriteLine($"{passed} native clipboard return checks passed."); return 0; }
             if (args.Contains("--scroll-only")) { NativeScroll(); Console.WriteLine($"{passed} native scroll checks passed."); return 0; }
             if (args.Contains("--tray-only")) { NativeTray(); Console.WriteLine($"{passed} native tray checks passed."); return 0; }
             if (args.Contains("--speech-models-only")) { NativeSpeechModels(); Console.WriteLine($"{passed} native speech model checks passed."); return 0; }

@@ -8,6 +8,9 @@ internal static partial class Program
     {
         if (harnessArgs.Contains("--selection-only")) { await MailSelection030(); return; }
         if (harnessArgs.Contains("--landing-only")) { await MailLanding030(); return; }
+        bool slowRead = harnessArgs.Contains("--slow-clipboard-read");
+        var readData = ClipboardLease.ReadData;
+        if (slowRead) ClipboardLease.ReadData = _ => { Thread.Sleep(3000); System.Runtime.InteropServices.Marshal.SetLastPInvokeError(0); return IntPtr.Zero; };
         var rig = Rig("mail030");
         try {
             foreach (string browser in PickMail("PFLOW_CONSULT_BROWSERS", "chrome,edge"))
@@ -17,11 +20,26 @@ internal static partial class Program
                 var page = await OpenPage(browser, variant, "Fictional prefix. ", accessible: true);
                 try {
                     await Task.Delay(300);
+                    if (slowRead) ClipboardLease.KeepCopy(rig.Owner.Handle, "Fictional clipboard latency fixture");
                     uint clipboard = Native.GetClipboardSequenceNumber();
                     var seen = new List<string>();
                     InsertionTarget.ClipboardStep = (step, _) => seen.Add(step);
+                    var steps = new System.Collections.Concurrent.ConcurrentQueue<(string Line, long At)>();
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    void Step(string line) => steps.Enqueue((line, clock.ElapsedMilliseconds));
+                    InsertionLog.Written += Step;
+                    InsertionTarget.UnicodeStep = () => Step("first unicode key");
                     var result = await TypeTake($"mail-{browser}-{variant}-{mode}-{take}", "medium-1.wav", rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule,
                         rig.Owner.Handle, rig.Directory, browser == "chrome" ? "chrome" : "msedge", mode);
+                    InsertionLog.Written -= Step;
+                    InsertionTarget.UnicodeStep = null;
+                    if (slowRead) {
+                        var final = steps.First(x => x.Line.Contains("typing.final result=Replace"));
+                        var key = steps.First(x => x.At >= final.At && x.Line == "first unicode key");
+                        Check("B slow read: final selection to first key under 300 ms", key.At - final.At < 300);
+                        Check("B slow read: typing fallback logged", steps.Any(x => x.Line.Contains("typing instead")));
+                        Check("B slow read: no input guard", !steps.Any(x => x.Line.Contains("typing.guard")));
+                    }
                     string shown = Title(page.Window);
                     for (int poll = 0; poll < 50 && Occurrences(Flat(shown), Flat(result.Final)) != 1; poll++) {
                         await Task.Delay(100); shown = Title(page.Window);
@@ -34,16 +52,16 @@ internal static partial class Program
                         Check("A3 page stalled at least three seconds", marker.Success && int.Parse(marker.Groups[1].Value) >= 3000);
                     }
                     Check("A3 card closes after landing", !result.Card && !rig.Preview.IsVisible);
-                    Check("A3 one final paste", seen.Count(step => step == "pasted") == 1);
+                    Check("A3 one final paste", seen.Count(step => step == "pasted") == (slowRead ? 0 : 1));
                     // Lease reports restoration only after the exact saved formats have been returned.
-                    Check("A3 clipboard returned", seen.Contains("restored") && Native.GetClipboardSequenceNumber() != clipboard);
+                    Check("A3 clipboard returned", slowRead ? Native.GetClipboardSequenceNumber() == clipboard : seen.Contains("restored") && Native.GetClipboardSequenceNumber() != clipboard);
                     if (mode == LiveTextModes.TypeInApp) {
                         Check("A3 live words before release", result.Writes > 0 && result.FirstWriteMs < result.Report.AudioEndMs);
                         if (variant != "mail") Check("A3 page interference switches to card", result.Stops.Count > 0 && result.CardWordsMs >= 0);
                     } else Check("A3 Off sends no live words", result.Writes == 0);
-                } finally { InsertionTarget.ClipboardStep = null; await ClosePage(browser, page); }
+                } finally { InsertionTarget.ClipboardStep = null; InsertionTarget.UnicodeStep = null; await ClosePage(browser, page); }
             }
-        } finally { await CleanUp("", null, "mail030", rig); }
+        } finally { ClipboardLease.ReadData = readData; await CleanUp("", null, "mail030", rig); }
     }
     static string[] PickMail(string name, string fallback) => (Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : fallback).Split(',');
     static async Task MailLanding030()
