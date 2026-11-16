@@ -17,6 +17,14 @@ internal interface IInsertionTarget
 
 internal sealed class InsertionTarget : IInsertionTarget
 {
+    internal ClipboardLease? PreparedClipboard;
+    internal bool ClipboardPrepared;
+    internal bool CanType(string text) => TypingSafe(Win32, text);
+    ClipboardLease Lease(IntPtr owner, bool keep) {
+        if (!ClipboardPrepared) return new ClipboardLease(owner, !keep);
+        var lease = PreparedClipboard; PreparedClipboard = null;
+        return lease ?? throw new InvalidOperationException("The clipboard could not be saved. Your text is in History.");
+    }
     readonly AutomationElement element;
     readonly int[] runtimeId;
     readonly string before;
@@ -500,7 +508,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         bool typeable = TypingSafe(Win32, text);
         if (rtf == null && !keepClipboard && typeable && Win32) return await TypeUnicode(text, expected, cancel);
         ClipboardLease lease;
-        try { lease = new ClipboardLease(clipboardOwner, !keepClipboard); }
+        try { lease = Lease(clipboardOwner, keepClipboard); }
         catch (InvalidOperationException error) when (!keepClipboard && typeable) {
             // Unsupported clipboard formats never block plain dictation or change the clipboard.
             Log("clipboard not saved (" + error.Message + "); typing instead");
@@ -515,6 +523,9 @@ internal sealed class InsertionTarget : IInsertionTarget
                 var latest = Prepare(current, words, richWords, EmptyEditor);
                 expected = latest.Expected;
                 return latest;
+            } : null, typeable ? async current => {
+                string status = await TypeUnicode(current, expected, cancel);
+                return status == "Inserted" && richWords != null ? PlainOnly : status;
             } : null);
     }
     /// The one paste: checks before and after the clipboard is set, Ctrl+V, the result's own check, then the
@@ -524,7 +535,7 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// sequence number the clipboard had when pFlow's words went on (after "restored": when the person's copy went back).
     /// The live checks log there who changed and who held the clipboard. Never set by the app.
     internal static Action<string, uint>? ClipboardStep { get; set; }
-    async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, Func<bool> answers, CancellationToken cancel, Func<Payload>? refresh = null)
+    async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, Func<bool> answers, CancellationToken cancel, Func<Payload>? refresh = null, Func<string, Task<string>>? typeFallback = null)
     {
         using var clipboardLifetime = lease;
         if (refresh == null) Validate(); cancel.ThrowIfCancellationRequested();
@@ -532,7 +543,11 @@ internal sealed class InsertionTarget : IInsertionTarget
             Log(log);
             // Build once before the clipboard wait, then validate again without another write.
             if (refresh != null) { var prepared = refresh(); text = prepared.Text; rtf = prepared.Rtf; }
-            lease.Put(text, rtf);
+            try { lease.Put(text, rtf); }
+            catch (InvalidOperationException) when (!keepClipboard && lease.InstalledSequence == 0 && typeFallback != null) {
+                Log("clipboard changed; typing instead"); Validate();
+                return await typeFallback(text);
+            }
             ClipboardStep?.Invoke("put", lease.InstalledSequence);
             if (refresh != null) {
                 var latest = refresh();
@@ -573,7 +588,7 @@ internal sealed class InsertionTarget : IInsertionTarget
             var payload = Prepare(State, text, rtf); text = payload.Text; rtf = payload.Rtf; expected = payload.Expected;
         } else expected = text;
         string? shownBefore = field.Shown();
-        var lease = new ClipboardLease(clipboardOwner, !keepClipboard);
+        var lease = Lease(clipboardOwner, keepClipboard);
         bool busy = false;
         string path = "path=" + field.Kind + " paste keep=" + keepClipboard + " rich=" + (rtf != null) + " field " + InsertionLog.Length(before) + " -> expected " + InsertionLog.Length(expected) + (shownBefore == null ? " unreadable" : "");
         return await Paste(lease, text, rtf, keepClipboard, path, async () => {
@@ -689,6 +704,7 @@ internal sealed class InsertionTarget : IInsertionTarget
                 return (nothing ? NothingLanded : Unconfirmed, false);
         }
     }
+    internal static Action? UnicodeStep { get; set; }
     async Task<string> TypeUnicode(string text, string expected, CancellationToken cancel)
     {
         Log("path=type field " + InsertionLog.Length(before) + " -> expected " + InsertionLog.Length(expected) + (own != null ? " over pFlow's words" : ""));
@@ -698,6 +714,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         // Over pFlow's own selected words, the fast checks come last, as for every live key batch.
         if (own != null) Ready(keys: true);
         // One SendInput batch cannot interleave another input event. Never retry a partially delivered batch.
+        UnicodeStep?.Invoke();
         Native.Send(inputs);
         // The app takes the typed characters at its own pace: longer text gets longer to arrive.
         return (await Confirm(expected, ReadBack.TypedMs(text.Length), pasted: false)).Status;

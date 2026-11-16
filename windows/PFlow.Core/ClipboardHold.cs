@@ -57,6 +57,12 @@ public abstract class ClipboardHold<T> : IDisposable where T : class
             from = earlier; SourceSequence = now;
         }
     }
+    /// A ready background copy never replaces a copy taken from a waiting return.
+    protected bool Adopt(T ready, uint sequence, uint now)
+    {
+        if (Copy != null || sequence != now) { Free(ready); return Copy != null; }
+        Copy = ready; SourceSequence = sequence; return true;
+    }
     /// "Copy dictation to clipboard" on: pFlow's words stay.
     public void Keep() => restored = true;
     /// ClipboardReturn.Plan.WhenAppAnswers: the app may still read the clipboard, so pFlow's words stay; Dispose puts

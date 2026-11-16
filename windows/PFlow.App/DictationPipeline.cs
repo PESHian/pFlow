@@ -64,6 +64,7 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
     internal async Task<Result> Run(string audio, double seconds, IInsertionTarget originalTarget, string folder,
         IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, string? liveWords = null, LiveTyping? typing = null, Func<CancellationToken, Task<string?>>? pieces = null)
     {
+        using var capture = ClipboardLease.BeginCapture(store.Preferences.CopyDictationToClipboard || originalTarget is not InsertionTarget || !originalTarget.CanInsert);
         Prepared prepared;
         try { prepared = await Prepare(audio, seconds, folder, state, cancel, pieces); }
         catch (RecognitionFailure error) when (LiveTake.Recoverable(liveWords) is { } kept) {
@@ -75,12 +76,12 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
             state(Phase.Failed, status);
             return new Result(status, status + " " + error.Message, Card(kept, status, typed));
         }
-        return await Deliver(prepared, seconds, originalTarget, owner, state, cancel, typing);
+        return await Deliver(prepared, seconds, originalTarget, owner, state, cancel, typing, capture);
     }
     /// Saves one History entry and puts the finished text in once: over the
     /// words typed live when this take typed any, otherwise the normal way.
     internal async Task<Result> Deliver(Prepared prepared, double seconds, IInsertionTarget originalTarget,
-        IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, LiveTyping? typing = null)
+        IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, LiveTyping? typing = null, ClipboardCapture<ClipboardLease>? capture = null)
     {
         cancel.ThrowIfCancellationRequested();
         var preferences = store.Preferences;
@@ -91,6 +92,16 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
         var history = Stopwatch.StartNew(); store.Add(entry); Timing?.Invoke("historySaveMs", history.Elapsed.TotalMilliseconds);
         if (originalTarget.CanInsert) state(Phase.Inserting, null);
         string? result = null; bool kept = false;
+        using var localCapture = capture == null ? ClipboardLease.BeginCapture(preferences.CopyDictationToClipboard || originalTarget is not InsertionTarget || !originalTarget.CanInsert) : null;
+        using var readyClipboard = originalTarget is InsertionTarget target && target.CanInsert
+            ? await ClipboardLease.Ready(owner, preferences.CopyDictationToClipboard, target.CanType(text), capture ?? localCapture, cancel) : null;
+        if (originalTarget is InsertionTarget real && real.CanInsert) {
+            real.ClipboardPrepared = true; real.PreparedClipboard = readyClipboard;
+            if (ClipboardCapture<ClipboardLease>.Choose(preferences.CopyDictationToClipboard, readyClipboard != null, real.CanType(text)) == ClipboardCapture<ClipboardLease>.Landing.Refuse) {
+                result = typing?.Typed() == true ? LiveInlineText.LiveLeft : "The clipboard could not be saved. Your text is in History.";
+                typing = null;
+            }
+        }
         if (typing != null) {
             // Plain text replaces the provisional words once; styles cannot be set through a text range.
             var clock = Stopwatch.StartNew(); var (final, stop) = typing.Finalize(text); Timing?.Invoke("insertionMs", clock.Elapsed.TotalMilliseconds);

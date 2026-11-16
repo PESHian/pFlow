@@ -29,7 +29,7 @@ public static partial class PrivateLog
     /// Apps whose program names a log or diagnostic report may carry; any other app is "other", so a
     /// program name never tells what a person was working on.
     static readonly HashSet<string> KnownApps = new(StringComparer.OrdinalIgnoreCase) {
-        "notepad", "wordpad", "write", "msedge", "chrome", "firefox", "brave", "opera", "vivaldi", "winword", "excel", "powerpnt", "outlook", "olk",
+        "vdagent", "notepad", "wordpad", "write", "msedge", "chrome", "firefox", "brave", "opera", "vivaldi", "winword", "excel", "powerpnt", "outlook", "olk",
         "onenote", "teams", "ms-teams", "slack", "discord", "code", "cursor", "explorer", "pflow", "pflow.livetests", "pflow.windowstests", AppIdentity.Dev.ProcessName };
     public static string AppLabel(string? program) => program != null && KnownApps.Contains(program) ? program : "other";
 
