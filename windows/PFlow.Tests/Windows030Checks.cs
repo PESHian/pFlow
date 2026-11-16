@@ -24,16 +24,17 @@ internal static class Windows030Checks
         PasteRuleChecks.Run(); SpeechChecks.Run();
         {
             var f = new Field(); var slot = new LiveInlineSlot(); slot.Begin("t", f);
+            slot.ReconcileCommitted("t", "harbor lights", "");
+            Check("one update alone types nothing", f.Value == "Note: ");
             slot.ReconcileCommitted("t", "harbor lights glow", "");
-            slot.ReconcileCommitted("t", "harbor lights glow", "");
-            Check("tentative words never type even when repeated", f.Value == "Note: ");
-            slot.ReconcileCommitted("t", "harbor lights glow", "harbor lights");
-            Check("committed words type on first committed update", f.Value == "Note: harbor lights");
+            Check("words two updates share are typed, less the newest", f.Value == "Note: harbor");
+            slot.ReconcileCommitted("t", "harbor lights glow softly", "harbor lights");
+            Check("kept words are typed", f.Value == "Note: harbor lights");
             f.Value += " signature";
-            var stop = slot.ReconcileCommitted("t", "harbor lights glow", "harbor lights glow");
+            var stop = slot.ReconcileCommitted("t", "harbor lights glow softly tonight", "harbor lights glow");
             Check("page interference stops live typing", stop == LiveStop.Text);
             f.Value = "Note: harbor lights";
-            slot.ReconcileCommitted("t", "harbor lights glow tonight", "harbor lights glow tonight");
+            slot.ReconcileCommitted("t", "harbor lights glow softly tonight again", "harbor lights glow softly");
             Check("fallback never resumes keys after the page restores itself", f.Value == "Note: harbor lights");
             f.Value += " signature";
             Check("intact owned words may be selected despite an outside page edit", slot.Finalize("t", "Harbor lights glow.").Result == LiveFinal.Replace && f.Caret == new TextSpan(6, 13));

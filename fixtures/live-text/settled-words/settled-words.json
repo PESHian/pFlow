@@ -1,0 +1,805 @@
+{
+  "first-words": {
+    "about": "One update alone gives nothing; the second gives what both share, less the newest word.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "on Saturday.",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "on Saturday morning. The",
+        "kept": "",
+        "settled": "on"
+      },
+      {
+        "transcript": "on Saturday morning, the market square fill",
+        "kept": "",
+        "settled": "on Saturday morning,"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling",
+        "kept": "",
+        "settled": "on Saturday morning, the market"
+      }
+    ],
+    "passedOver": 0
+  },
+  "case-and-punctuation": {
+    "about": "A change of case or punctuation in words already given out changes nothing and stops nothing.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "we met at the fountain.",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "we met at the fountain. then",
+        "kept": "",
+        "settled": "we met at the"
+      },
+      {
+        "transcript": "We met at the fountain, then we walked",
+        "kept": "",
+        "settled": "we met at the fountain,"
+      },
+      {
+        "transcript": "We met at the fountain, then we walked home.",
+        "kept": "",
+        "settled": "we met at the fountain, then we"
+      }
+    ],
+    "passedOver": 0
+  },
+  "unsteady-first-word": {
+    "about": "A word that keeps changing does not hold back the steady words after it.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "Ella set up a smile.",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "L is set up a small table near the feet.",
+        "kept": "",
+        "settled": "L is set up"
+      },
+      {
+        "transcript": "Ellas set up a small table near the fountain and offered for",
+        "kept": "",
+        "settled": "L is set up a small table near"
+      },
+      {
+        "transcript": "L is set up a small table near the fountain and offered free samples of plum",
+        "kept": "",
+        "settled": "L is set up a small table near the fountain and"
+      },
+      {
+        "transcript": "Ellas set up a small table near the fountain and offered free samples of plum jam.",
+        "kept": "",
+        "settled": "L is set up a small table near the fountain and offered free samples of"
+      }
+    ],
+    "passedOver": 0
+  },
+  "split-and-merged-word": {
+    "about": "A word given out that later splits in two, or two that merge, moves the place and is never typed twice.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "we had icecream after",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "we had icecream after the game",
+        "kept": "",
+        "settled": "we had icecream"
+      },
+      {
+        "transcript": "we had ice cream after the game ended",
+        "kept": "",
+        "settled": "we had icecream after the"
+      },
+      {
+        "transcript": "we had ice cream after the game ended early",
+        "kept": "",
+        "settled": "we had icecream after the game"
+      },
+      {
+        "transcript": "we had icecream after the game ended early today",
+        "kept": "",
+        "settled": "we had icecream after the game ended"
+      }
+    ],
+    "passedOver": 0
+  },
+  "lost-tail": {
+    "about": "A window that heard no speech drops the newest words; that update is passed over and nothing is typed twice when they come back.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "the lantern hung",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "the lantern hung by the door and",
+        "kept": "",
+        "settled": "the lantern"
+      },
+      {
+        "transcript": "the lantern hung by the door and swayed",
+        "kept": "",
+        "settled": "the lantern hung by the door"
+      },
+      {
+        "transcript": "the lantern",
+        "kept": "",
+        "settled": "the lantern hung by the door"
+      },
+      {
+        "transcript": "the lantern hung by the door and swayed in the",
+        "kept": "",
+        "settled": "the lantern hung by the door and"
+      },
+      {
+        "transcript": "the lantern hung by the door and swayed in the wind",
+        "kept": "",
+        "settled": "the lantern hung by the door and swayed in"
+      }
+    ],
+    "passedOver": 1
+  },
+  "empty-update": {
+    "about": "An update with no words at all is passed over the same way.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "plum jam on toast",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "plum jam on toast every",
+        "kept": "",
+        "settled": "plum jam on"
+      },
+      {
+        "transcript": "",
+        "kept": "",
+        "settled": "plum jam on"
+      },
+      {
+        "transcript": "plum jam on toast every morning at",
+        "kept": "",
+        "settled": "plum jam on toast"
+      },
+      {
+        "transcript": "plum jam on toast every morning at eight",
+        "kept": "",
+        "settled": "plum jam on toast every morning"
+      }
+    ],
+    "passedOver": 1
+  },
+  "same-words-again": {
+    "about": "The very same words twice in a row: nothing is held back.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "the bells rang at four",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "the bells rang at four",
+        "kept": "",
+        "settled": "the bells rang at four"
+      },
+      {
+        "transcript": "the bells rang at four and every jar",
+        "kept": "",
+        "settled": "the bells rang at four"
+      },
+      {
+        "transcript": "the bells rang at four and every jar was gone",
+        "kept": "",
+        "settled": "the bells rang at four and every"
+      },
+      {
+        "transcript": "the bells rang at four and every jar was gone",
+        "kept": "",
+        "settled": "the bells rang at four and every jar was gone"
+      }
+    ],
+    "passedOver": 0
+  },
+  "kept-words-at-once": {
+    "about": "Words the merger has kept go out at once, also on the first update.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "harbor lights glow",
+        "kept": "harbor lights glow",
+        "settled": "harbor lights glow"
+      },
+      {
+        "transcript": "harbor lights glow tonight over",
+        "kept": "harbor lights glow",
+        "settled": "harbor lights glow"
+      },
+      {
+        "transcript": "harbor lights glow tonight over the bay",
+        "kept": "harbor lights glow tonight over",
+        "settled": "harbor lights glow tonight over"
+      }
+    ],
+    "passedOver": 0
+  },
+  "one-wild-update": {
+    "about": "One update that runs away (a repeated phrase) types none of the runaway words.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "a line had formed past the bakery",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "a line had formed past the bakery and his cousin",
+        "kept": "",
+        "settled": "a line had formed past the"
+      },
+      {
+        "transcript": "a line had formed past the bakery and his cousin Ruth ran ran ran ran ran ran ran ran ran ran",
+        "kept": "",
+        "settled": "a line had formed past the bakery and his"
+      },
+      {
+        "transcript": "a line had formed past the bakery and his cousin Ruth ran home twice",
+        "kept": "",
+        "settled": "a line had formed past the bakery and his cousin Ruth"
+      },
+      {
+        "transcript": "a line had formed past the bakery and his cousin Ruth ran home twice for more jars",
+        "kept": "",
+        "settled": "a line had formed past the bakery and his cousin Ruth ran home"
+      }
+    ],
+    "passedOver": 0
+  },
+  "dropped-word": {
+    "about": "A word given out that the recognizer later drops stays; the words after it are not skipped.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "opened onto a few meadow",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "opened onto a few meadow full of",
+        "kept": "",
+        "settled": "opened onto a few"
+      },
+      {
+        "transcript": "opened onto a meadow full of yellow flowers",
+        "kept": "",
+        "settled": "opened onto a few meadow full"
+      },
+      {
+        "transcript": "opened onto a meadow full of yellow flowers they reached",
+        "kept": "",
+        "settled": "opened onto a few meadow full of yellow"
+      }
+    ],
+    "passedOver": 0
+  },
+  "added-word": {
+    "about": "A word the recognizer adds before the place is never typed into the middle.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "we will discuss the new",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "we will discuss the new compost bins",
+        "kept": "",
+        "settled": "we will discuss the"
+      },
+      {
+        "transcript": "annex we will discuss the new compost bins the watering",
+        "kept": "",
+        "settled": "we will discuss the new compost"
+      },
+      {
+        "transcript": "annex we will discuss the new compost bins the watering schedule",
+        "kept": "",
+        "settled": "we will discuss the new compost bins the"
+      }
+    ],
+    "passedOver": 0
+  },
+  "chinese": {
+    "about": "Writing without spaces: each character is a word of its own (LiveTextUnits).",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "今天早上",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "今天早上市场",
+        "kept": "",
+        "settled": "今天早"
+      },
+      {
+        "transcript": "今天早上市场很热闹",
+        "kept": "",
+        "settled": "今天早上市"
+      },
+      {
+        "transcript": "今天早上市场很热闹。",
+        "kept": "",
+        "settled": "今天早上市场很热闹"
+      }
+    ],
+    "passedOver": 0
+  },
+  "replay-medium-1": {
+    "about": "A fictional recording replayed through the live path (base-t4-medium-1): every window's text and kept words, in order.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "on Saturday.",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "on Saturday morning. The",
+        "kept": "",
+        "settled": "on"
+      },
+      {
+        "transcript": "on Saturday morning, the market square fill",
+        "kept": "",
+        "settled": "on Saturday morning,"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling",
+        "kept": "",
+        "settled": "on Saturday morning, the market"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool.",
+        "kept": "",
+        "settled": "on Saturday morning, the market square filled with stall"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery.",
+        "kept": "",
+        "settled": "on Saturday morning, the market square filled with stall selling honey,"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery.",
+        "kept": "",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery."
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ella set up a smile.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery."
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the feet.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered for",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of Plum.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. by noon",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had been",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam. By"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the base.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam. By noon, a line"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth Ranh.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more than a year.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam.",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more jars.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more jars when the bells were.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more for jars when the bells rang at four.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more for jars when the"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more for jars. When the bells rang at four, every jar was",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more for jars when the bells rang at"
+      },
+      {
+        "transcript": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more for jars. When the bells rang at four, every jar was gone.",
+        "kept": "On Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. Ellas set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more",
+        "settled": "on Saturday morning, the market square filled with stall selling honey, wool, and painted pottery. L is set up a small table near the fountain and offered free samples of plum jam. By noon, a line had formed past the bakery, and his cousin Ruth ran home twice for more for jars when the bells rang at four, every jar"
+      }
+    ],
+    "passedOver": 0
+  },
+  "replay-medium-3": {
+    "about": "A fictional recording replayed through the live path (base-t4-medium-3): every window's text and kept words, in order.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "Dear neighbors",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "Dear neighbors, the community",
+        "kept": "",
+        "settled": "Dear"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has been",
+        "kept": "",
+        "settled": "Dear neighbors, the"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday.",
+        "kept": "",
+        "settled": "Dear neighbors, the community garden meeting"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30.",
+        "kept": "",
+        "settled": "Dear neighbors, the community garden meeting has moved to"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library and",
+        "kept": "",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex.",
+        "kept": "",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost space.",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library n x. we will discuss the new compost bins, the",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library the n-x. We will discuss the new compost bins, the watering schedule for the",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins,"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library the n-X. We will discuss the new compost bins, the watering schedule for the summer, and",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan the road.",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer,"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees a little.",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer, and the plan to"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence.",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup.",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence.",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence."
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are too.",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence.",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use fewer",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence.",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use fewer paper ones.",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence.",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use fewer paper ones. 1.",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence.",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use fewer paper"
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use fewer paper ones. Light snacks will be provided.",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use fewer paper ones.",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use fewer paper ones."
+      },
+      {
+        "transcript": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use fewer paper ones. Light snacks will be provided.",
+        "kept": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library annex. We will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use fewer paper ones.",
+        "settled": "Dear neighbors, the community garden meeting has moved to Thursday evening at 6.30 in the library we will discuss the new compost bins, the watering schedule for the summer, and the plan to plan to row of apple trees along the fence. Please bring your own cup, because we are trying to use fewer paper ones. Light snacks will be provided."
+      }
+    ],
+    "passedOver": 0
+  },
+  "replay-pauses-medium-2": {
+    "about": "A fictional recording replayed through the live path (pzsettle-medium-2p): every window's text and kept words, in order.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "the expedition.",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "The expedition left the valley camp.",
+        "kept": "",
+        "settled": "The"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise.",
+        "kept": "",
+        "settled": "The expedition left the valley"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise.",
+        "kept": "",
+        "settled": "The expedition left the valley camp before sunrise."
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise.",
+        "kept": "",
+        "settled": "The expedition left the valley camp before sunrise."
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the route.",
+        "kept": "The expedition left the valley camp before sunrise.",
+        "settled": "The expedition left the valley camp before sunrise."
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while to Moshcan.",
+        "kept": "The expedition left the valley camp before sunrise.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottle.",
+        "kept": "The expedition left the valley camp before sunrise.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the map",
+        "kept": "The expedition left the valley camp before sunrise.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the",
+        "kept": "The expedition left the valley camp before sunrise.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while to Mosh counted the water bottles and pack the maps in",
+        "kept": "The expedition left the valley camp before sunrise.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into a wall.",
+        "kept": "The expedition left the valley camp before sunrise.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch.",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water."
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. To a waterproof pouch.",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch."
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climb",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch."
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, Crosston, Crossed in the middle of the city.",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto a meadow full of yellow fur.",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto To a meadow full of yellow flowers.",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto To a meadow full of"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto To a meadow full of yellow flowers.",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto To a meadow full of yellow flowers."
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto a meadow full of yellow flowers. They reached the",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto To a meadow full of yellow flowers."
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto to a meadow full of yellow flowers. They reached the ridge at midday and",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto to a meadow full of yellow flowers.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto To a meadow full of yellow flowers. They reached"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto to a meadow full of yellow flowers. They reached the ridge at Midday and 8 Sandwiches while the Clouds drew.",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto to a meadow full of yellow flowers.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto To a meadow full of yellow flowers. They reached the ridge at Midday"
+      },
+      {
+        "transcript": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto to a meadow full of yellow flowers. They reached the ridge at midday and 8 Sandwiches while the clouds drifted below them.",
+        "kept": "The expedition left the valley camp before sunrise. Pre-check the ropes while Tomasch counted the water bottles and packed the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto to a meadow full of yellow flowers.",
+        "settled": "The expedition left the valley camp before sunrise. Pre-check the ropes while to mosh-counted the water bottles and pack the maps into the water. To a waterproof pouch. The trail climbed through Pine Forest, crossed a narrow wooden bridge, and opened onto To a meadow full of yellow flowers. They reached the ridge at Midday and 8 Sandwiches while the"
+      }
+    ],
+    "passedOver": 0
+  },
+  "replay-short-2": {
+    "about": "A fictional recording replayed through the live path (base-t4-short-2): every window's text and kept words, in order.",
+    "hold": 1,
+    "run": 2,
+    "updates": [
+      {
+        "transcript": "The Fairy to Pea.",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "The ferry to Pebble Island leaves at",
+        "kept": "",
+        "settled": ""
+      },
+      {
+        "transcript": "The ferry to Pebble Island leaves at 740 from",
+        "kept": "",
+        "settled": "The ferry to Pebble Island leaves"
+      },
+      {
+        "transcript": "The ferry to Pebble Island leaves at 740 from the North Pier.",
+        "kept": "",
+        "settled": "The ferry to Pebble Island leaves at 740"
+      },
+      {
+        "transcript": "The ferry to Pebble Island leaves at 740 from the North Pier, so bring a war",
+        "kept": "",
+        "settled": "The ferry to Pebble Island leaves at 740 from the North"
+      },
+      {
+        "transcript": "The ferry to Pebble Island leaves at 740 from the North Pier, so bring a warm coat and a thermos",
+        "kept": "",
+        "settled": "The ferry to Pebble Island leaves at 740 from the North Pier, so bring"
+      },
+      {
+        "transcript": "The ferry to Pebble Island leaves at 740 from the North Pier, so bring a warm coat and a thermos of tea.",
+        "kept": "",
+        "settled": "The ferry to Pebble Island leaves at 740 from the North Pier, so bring a warm coat and a"
+      }
+    ],
+    "passedOver": 0
+  }
+}

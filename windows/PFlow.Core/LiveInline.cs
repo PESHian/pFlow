@@ -417,7 +417,9 @@ public sealed class LiveInlineSession
     public bool RecheckHeld() { if (HeldBack && field.ReadyToWrite) HeldBack = false; return HeldBack; }
 
     /// Applies the newest transcript. Returns the reason when typing stops now.
-    public LiveStop? UpdateCommitted(string transcript, string committed) => Update(field.AppendOnly ? committed : transcript, committed: field.AppendOnly);
+    public LiveStop? UpdateCommitted(string transcript, string committed) => Update(field.AppendOnly ? settled.Next(transcript, committed) : transcript, committed: field.AppendOnly);
+    /// What an append-only field gets: settled words, never behind the merger's kept words (LiveSettledWords).
+    readonly LiveSettledWords settled = new();
 
     public LiveStop? Update(string transcript, bool committed = false)
     {

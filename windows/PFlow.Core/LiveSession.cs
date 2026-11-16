@@ -5,7 +5,7 @@ namespace PFlow.Core;
 /// never decoded again from the beginning. Same rules as the Mac planner,
 /// except the first window: it comes `FirstSpeechMs` after speech starts, not
 /// after a second of audio, so the first words show sooner (W029 W4a).
-public sealed record LiveWindowPlanner(int MaximumMs = 15_000, int StrideMs = 1_000, int MinimumMs = 1_000, int FirstSpeechMs = 600)
+public sealed record LiveWindowPlanner(int MaximumMs = 15_000, int StrideMs = 700, int MinimumMs = 1_000, int FirstSpeechMs = 600)
 {
     public const int SamplesPerMs = 16;
 
@@ -147,6 +147,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     readonly LiveAudioRing ring = new(ringSeconds);
     readonly WhisperLiveMerger merger = new();
     long lastEndSample;
+    bool settlePause;
     uint nextSequence;
     LiveWindowRequest? inFlight;
     public uint Session { get; } = session;
@@ -191,10 +192,16 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
                 long speech = Math.Max(lastEndSample, ring.Oldest) + at;
                 if (planner.First(ring.Total, speech) is not var (first, last)) return null;
                 (start, end) = (first, last);
+                settlePause = true;
                 late = (end - speech) / LiveWindowPlanner.SamplesPerMs - planner.FirstSpeechMs;
             } else {
                 if (planner.Next(ring.Total, merger.CommittedEndMs, lastEndSample) is not var (from, to)) return null;
-                if (!LiveAudioGate.HasSpeech(ring.Snapshot(lastEndSample, to))) { lastEndSample = to; SilentWindows++; return null; }
+                bool speech = LiveAudioGate.HasSpeech(ring.Snapshot(lastEndSample, to));
+                if (!speech) {
+                    if (!settlePause) { lastEndSample = to; SilentWindows++; return null; }
+                    // One last window across the speech and new quiet lets its last words settle.
+                    settlePause = false;
+                } else settlePause = true;
                 (start, end) = (from, to);
             }
             lastEndSample = end;
@@ -215,7 +222,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     }
 
     /// Applies a finished window. Returns the update to show, or null when the
-    /// result is late, belongs elsewhere, or changes nothing.
+    /// result is late or belongs elsewhere. Repeats still settle words.
     public TranscriptUpdate? Complete(LiveWindowRequest request, IReadOnlyList<WhisperWindowSegment> segments)
     {
         lock (sync) {
@@ -223,7 +230,9 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
             inFlight = null;
             Rest(request, canceled: false);
             if (Closed || Failed) return null;
-            return merger.Apply(request.Window(segments)) ? new TranscriptUpdate(Session.ToString(), request.Sequence, merger.Text, false) { Committed = merger.Committed } : null;
+            // A window that changed nothing is still an update: its repeat is how the newest words settle (LiveSettledWords).
+            merger.Apply(request.Window(segments));
+            return new TranscriptUpdate(Session.ToString(), request.Sequence, merger.Text, false) { Committed = merger.Committed };
         }
     }
 

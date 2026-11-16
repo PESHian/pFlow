@@ -13,6 +13,7 @@ if (args.Length == 2 && args[0] == "--cut-pcm") {
     Console.WriteLine(JsonSerializer.Serialize(cuts)); return;
 }
 if (args.Length >= 1 && args[0] == "--fix030-only") { Fix030Checks.Run(args.ElementAtOrDefault(1)); return; }
+if (args.Contains("--settled-only")) { SettledWordsChecks.Run(); return; }
 if (args.Contains("--w030-only")) { Windows030Checks.Run(); return; }
 if (args.Contains("--capture-only")) { KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
 if (args.Contains("--learn-keys-only")) { HotkeyChecks.Run(); KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
@@ -26,6 +27,7 @@ if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideCh
 if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); return; }
 if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
 Fix030Checks.Run();
+SettledWordsChecks.Run();
 Windows030Checks.Run();
 UpdateChecks.Run();
 if (!args.Contains("--hotkeys-only")) await UpdateChecks.Network();
