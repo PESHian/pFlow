@@ -164,8 +164,12 @@ internal sealed class LiveRecognizer
     {
         string text = session.Close();
         stopping.Cancel();
+        // W031: how loud this microphone is, in dB below full scale (numbers only), to see why strides were skipped as
+        // silent: the take's quiet level ("-" until a second of sound was heard), its loudest 30 ms, and the line speech must be above.
         Diagnostics.Recorder.Event("live.stop", new DiagField("windows", session.Inferences), new DiagField("silentSkipped", session.SilentWindows),
-            new DiagField("tooSlow", session.TooSlow), new DiagField("failed", session.Failed), new DiagField("words", DiagnosticRecorder.Words(text)));
+            new DiagField("tooSlow", session.TooSlow), new DiagField("failed", session.Failed), new DiagField("words", DiagnosticRecorder.Words(text)),
+            new DiagField("quietDb", LiveQuietLevel.Decibels(session.QuietLevel)), new DiagField("loudDb", LiveQuietLevel.Decibels(session.LoudLevel)),
+            new DiagField("gateDb", LiveQuietLevel.Decibels(session.GateLevel)));
         if (loop != null && computingPiece) await loop;
         if (loop != null && await Task.WhenAny(loop, Task.Delay(limit ?? TimeSpan.FromSeconds(3))) != loop) {
             whisper.EndWorker();

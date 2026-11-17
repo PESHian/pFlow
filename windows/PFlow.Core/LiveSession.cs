@@ -28,8 +28,9 @@ public sealed record LiveWindowPlanner(int MaximumMs = 15_000, int StrideMs = 70
 }
 
 /// Skips inference on audio with no speech in it, which is also where Whisper
-/// invents words: speech needs five 30 ms frames louder than RMS 0.01, and it
-/// starts with `RunNeeded` of them in a row.
+/// invents words: speech needs five 30 ms frames louder than the line, and it
+/// starts with `RunNeeded` of them in a row. The line is RMS 0.01 unless the take's
+/// own quiet level says a lower one is safe (LiveQuietLevel).
 public static class LiveAudioGate
 {
     public const int Frame = 480, FramesNeeded = 5;
@@ -40,10 +41,10 @@ public static class LiveAudioGate
     public const float Threshold = 0.01f;
 
     /// A window after the first is worth recognizing: five loud frames anywhere in it.
-    public static bool HasSpeech(ReadOnlySpan<float> samples)
+    public static bool HasSpeech(ReadOnlySpan<float> samples, float threshold = Threshold)
     {
         int heard = 0;
-        for (int start = 0; start < samples.Length; start += Frame) if (Loud(samples, start) && ++heard >= FramesNeeded) return true;
+        for (int start = 0; start < samples.Length; start += Frame) if (Loud(samples, start, threshold) && ++heard >= FramesNeeded) return true;
         return false;
     }
 
@@ -51,11 +52,11 @@ public static class LiveAudioGate
     /// frame of the first run of `RunNeeded` loud frames in a row, once
     /// `FramesNeeded` loud frames were heard from it. Loud frames before that run
     /// (a click, the second tap of a double-tap) are not speech.
-    public static int SpeechStart(ReadOnlySpan<float> samples)
+    public static int SpeechStart(ReadOnlySpan<float> samples, float threshold = Threshold)
     {
         int run = 0, heard = 0, first = -1;
         for (int start = 0; start < samples.Length; start += Frame) {
-            if (!Loud(samples, start)) { run = 0; continue; }
+            if (!Loud(samples, start, threshold)) { run = 0; continue; }
             run++;
             if (first < 0) {
                 if (run < RunNeeded) continue;
@@ -66,13 +67,72 @@ public static class LiveAudioGate
         return -1;
     }
 
-    static bool Loud(ReadOnlySpan<float> samples, int start)
+    static bool Loud(ReadOnlySpan<float> samples, int start, float threshold)
     {
         var frame = samples.Slice(start, Math.Min(Frame, samples.Length - start));
         float sum = 0;
         foreach (float value in frame) sum += value * value;
-        return MathF.Sqrt(sum / frame.Length) > Threshold;
+        return MathF.Sqrt(sum / frame.Length) > threshold;
     }
+}
+
+/// How loud a frame must be to count as speech in this take (W031). The fixed line, RMS 0.01, was set
+/// with loud recordings. A laptop's own microphone can give speech under it: on the owner's Intel laptop
+/// (2026-11-17) 25 spoken words were skipped as silence ten times before the first window, and whole
+/// strides in the middle and at the end of each take. So the line follows the take's own quiet level:
+/// the quietest tenth of the 30 ms frames of the last `seconds`. A frame is loud above 0.01, as before,
+/// or above `Ratio` times that quiet level and above `Minimum`. The line is never above 0.01, so nothing
+/// that counted as speech before stops counting. Frames of exact digital silence (a virtual cable, a
+/// muted device) say nothing about a room and are left out; until `FramesToKnow` frames of sound were
+/// heard (one second, which also covers the start sound) the line stays 0.01.
+public sealed class LiveQuietLevel(int seconds = 20)
+{
+    public const float Ratio = 3f, Minimum = 0.002f, DigitalSilence = 0.00005f;
+    public const int FramesToKnow = 33;
+
+    readonly float[] levels = new float[Math.Max(FramesToKnow, seconds * 16_000 / LiveAudioGate.Frame)];
+    int count, next, filled;
+    double sum;
+    float quiet;
+    bool stale;
+    /// The loudest frame of the take so far.
+    public float Loudest { get; private set; }
+
+    /// 16 kHz mono PCM as it arrives; whole 30 ms frames are counted, the rest waits for the next block.
+    public void Add(ReadOnlySpan<short> pcm)
+    {
+        foreach (short sample in pcm) {
+            float value = sample / 32768f;
+            sum += value * value;
+            if (++filled < LiveAudioGate.Frame) continue;
+            float level = (float)Math.Sqrt(sum / LiveAudioGate.Frame);
+            sum = 0; filled = 0;
+            if (level > Loudest) Loudest = level;
+            if (level <= DigitalSilence) continue;
+            levels[next] = level; next = (next + 1) % levels.Length;
+            if (count < levels.Length) count++;
+            stale = true;
+        }
+    }
+
+    /// The quietest tenth of the frames of sound heard lately, or 0 while too few were heard to say.
+    public float Quiet
+    {
+        get {
+            if (count < FramesToKnow) return 0;
+            if (!stale) return quiet;
+            var sorted = levels.AsSpan(0, count).ToArray();
+            Array.Sort(sorted);
+            stale = false;
+            return quiet = sorted[(count - 1) / 10];
+        }
+    }
+
+    /// The line a frame must be above to count as loud now.
+    public float Threshold => Quiet is > 0 and var room ? Math.Min(LiveAudioGate.Threshold, Math.Max(Minimum, Ratio * room)) : LiveAudioGate.Threshold;
+
+    /// A level in dB below full scale, to one decimal, for the diagnostic report; null for no level.
+    public static double? Decibels(float level) => level > 0 ? Math.Round(20 * Math.Log10(level), 1) : null;
 }
 
 /// The last few seconds of a take, fixed size, so memory never grows with
@@ -145,6 +205,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     bool began;
     readonly LiveWindowPlanner planner = planner ?? new();
     readonly LiveAudioRing ring = new(ringSeconds);
+    readonly LiveQuietLevel quiet = new(ringSeconds);
     readonly WhisperLiveMerger merger = new();
     long lastEndSample;
     bool settlePause;
@@ -162,6 +223,11 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     /// speech started) and before the live loop asked for it, in ms; -1 until then.
     public long FirstWindowLateMs { get; private set; } = -1;
     public int SilentWindows { get; private set; }
+    /// For the diagnostic report (numbers only): the take's quiet level, its loudest 30 ms frame, and the
+    /// line a frame must be above to count as speech now (LiveQuietLevel). RMS, where 1 is full scale.
+    public float QuietLevel { get { lock (sync) return quiet.Quiet; } }
+    public float LoudLevel { get { lock (sync) return quiet.Loudest; } }
+    public float GateLevel { get { lock (sync) return quiet.Threshold; } }
     public int RingCapacity => ring.Capacity;
     public bool Busy { get { lock (sync) return inFlight != null; } }
     public long TotalSamples { get { lock (sync) return ring.Total; } }
@@ -169,7 +235,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     public string Text { get { lock (sync) return merger.Text; } }
 
     /// 16 kHz mono PCM from the recorder thread. Ignored after Close.
-    public void Append(ReadOnlySpan<short> pcm) { lock (sync) if (!Closed) ring.Append(pcm); }
+    public void Append(ReadOnlySpan<short> pcm) { lock (sync) if (!Closed) { ring.Append(pcm); quiet.Add(pcm); } }
 
     /// The next window to recognize, or null when one is already running, the
     /// take is over, there is not enough new audio, or the new audio is silent.
@@ -180,11 +246,13 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
             long now = clock?.Invoke() ?? 0;
             if (now < restUntil) return null;
             long start, end, late = -1;
+            // What counts as loud in this take: 0.01, or lower when the room is quiet (LiveQuietLevel).
+            float gate = quiet.Threshold;
             if (Inferences == 0) {
                 // Before the first window: as soon as speech has gone on for FirstSpeechMs.
                 // A second with no speech counts once as silent, and the search goes on after it.
                 var heard = ring.Snapshot(lastEndSample, ring.Total);
-                int at = LiveAudioGate.SpeechStart(heard);
+                int at = LiveAudioGate.SpeechStart(heard, gate);
                 if (at < 0) {
                     if (heard.Length >= (long)planner.StrideMs * LiveWindowPlanner.SamplesPerMs) { SilentWindows++; lastEndSample = ring.Total; }
                     return null;
@@ -196,7 +264,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
                 late = (end - speech) / LiveWindowPlanner.SamplesPerMs - planner.FirstSpeechMs;
             } else {
                 if (planner.Next(ring.Total, merger.CommittedEndMs, lastEndSample) is not var (from, to)) return null;
-                bool speech = LiveAudioGate.HasSpeech(ring.Snapshot(lastEndSample, to));
+                bool speech = LiveAudioGate.HasSpeech(ring.Snapshot(lastEndSample, to), gate);
                 if (!speech) {
                     if (!settlePause) { lastEndSample = to; SilentWindows++; return null; }
                     // One last window across the speech and new quiet lets its last words settle.
