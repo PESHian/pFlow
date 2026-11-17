@@ -14,7 +14,7 @@ internal static class LandedChecks
     /// field then reads as sent; `SeesLanded` makes it accept the moved words too, as the real field does now.
     sealed class PageField : ILiveTextField
     {
-        public string Value = ""; public TextSpan Caret; public int Moves; public string Adds = ""; public string Behind = "";
+        public string Value = ""; public TextSpan Caret; public int Moves, Drops; public string Adds = ""; public string Behind = "";
         public bool Keys = true, SeesLanded, Sent = true, Stray; public int Writes; bool typed;
         public bool AppendOnly => Keys;
         public string Method => Keys ? "keys" : "range write";
@@ -32,7 +32,7 @@ internal static class LandedChecks
             if (!typed) {
                 typed = true;
                 int moved = 0; while (moved < Moves && moved < tail.Length) moved++;
-                head += tail[..moved] + Adds; tail = Behind + tail[moved..];
+                head += tail[..moved] + Adds; tail = Behind + tail[(moved + Drops)..];
             }
             Value = head + text + tail; Caret = new(head.Length + text.Length, 0);
             return Value == expected && Caret.Start == range.Start + text.Length
@@ -47,6 +47,32 @@ internal static class LandedChecks
 
     public static void Run()
     {
+        foreach (string standin in new[] { "\uFFFC", "\u200E", "\u200C", " " }) {
+            var f = new PageField { Value = standin + new string('s', 107), Caret = new(0, 0), Drops = 1, Adds = "\u200B" };
+            var slot = new LiveInlineSlot(); slot.Begin("replaced", f);
+            string first = standin == " " ? "harbor lantern" : "harbor lights";
+            slot.ReconcileCommitted("replaced", first + " shine", "");
+            var stop = slot.ReconcileCommitted("replaced", first + " shine softly", "");
+            Check("replaced: owner's 108 + 14 reads 122, caret 15", f.Value.Length == 122 && f.Caret == new TextSpan(15, 0));
+            Check("replaced: live typing continues", stop == null);
+            stop = slot.ReconcileCommitted("replaced", first + " shine softly tonight", first + " shine");
+            Check("replaced: next batch follows", stop == null && f.Writes == 2);
+            var final = slot.Finalize("replaced", "Harbor lights shine softly tonight.");
+            Check("replaced: final owns only words at 1", final.Result == LiveFinal.Replace && slot.Selection("replaced") == new OwnedWords(1, first + " shine"));
+        }
+        foreach (string standin in new[] { "Q", "7", ".", "\u00A9", "\uFFFC\uFFFC\uFFFC\uFFFC\uFFFC" }) {
+            Check("replaced: real text or five stand-ins refused", LiveInlineOwnership.Landed("", standin + "tail", "words", "\u200Bwordstail", new(6, 0)) == null);
+        }
+        foreach (string front in new[] { "Q", "\uFFFC" })
+            Check("replaced: non-residue front refused", LiveInlineOwnership.Landed("", "\uFFFC\u200Etail", "words", front + "wordstail", new(6, 0)) == null);
+        Check("replaced: changed tail refused", LiveInlineOwnership.Landed("", "\uFFFCtail", "words", "\u200BwordsTail", new(6, 0)) == null);
+        Check("replaced: changed prefix refused", LiveInlineOwnership.Landed("head", "\uFFFCtail", "words", "Head\u200Bwordstail", new(10, 0)) == null);
+        foreach (bool keys in new[] { false, true }) {
+            var f = new PageField { Value = "\uFFFCtail", Caret = new(0, 0), Drops = 1, Adds = "\u200B", Keys = keys, Sent = !keys, Stray = keys };
+            var slot = new LiveInlineSlot(); slot.Begin("refuse", f);
+            slot.ReconcileCommitted("refuse", "harbor lights", "");
+            Check("replaced: unsent keys or range write refused", slot.ReconcileCommitted("refuse", "harbor lights glow", "") == LiveStop.Uncertain);
+        }
         // Fresh compose, with the owner's lengths and caret positions, fictional words only.
         foreach (string front in new[] { " ", "\u00A0", "\u200E", "Q" }) {
             string first = char.IsWhiteSpace(front[0]) ? "harbor glow" : "harbor sun";
@@ -87,10 +113,16 @@ internal static class LandedChecks
                 var slot = new LiveInlineSlot(); slot.Begin("log", f);
                 slot.ReconcileCommitted("log", "harbor glow", ""); slot.ReconcileCommitted("log", "harbor glow lights", "");
             }
+            var replaced = new PageField { Value = "\uFFFCtail", Caret = new(0, 0), Drops = 1, Adds = "\u200B" };
+            var replacement = new LiveInlineSlot(); replacement.Begin("replacement-log", replaced);
+            replacement.ReconcileCommitted("replacement-log", "harbor lights", ""); replacement.ReconcileCommitted("replacement-log", "harbor lights glow", "");
             var bad = new PageField { Value = "tail", Caret = new(0, 0), Adds = "Q" };
             var stopped = new LiveInlineSlot(); stopped.Begin("stop", bad);
             stopped.ReconcileCommitted("stop", "harbor glow", ""); stopped.ReconcileCommitted("stop", "harbor glow lights", "");
             string report = string.Join("\n", records);
+            Check("replaced diagnostics kinds only", report.Contains("caretBefore=end caretAt=\"object U+FFFC\"")
+                && report.Contains("shape=replaced") && report.Contains("dropped=1 droppedAt=\"object U+FFFC\"")
+                && report.Contains("originalAt=letter") && LiveInlineOwnership.CharacterKind("\uFFFC", 0) == "object U+FFFC");
             Check("moved log names shape and front kinds", report.Contains("shape=moved front=letter") && report.Contains("shape=moved front=\"invisible U+200E\"") && report.Contains("shape=moved front=lineBreak"));
             Check("stop log names kinds without fictional text", report.Contains("readAt=letter expectedAt=letter") && !report.Contains("harbor") && !report.Contains("tail") && !report.Contains("Q"));
         } finally { Diagnostics.Recorder = savedRecorder; }
