@@ -51,6 +51,9 @@ internal sealed class InsertionTarget : IInsertionTarget
     readonly string? blocked;
     /// The end-of-take replace: pFlow's own live words, which the field's selection must still be (Validate).
     OwnedWords? own;
+    /// W031: the field's text and its selection did not fit together even on a second read (FieldRead.Settle), so the
+    /// selection here is cut to the text. Nothing goes over pFlow's own words on such a read.
+    bool cut;
     /// An app UI Automation cannot read (WeakField): read and checked its own way, or pasted unchecked.
     readonly WeakField? weak;
     /// W11: the window is LibreOffice's, and its look for the field could not finish (AtTakeEnd looks once more).
@@ -248,11 +251,24 @@ internal sealed class InsertionTarget : IInsertionTarget
             if (document.GetAttributeValue(TextPattern.IsReadOnlyAttribute) is true) return new(e, "", 0, 0, false, "read-only");
             string text = DocumentText(e, document);
             var prefix = document.Clone(); prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, selections[0], TextPatternRangeEndpoint.Start);
-            var selected = selections[0].GetText(-1); int start = Math.Min(DocumentText(e, prefix).Length, text.Length);
+            var selected = selections[0].GetText(-1);
+            // W031: `document` was asked an attribute, and Chromium can cut such a range short (below). A selection
+            // that does not fit in the text read from it is never cut to fit: the field is read once more from ranges
+            // nothing was asked of (one rule: FieldRead.Settle). A read that fits stays exactly as it was.
+            var first = new FieldRead(text, DocumentText(e, prefix).Length, selected.Length);
+            var (read, again, short_) = FieldRead.Settle(first, () => {
+                try {
+                    var whole = tp.DocumentRange; string all = DocumentText(e, whole);
+                    var head = tp.DocumentRange; head.MoveEndpointByRange(TextPatternRangeEndpoint.End, selections[0], TextPatternRangeEndpoint.Start);
+                    return new FieldRead(all, DocumentText(e, head).Length, selected.Length);
+                } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException or ArgumentException) { return null; }
+            });
+            if (again || short_) InsertionLog.Record("capture: the field read " + first.Text.Length + " chars with its selection at " + first.Before + "+" + first.Selected
+                + (again ? "; read again: " + read.Text.Length + " chars, selection at " + read.Start + "+" + read.Length : "; the second read did not fit either, selection cut to " + read.Start + "+" + read.Length));
             // Read on a fresh range: Chromium shrinks a range it was asked an attribute of to its first character in
             // VS Code's editor, so `document` may now read one letter of the label (W029 FINAL, measured on the VM).
             bool hidden = ShowsLabelOnly(e, () => tp.DocumentRange.GetText(-1));
-            return new(e, text, start, Math.Min(selected.Length, text.Length - start), true, null, hidden: hidden);
+            return new(e, read.Text, read.Start, read.Length, true, null, hidden: hidden) { cut = short_ };
         }
         string refusal = focusable ? "no text pattern" : "disabled or not keyboard-focusable";
         // An app UI Automation cannot read (LibreOffice, Notepad++): its own accessibility or messages, else a
@@ -351,6 +367,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         FieldState.RequireUnchanged(State, now.State);
         // The end-of-take replace: the selection is still exactly pFlow's own words, read back now (as pFlow saw the
         // field while it typed, when it began as an empty editor's placeholder).
+        if (own != null && now.cut) { Log("replace refused: " + FieldRead.CutReason); throw new InvalidOperationException("The field changed. Your text is in History."); }
         if (own?.Mismatch(now.before, now.start, now.length, EmptyEditor) is string mismatch) { Log("replace refused: " + mismatch); throw new InvalidOperationException("The field changed. Your text is in History."); }
     }
     /// The checks last before a key goes out (after the slow reads in Validate), with nothing between them and
@@ -418,6 +435,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         cancel.ThrowIfCancellationRequested();
         var now = Capture();
         if (!SameWindow(now) || !now.runtimeId.SequenceEqual(runtimeId)) throw new InvalidOperationException("Focus changed. Your text is in History.");
+        if (now.cut) { now.Log("replace refused: " + FieldRead.CutReason); throw new InvalidOperationException("The field changed. Your text is in History."); }
         if (!now.readable || now.placeholder || now.weak != null || now.length == 0) throw new InvalidOperationException("The field changed. Your text is in History.");
         // Every check of the delivery (Validate, the last one right before the first key) holds the selection to pFlow's own words.
         now.own = own;
