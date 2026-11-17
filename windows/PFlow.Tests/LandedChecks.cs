@@ -31,7 +31,7 @@ internal static class LandedChecks
             string head = Value[..range.Start], tail = Value[range.Start..], expected = head + text + tail;
             if (!typed) {
                 typed = true;
-                int moved = 0; while (moved < Moves && moved < tail.Length && tail[moved] == '\n') moved++;
+                int moved = 0; while (moved < Moves && moved < tail.Length) moved++;
                 head += tail[..moved] + Adds; tail = Behind + tail[moved..];
             }
             Value = head + text + tail; Caret = new(head.Length + text.Length, 0);
@@ -47,6 +47,53 @@ internal static class LandedChecks
 
     public static void Run()
     {
+        // Fresh compose, with the owner's lengths and caret positions, fictional words only.
+        foreach (string front in new[] { " ", "\u00A0", "\u200E", "Q" }) {
+            string first = char.IsWhiteSpace(front[0]) ? "harbor glow" : "harbor sun";
+            string suffix = char.IsWhiteSpace(front[0]) ? "" : " ";
+            var f = new PageField { Value = front + new string('s', 107), Caret = new(0, 0), Moves = 1 };
+            var slot = new LiveInlineSlot(); slot.Begin("fresh", f);
+            slot.ReconcileCommitted("fresh", first + " lights", "");
+            var stop = slot.ReconcileCommitted("fresh", first + " lights shine", "");
+            Check("fresh compose: 108 plus 11 reads 119 with caret 12", f.Value.Length == 119 && f.Caret == new TextSpan(12, 0));
+            Check("fresh compose: live typing continues", stop == null);
+            stop = slot.ReconcileCommitted("fresh", first + " lights shine softly", first + " lights");
+            Check("fresh compose: next batch follows", stop == null && f.Value == front + first + " lights" + suffix + new string('s', 107));
+            var final = slot.Finalize("fresh", "Harbor glow lights shine softly.");
+            Check("fresh compose: final selects only our words at 1", final.Result == LiveFinal.Replace && slot.Selection("fresh") == new OwnedWords(1, first + " lights"));
+        }
+        const string old = "Qtail", word = "fictional";
+        Check("moved character changed is refused", LiveInlineOwnership.Landed("", old, word, "R" + word + "tail", new(10, 0)) == null);
+        Check("five moved characters are refused", LiveInlineOwnership.Landed("", "abcdeTail", word, "abcde" + word + "Tail", new(14, 0)) == null);
+        Check("moved prefix changed is refused", LiveInlineOwnership.Landed("head", old, word, "HeadQ" + word + "tail", new(14, 0)) == null);
+        Check("surrogate pair cannot split", LiveInlineOwnership.Landed("", "😀tail", word, "\uD83D" + word + "\uDE00tail", new(10, 0)) == null);
+        Check("whole surrogate pair may move", LiveInlineOwnership.Landed("", "😀tail", word, "😀" + word + "tail", new(11, 0)) == 2);
+        Check("diagnostic character kinds", LiveInlineOwnership.CharacterKind("Q", 0) == "letter"
+            && LiveInlineOwnership.CharacterKind("\u200E", 0) == "invisible U+200E"
+            && LiveInlineOwnership.CharacterKind("\n", 0) == "lineBreak"
+            && LiveInlineOwnership.CharacterKind("", 0) == "end");
+        foreach (bool keys in new[] { false, true }) {
+            var f = new PageField { Value = "Qtail", Caret = new(0, 0), Moves = 1, Keys = keys, Sent = !keys, Stray = keys };
+            var slot = new LiveInlineSlot(); slot.Begin("refused", f);
+            slot.ReconcileCommitted("refused", "harbor glow", "");
+            Check("moved text cannot prove a range write or unsent keys", slot.ReconcileCommitted("refused", "harbor glow lights", "") == LiveStop.Uncertain);
+        }
+        var savedRecorder = Diagnostics.Recorder;
+        var recorder = new DiagnosticRecorder(); var records = new List<string>();
+        recorder.Compact = records.Add; recorder.Keeping = true; Diagnostics.Recorder = recorder;
+        try {
+            foreach (string front in new[] { "Q", "\u200E", "\n" }) {
+                var f = new PageField { Value = front + "tail", Caret = new(0, 0), Moves = 1 };
+                var slot = new LiveInlineSlot(); slot.Begin("log", f);
+                slot.ReconcileCommitted("log", "harbor glow", ""); slot.ReconcileCommitted("log", "harbor glow lights", "");
+            }
+            var bad = new PageField { Value = "tail", Caret = new(0, 0), Adds = "Q" };
+            var stopped = new LiveInlineSlot(); stopped.Begin("stop", bad);
+            stopped.ReconcileCommitted("stop", "harbor glow", ""); stopped.ReconcileCommitted("stop", "harbor glow lights", "");
+            string report = string.Join("\n", records);
+            Check("moved log names shape and front kinds", report.Contains("shape=moved front=letter") && report.Contains("shape=moved front=\"invisible U+200E\"") && report.Contains("shape=moved front=lineBreak"));
+            Check("stop log names kinds without fictional text", report.Contains("readAt=letter expectedAt=letter") && !report.Contains("harbor") && !report.Contains("tail") && !report.Contains("Q"));
+        } finally { Diagnostics.Recorder = savedRecorder; }
         // 1. The consult's page (2026-11-12, G1): an empty line under a line of text. UI Automation gives the caret in
         //    front of that line's line break; the typed words land behind it.
         foreach (bool seesLanded in new[] { false, true }) {
