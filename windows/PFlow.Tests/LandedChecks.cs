@@ -15,7 +15,7 @@ internal static class LandedChecks
     sealed class PageField : ILiveTextField
     {
         public string Value = ""; public TextSpan Caret; public int Moves; public string Adds = ""; public string Behind = "";
-        public bool Keys = true, SeesLanded, Sent = true; public int Writes; bool typed;
+        public bool Keys = true, SeesLanded, Sent = true, Stray; public int Writes; bool typed;
         public bool AppendOnly => Keys;
         public string Method => Keys ? "keys" : "range write";
         public string LineBreak => " ";
@@ -25,8 +25,9 @@ internal static class LandedChecks
         public bool Replace(TextSpan range, string text)
         {
             if (range.Length != 0 || Caret != new TextSpan(range.Start, 0)) return false;
-            if (!Sent) return false;
-            Writes++;
+            // `Stray`: no key of pFlow's goes out, yet the very same characters show up in the field (from elsewhere).
+            if (!Sent && !Stray) return false;
+            if (Sent) Writes++;
             string head = Value[..range.Start], tail = Value[range.Start..], expected = head + text + tail;
             if (!typed) {
                 typed = true;
@@ -96,6 +97,8 @@ internal static class LandedChecks
             var f = Greeting(); f.Sent = false;
             Check("no key sent: nothing is taken as landed", First(f, out var slot) == LiveStop.Uncertain && f.Value == "Fictional greeting,\n" && f.Writes == 0);
             Check("and the take ends with nothing of pFlow's to replace", slot.Finalize("t", "Harbor lights.").Result is LiveFinal.NotTyped or LiveFinal.Left);
+            var stray = Greeting(); stray.Sent = false; stray.Stray = true;
+            Check("no key sent, the same words in the field from elsewhere: they are not pFlow's", First(stray, out _) == LiveStop.Uncertain && stray.Value == "Fictional greeting,\n harbor" && stray.Writes == 0);
         }
         {
             // The words must stand in one piece: a line break inside them (the second batch on a new line) is not this.
