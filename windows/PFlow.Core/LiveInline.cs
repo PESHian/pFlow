@@ -173,8 +173,26 @@ public sealed class LiveInlineOwnership
         }
         return [new DiagField("sameApp", state.App == app), new DiagField("sameField", state.Element == LiveFieldState.Target), new DiagField("trusted", state.Trusted), new DiagField("password", state.Secure),
             new DiagField("textRead", state.Value != null), new DiagField("expectedLength", expected.Length), new DiagField("readLength", state.Value?.Length ?? -1), new DiagField("firstDifferenceAt", difference),
+            new DiagField("readAt", CharacterKind(state.Value, difference)), new DiagField("expectedAt", CharacterKind(expected, difference)),
             new DiagField("caretExpected", caret.Start + "+" + caret.Length), new DiagField("caretRead", state.Selection is TextSpan s ? s.Start + "+" + s.Length : "-"),
             new DiagField("ownedLength", Owned.Length), new DiagField("insertAt", Original.Start)];
+    }
+
+    public static string CharacterKind(string? text, int at)
+    {
+        if (text == null || at < 0 || at >= text.Length) return "end";
+        char c = text[at];
+        if (c is '\n' or '\r' or '\u2028' or '\u2029') return "lineBreak";
+        if (c == '\t') return "tab";
+        var kind = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(text, at);
+        if (kind == System.Globalization.UnicodeCategory.Format || c is '\u200B' or '\uFEFF' or '\u2060')
+            return "invisible U+" + char.ConvertToUtf32(text, at).ToString("X4");
+        if (char.IsWhiteSpace(c)) return "space";
+        if (char.IsLetter(text, at)) return "letter";
+        if (char.IsDigit(text, at)) return "digit";
+        if (char.IsPunctuation(text, at)) return "punctuation";
+        if (char.IsSymbol(text, at)) return "symbol";
+        return "other";
     }
 
     /// A position between the two halves of a surrogate pair is not a place text can go.
@@ -246,13 +264,14 @@ public sealed class LiveInlineOwnership
         lastWrite = (expected, caret);
         attempted = written;
         unconfirmedKeys = keysSent;
-        Moved = 0;
+        Moved = 0; MovedShape = "";
         bool here = state.Trusted && state.App == app && state.Element == LiveFieldState.Target && !state.Secure;
         if (accepted && here && ReadBack.Shows(state.Value ?? "", expected) != null && state.Selection == caret) {
             Owned = owned; typedWords = words; Caret = caret;
             return LiveStep.None;
         }
         if (typedWithKeys && keysSent && here && Original.Length == 0 && Landed(before, after, owned, state.Value, state.Selection) is int start) {
+            MovedShape = IsMoved(before, after, owned, state.Value!, start) ? "moved" : "added";
             Moved = start - Original.Start;
             before = state.Value![..start]; after = state.Value[(start + owned.Length)..];
             Original = new TextSpan(start, 0);
@@ -264,6 +283,7 @@ public sealed class LiveInlineOwnership
 
     /// How far the last write's words stand behind where pFlow sent them (Landed), 0 when they stand there.
     public int Moved { get; private set; }
+    public string MovedShape { get; private set; } = "";
     /// The most characters a page may put in front of the words.
     public const int MostMoved = 4;
 
@@ -281,6 +301,8 @@ public sealed class LiveInlineOwnership
     ///     (EditorPlaceholder.IsResidue); a letter, a digit or a space there is somebody's text, never this;
     ///  4. the text behind the caret is what it was, apart from line breaks at its start (the page may have moved
     ///     one in front of the words).
+    /// Alternatively, 1..MostMoved characters already at the start of `after` can stand in front of the words:
+    /// before + after[..k] + owned + after[k..], exactly, without splitting a surrogate pair.
     /// Nothing the person typed can differ, and the words are in the field once, in one piece.
     public static int? Landed(string before, string after, string owned, string? value, TextSpan? selection)
     {
@@ -289,9 +311,18 @@ public sealed class LiveInlineOwnership
         if (moved < 1 || moved > MostMoved) return null;
         if (SplitsCharacter(value, start) || SplitsCharacter(value, caret.Start)) return null;
         if (!string.Equals(value[..before.Length], before, StringComparison.Ordinal)) return null;
+        if (IsMoved(before, after, owned, value, start)) return start;
         for (int index = before.Length; index < start; index++) if (!EditorPlaceholder.IsResidue(value[index])) return null;
         if (ReadBack.Plain(value.Substring(start, owned.Length)) != ReadBack.Plain(owned)) return null;
         return BehindLineBreaks(value[caret.Start..]) == BehindLineBreaks(after) ? start : null;
+    }
+
+    // The existing field prefix moved across the insertion point. All existing text stays exact.
+    static bool IsMoved(string before, string after, string owned, string value, int start)
+    {
+        int count = start - before.Length;
+        return count > 0 && count <= MostMoved && after.Length >= count && !SplitsCharacter(after, count)
+            && value == before + after[..count] + owned + after[count..];
     }
 
     /// A text without the line breaks and invisible characters at its start, line break kinds counted as one.
@@ -589,7 +620,8 @@ public sealed class LiveInlineSession
                 Recorder.Detail("typing.write", new DiagField("stage", stage), new DiagField("method", field.Method), new DiagField("replaces", write.Range.Length), new DiagField("chars", write.Text.Length),
                     new DiagField("accepted", accepted), new DiagField("readBackMatches", matched), new DiagField("ms", Environment.TickCount64 - started));
                 // W031: the page put its own line break in front of the words; typing goes on behind it (numbers only).
-                if (matched && ownership.Moved > 0) Recorder.Event("typing.moved", new DiagField("stage", stage), new DiagField("by", ownership.Moved), new DiagField("insertAt", ownership.Original.Start),
+                if (matched && ownership.Moved > 0) Recorder.Event("typing.moved", new DiagField("stage", stage), new DiagField("by", ownership.Moved), new DiagField("shape", ownership.MovedShape),
+                    new DiagField("front", LiveInlineOwnership.CharacterKind(after.Value, ownership.Original.Start - ownership.Moved)), new DiagField("insertAt", ownership.Original.Start),
                     new DiagField("readLength", after.Value?.Length ?? -1), new DiagField("caretRead", after.Selection is TextSpan moved ? moved.Start + "+" + moved.Length : "-"));
                 if (confirmed is LiveStep.Stopped failed) {
                     Recorder.Event("typing.stop", [new DiagField("reason", failed.Reason.ToString()), new DiagField("stage", stage), new DiagField("writeAccepted", accepted), .. ownership.CompareWritten(after)]);
