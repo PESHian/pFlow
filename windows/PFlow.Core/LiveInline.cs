@@ -100,8 +100,14 @@ public sealed class LiveInlineOwnership
     public const int MaxFieldLength = 100_000;
 
     readonly long app;
-    readonly string before, after;
-    public TextSpan Original { get; }
+    /// The field's text before and behind pFlow's span. They move with the span when a page puts its own line
+    /// break in front of the words (Landed); otherwise they are the take's start.
+    string before, after;
+    /// The field and the caret as they were when the take began. The spaces around pFlow's words are decided from
+    /// these and never change during the take, wherever the words stand.
+    readonly string startValue;
+    readonly TextSpan startSelection;
+    public TextSpan Original { get; private set; }
     public string OriginalSelected { get; }
     /// Exactly what the owned span holds now.
     public string Owned { get; private set; }
@@ -117,6 +123,7 @@ public sealed class LiveInlineOwnership
     LiveInlineOwnership(long app, string value, TextSpan selection)
     {
         this.app = app;
+        startValue = value; startSelection = selection;
         before = value[..selection.Start];
         after = value[selection.End..];
         Original = selection;
@@ -226,8 +233,10 @@ public sealed class LiveInlineOwnership
 
     /// Reports how the write went and what the field shows now. Anything but
     /// the exact expected result ends live typing for the take.
+    /// `typedWithKeys`: the field takes typed characters (a web page): there a write also counts when the page put a
+    /// line break of its own in front of the words (Landed), and pFlow's span moves behind it.
     bool unconfirmedKeys;
-    public LiveStep Confirm(bool accepted, LiveFieldState state, bool keysSent = true)
+    public LiveStep Confirm(bool accepted, LiveFieldState state, bool keysSent = true, bool typedWithKeys = false)
     {
         if (pending is not { } written) return LiveStep.None;
         var (owned, words, caret) = written;
@@ -237,10 +246,61 @@ public sealed class LiveInlineOwnership
         lastWrite = (expected, caret);
         attempted = written;
         unconfirmedKeys = keysSent;
-        if (!accepted || !state.Trusted || state.App != app || state.Element != LiveFieldState.Target || state.Secure
-            || ReadBack.Shows(state.Value ?? "", expected) == null || state.Selection != caret) return Stop(LiveStop.Uncertain);
-        Owned = owned; typedWords = words; Caret = caret;
-        return LiveStep.None;
+        Moved = 0;
+        bool here = state.Trusted && state.App == app && state.Element == LiveFieldState.Target && !state.Secure;
+        if (accepted && here && ReadBack.Shows(state.Value ?? "", expected) != null && state.Selection == caret) {
+            Owned = owned; typedWords = words; Caret = caret;
+            return LiveStep.None;
+        }
+        if (typedWithKeys && keysSent && here && Original.Length == 0 && Landed(before, after, owned, state.Value, state.Selection) is int start) {
+            Moved = start - Original.Start;
+            before = state.Value![..start]; after = state.Value[(start + owned.Length)..];
+            Original = new TextSpan(start, 0);
+            Owned = owned; typedWords = words; Caret = new TextSpan(start + owned.Length, 0);
+            return LiveStep.None;
+        }
+        return Stop(LiveStop.Uncertain);
+    }
+
+    /// How far the last write's words stand behind where pFlow sent them (Landed), 0 when they stand there.
+    public int Moved { get; private set; }
+    /// The most characters a page may put in front of the words.
+    public const int MostMoved = 4;
+
+    /// W031. A web page can put a line break of its own in front of typed words: the caret sat on a line boundary,
+    /// where UI Automation gives the end of one line and the start of the next the same position (measured in Chrome
+    /// on a Gmail-shaped page, 2026-11-12: "the cursor reads one further than expected"; the owner's Gmail,
+    /// 2026-11-17: 320 characters read where 318 were expected, the caret 2 further, the first difference at the
+    /// insert point). The exact rule called that "couldn't check" and ended live typing for the take.
+    ///
+    /// The words did land, behind the page's own characters, when all of this holds; then the result is where the
+    /// words start now, otherwise null:
+    ///  1. the caret is a caret, and `owned` (all of pFlow's words) stands whole right in front of it;
+    ///  2. the text before the insert point is exactly as it was;
+    ///  3. between the two stand 1 to `MostMoved` characters, each a line break or an invisible character
+    ///     (EditorPlaceholder.IsResidue); a letter, a digit or a space there is somebody's text, never this;
+    ///  4. the text behind the caret is what it was, apart from line breaks at its start (the page may have moved
+    ///     one in front of the words).
+    /// Nothing the person typed can differ, and the words are in the field once, in one piece.
+    public static int? Landed(string before, string after, string owned, string? value, TextSpan? selection)
+    {
+        if (value == null || selection is not { Length: 0 } caret || owned.Length == 0 || caret.Start > value.Length) return null;
+        int start = caret.Start - owned.Length, moved = start - before.Length;
+        if (moved < 1 || moved > MostMoved) return null;
+        if (SplitsCharacter(value, start) || SplitsCharacter(value, caret.Start)) return null;
+        if (!string.Equals(value[..before.Length], before, StringComparison.Ordinal)) return null;
+        for (int index = before.Length; index < start; index++) if (!EditorPlaceholder.IsResidue(value[index])) return null;
+        if (ReadBack.Plain(value.Substring(start, owned.Length)) != ReadBack.Plain(owned)) return null;
+        return BehindLineBreaks(value[caret.Start..]) == BehindLineBreaks(after) ? start : null;
+    }
+
+    /// A text without the line breaks and invisible characters at its start, line break kinds counted as one.
+    static string BehindLineBreaks(string text)
+    {
+        string plain = ReadBack.Plain(text);
+        int skip = 0;
+        while (skip < plain.Length && EditorPlaceholder.IsResidue(plain[skip])) skip++;
+        return plain[skip..];
     }
 
     /// An append-only field (typed characters) cannot take back what pFlow typed: when the recognizer
@@ -325,7 +385,7 @@ public sealed class LiveInlineOwnership
     static int Length(string text) => new StringInfo(text).LengthInTextElements;
 
     string Spaced(string words) => words.Length == 0 ? ""
-        : InsertionSpacing.AtCaret(words, before + OriginalSelected + after, Original.Start, Original.Length).Apply(words);
+        : InsertionSpacing.AtCaret(words, startValue, startSelection.Start, startSelection.Length).Apply(words);
 
     /// The smallest replacement from the first differing character to the end
     /// of the owned span, so the caret ends after pFlow's text.
@@ -524,10 +584,13 @@ public sealed class LiveInlineSession
                 bool accepted = field.Replace(write.Range, write.Text);
                 if (accepted && write.Select is TextSpan select) accepted = field.Select(select);
                 var after = field.State();
-                var confirmed = ownership.Confirm(accepted, after, field.LastReplaceSentKeys);
+                var confirmed = ownership.Confirm(accepted, after, field.LastReplaceSentKeys, typedWithKeys: field.AppendOnly);
                 bool matched = confirmed is not LiveStep.Stopped;
                 Recorder.Detail("typing.write", new DiagField("stage", stage), new DiagField("method", field.Method), new DiagField("replaces", write.Range.Length), new DiagField("chars", write.Text.Length),
                     new DiagField("accepted", accepted), new DiagField("readBackMatches", matched), new DiagField("ms", Environment.TickCount64 - started));
+                // W031: the page put its own line break in front of the words; typing goes on behind it (numbers only).
+                if (matched && ownership.Moved > 0) Recorder.Event("typing.moved", new DiagField("stage", stage), new DiagField("by", ownership.Moved), new DiagField("insertAt", ownership.Original.Start),
+                    new DiagField("readLength", after.Value?.Length ?? -1), new DiagField("caretRead", after.Selection is TextSpan moved ? moved.Start + "+" + moved.Length : "-"));
                 if (confirmed is LiveStep.Stopped failed) {
                     Recorder.Event("typing.stop", [new DiagField("reason", failed.Reason.ToString()), new DiagField("stage", stage), new DiagField("writeAccepted", accepted), .. ownership.CompareWritten(after)]);
                     return failed.Reason;

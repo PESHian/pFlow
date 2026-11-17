@@ -135,7 +135,11 @@ internal sealed class LiveKeyField : ILiveTextField
         expectedView = expected; expectedCaret = new TextSpan(range.Start + text.Length, 0);
         if (!SendChecked(Native.UnicodeText(text))) return false;
         var caret = new TextSpan(range.Start + text.Length, 0);
-        return Until(() => Shown() is var shown && shown.Value != null && ReadBack.Shows(shown.Value, expected) != null && shown.Selection == caret, 800 + 15 * text.Length);
+        // W031: the wait also ends once the page shows the new characters behind a line break of its own
+        // (LiveInlineOwnership.Landed); whether that counts is the take's rule (LiveInlineOwnership.Confirm), not this wait's.
+        string head = value[..range.Start], tail = value[range.Start..];
+        return Until(() => Shown() is var shown && shown.Value != null && (ReadBack.Shows(shown.Value, expected) != null && shown.Selection == caret
+            || LiveInlineOwnership.Landed(head, tail, text, shown.Value, shown.Selection) != null), 800 + 15 * text.Length);
     }
 
     /// An empty range: no keys, the caret is already where the last write left it; this only checks.
