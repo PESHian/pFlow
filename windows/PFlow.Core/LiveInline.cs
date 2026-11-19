@@ -116,6 +116,33 @@ public sealed class LiveInlineOwnership
     /// A write was attempted, so the destination may hold pFlow's text.
     public bool Touched { get; private set; }
     string typedWords = "";
+    string asTyped = "";
+    public int RespacedGone { get; private set; }
+    public int RespacedAt { get; private set; }
+
+    bool Observe(LiveFieldState state, string typed, string expected, TextSpan caret)
+    {
+        RespacedGone = 0;
+        if (state.Value is not string read) return false;
+        if (ReadBack.Shows(read, before + expected + after) != null && state.Selection == caret) { Owned = expected; Caret = caret; return true; }
+        if (typed.Length == 0) return false;
+        if (state.Selection is not { Length: 0 } end || read.Length < before.Length + after.Length
+            || !read.StartsWith(before, StringComparison.Ordinal) || !read.EndsWith(after, StringComparison.Ordinal)
+            || end.Start != read.Length - after.Length) return false;
+        string span = read.Substring(before.Length, end.Start - before.Length);
+        if (span == typed) { Owned = span; Caret = end; return true; }
+        int gone = typed.Length - span.Length;
+        if (gone is < 1 or > 2) return false;
+        int j = 0, first = -1;
+        for (int i = 0; i < typed.Length; i++) {
+            if (j < span.Length && typed[i] == span[j]) { j++; continue; }
+            if (i == 0 || i == typed.Length - 1 || !char.IsWhiteSpace(typed[i])
+                || char.IsWhiteSpace(typed[i - 1]) || char.IsWhiteSpace(typed[i + 1])) return false;
+            if (first < 0) first = before.Length + j;
+        }
+        if (j != span.Length) return false;
+        Owned = span; Caret = end; RespacedGone = gone; RespacedAt = first; return true;
+    }
     string? previous;
     (string Owned, string Words, TextSpan Caret)? attempted;
     (string Owned, string Words, TextSpan Caret)? pending;
@@ -205,10 +232,12 @@ public sealed class LiveInlineOwnership
     /// The first reason the destination is no longer exactly as pFlow left it.
     public LiveStop? Check(LiveFieldState state)
     {
+        RespacedGone = 0;
         if (!state.Trusted) return LiveStop.Permission;
         if (state.App != app) return LiveStop.App;
         if (state.Element != LiveFieldState.Target) return LiveStop.Focus;
         if (state.Secure) return LiveStop.Secure;
+        if (Observe(state, asTyped, Owned, Caret)) return null;
         if (state.Value == null || ReadBack.Shows(state.Value, ExpectedValue) == null) return LiveStop.Text;
         if (state.Selection != Caret) return LiveStop.Caret;
         return null;
@@ -226,7 +255,7 @@ public sealed class LiveInlineOwnership
         // so a recognizer that hesitates over its last word causes no flicker.
         if (Length(words) <= Length(typedWords) && LiveStableText.StartsWithWholeWords(spoken, typedWords)) return LiveStep.None;
         if (words.Length == 0 && !Touched) return LiveStep.None;
-        return Plan(words, Spaced(words));
+        return Plan(words, Spaced(words), preserveRead: true);
     }
 
     /// The finished, cleaned text replaces the owned span once.
@@ -265,10 +294,12 @@ public sealed class LiveInlineOwnership
         lastWrite = (expected, caret);
         attempted = written;
         unconfirmedKeys = keysSent;
+        RespacedGone = 0;
         Moved = 0; MovedShape = ""; Dropped = 0; DroppedAt = "end";
         bool here = state.Trusted && state.App == app && state.Element == LiveFieldState.Target && !state.Secure;
-        if (accepted && here && ReadBack.Shows(state.Value ?? "", expected) != null && state.Selection == caret) {
-            Owned = owned; typedWords = words; Caret = caret;
+        if (here && (accepted || typedWithKeys && keysSent) && Observe(state, Spaced(words), owned, caret)
+            && (accepted || RespacedGone > 0)) {
+            asTyped = Spaced(words); typedWords = words;
             return LiveStep.None;
         }
         if (typedWithKeys && keysSent && here && Original.Length == 0 && Landed(before, after, owned, state.Value, state.Selection) is int start) {
@@ -281,7 +312,7 @@ public sealed class LiveInlineOwnership
             Moved = start - Original.Start;
             before = state.Value![..start]; after = state.Value[(start + owned.Length)..];
             Original = new TextSpan(start, 0);
-            Owned = owned; typedWords = words; Caret = new TextSpan(start + owned.Length, 0);
+            Owned = owned; asTyped = Spaced(words); typedWords = words; Caret = new TextSpan(start + owned.Length, 0);
             return LiveStep.None;
         }
         return Stop(LiveStop.Uncertain);
@@ -366,6 +397,7 @@ public sealed class LiveInlineOwnership
     public bool PageRewritten { get; private set; }
     public TextSpan? OwnSpan(LiveFieldState state, bool personActed = true)
     {
+        if (Stopped == null && pending == null) Check(state);
         // A late read can prove either the attempted write or the last confirmed state.
         if (Stopped == LiveStop.Uncertain && state.Trusted && !state.Secure && state.App == app && state.Element == LiveFieldState.Target) {
             if (attempted is { } write && state.Selection == write.Caret && ReadBack.Shows(state.Value ?? "", before + write.Owned + after) != null) {
@@ -442,9 +474,11 @@ public sealed class LiveInlineOwnership
 
     /// The smallest replacement from the first differing character to the end
     /// of the owned span, so the caret ends after pFlow's text.
-    LiveStep Plan(string words, string target)
+    LiveStep Plan(string words, string target, bool preserveRead = false)
     {
         if (string.Equals(Owned, target, StringComparison.Ordinal)) return LiveStep.None;
+        if (preserveRead && asTyped.Length > 0 && Owned != asTyped && target.StartsWith(asTyped, StringComparison.Ordinal))
+            target = Owned + target[asTyped.Length..];
         string[] old = LiveStableText.Characters(Owned), now = LiveStableText.Characters(target);
         int shared = 0, units = 0;
         while (shared < old.Length && shared < now.Length && old[shared] == now[shared]) { units += old[shared].Length; shared++; }
@@ -467,6 +501,7 @@ public interface ILiveTextField
     /// operation, never with keys or the clipboard.
     bool Replace(TextSpan range, string text);
     bool LastReplaceSentKeys => true;
+    string LineStart(int position) => "unknown";
     bool Select(TextSpan range);
     bool Select(TextSpan range, bool requireQuiet) => (!requireQuiet || !PersonActedDuringTake()) && Select(range);
     /// The line break the field stores: "\r\n" for an edit control, "\r" for rich edit.
@@ -572,6 +607,7 @@ public sealed class LiveInlineSession
                 Recorder.Event("typing.final", new DiagField("result", "left"), new DiagField("stop", reason.ToString()), new DiagField("mode", "replace own words"));
                 return (LiveFinal.Left, reason);
             }
+            Respaced("final");
             if (ownership.Finished(text.Replace("\r\n", "\n").Replace('\r', '\n'))) { Recorder.Event("typing.final", new DiagField("result", "Applied"), new DiagField("mode", "typed words are the finished text")); return (LiveFinal.Applied, null); }
             // pFlow's own words, selected without a key and read back; the caller types or pastes the finished text over them.
             if (!field.Select(span, ownership.PageRewritten)) {
@@ -628,11 +664,21 @@ public sealed class LiveInlineSession
     /// so what is read back can be compared exactly.
     string LineBreaks(string text) => LiveInlineText.LineBreaks(text, field.LineBreak);
 
+    DiagField[] StopLine(LiveStop reason, LiveFieldState state, DiagField[] comparison) => reason != LiveStop.Text ? []
+        : [new DiagField("lineStart", field.LineStart((int)comparison.First(x => x.Key == "firstDifferenceAt").Value!))];
+
+    void Respaced(string stage)
+    {
+        if (ownership.RespacedGone > 0) Recorder.Event("typing.respaced", new DiagField("stage", stage == "cancel" ? "final" : stage), new DiagField("gone", ownership.RespacedGone),
+            new DiagField("at", ownership.RespacedAt), new DiagField("lineStart", field.LineStart(ownership.RespacedAt)));
+    }
+
     LiveStop? Perform(LiveStep step, LiveFieldState before, string stage)
     {
+        Respaced(stage);
         switch (step) {
             case LiveStep.Stopped stopped:
-                Recorder.Event("typing.stop", [new DiagField("reason", stopped.Reason.ToString()), new DiagField("stage", stage), .. ownership.Compare(before)]);
+                Recorder.Event("typing.stop", [new DiagField("reason", stopped.Reason.ToString()), new DiagField("stage", stage), .. ownership.Compare(before), .. StopLine(stopped.Reason, before, ownership.Compare(before))]);
                 return stopped.Reason;
             case LiveStep.Write write:
                 long started = Environment.TickCount64;
@@ -641,6 +687,7 @@ public sealed class LiveInlineSession
                 var after = field.State();
                 var confirmed = ownership.Confirm(accepted, after, field.LastReplaceSentKeys, typedWithKeys: field.AppendOnly);
                 bool matched = confirmed is not LiveStep.Stopped;
+                if (matched) Respaced("confirm");
                 Recorder.Detail("typing.write", new DiagField("stage", stage), new DiagField("method", field.Method), new DiagField("replaces", write.Range.Length), new DiagField("chars", write.Text.Length),
                     new DiagField("accepted", accepted), new DiagField("readBackMatches", matched), new DiagField("ms", Environment.TickCount64 - started));
                 // W031: the page put its own line break in front of the words; typing goes on behind it (numbers only).
@@ -648,7 +695,7 @@ public sealed class LiveInlineSession
                     new DiagField("front", LiveInlineOwnership.CharacterKind(after.Value, ownership.Original.Start - ownership.Moved)), new DiagField("insertAt", ownership.Original.Start), new DiagField("dropped", ownership.Dropped), new DiagField("droppedAt", ownership.DroppedAt),
                     new DiagField("readLength", after.Value?.Length ?? -1), new DiagField("caretRead", after.Selection is TextSpan moved ? moved.Start + "+" + moved.Length : "-"));
                 if (confirmed is LiveStep.Stopped failed) {
-                    Recorder.Event("typing.stop", [new DiagField("reason", failed.Reason.ToString()), new DiagField("stage", stage), new DiagField("writeAccepted", accepted), .. ownership.CompareWritten(after)]);
+                    Recorder.Event("typing.stop", [new DiagField("reason", failed.Reason.ToString()), new DiagField("stage", stage), new DiagField("writeAccepted", accepted), .. ownership.CompareWritten(after), .. StopLine(failed.Reason, after, ownership.CompareWritten(after))]);
                     return failed.Reason;
                 }
                 return null;

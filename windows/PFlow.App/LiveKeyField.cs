@@ -84,6 +84,18 @@ internal sealed class LiveKeyField : ILiveTextField
         return false;
     }
 
+    public string LineStart(int position)
+    {
+        try {
+            var document = ((TextPattern)element.GetCurrentPattern(TextPattern.Pattern)).DocumentRange;
+            var point = document.Clone();
+            point.MoveEndpointByRange(TextPatternRangeEndpoint.End, point, TextPatternRangeEndpoint.Start);
+            if (point.Move(TextUnit.Character, position) != position) return "unknown";
+            var line = point.Clone(); line.ExpandToEnclosingUnit(TextUnit.Line);
+            return point.CompareEndpoints(TextPatternRangeEndpoint.Start, line, TextPatternRangeEndpoint.Start) == 0 ? "yes" : "no";
+        } catch { return "unknown"; }
+    }
+
     public LiveFieldState State()
     {
         IntPtr front = Native.GetForegroundWindow(); Native.GetWindowThreadProcessId(front, out uint app);
