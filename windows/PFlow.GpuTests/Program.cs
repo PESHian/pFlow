@@ -15,6 +15,7 @@ try {
         if (failure == "mismatch") gpuWorker.Text = "wrong check words";
         if (failure == "slower") gpuWorker.Delay = 80;
         service.Prepare(); await service.Prepared;
+        Check(gpuWorker.CheckPath == null || !File.Exists(gpuWorker.CheckPath), failure + " fictional check file cleaned up");
         int before = gpuWorker.Runs;
         if (failure == "run") gpuWorker.Fail = true;
         if (failure == "slow") gpuWorker.Delay = 2500;
@@ -60,8 +61,13 @@ try {
 namespace PFlow.Windows {
     internal readonly record struct SpeechMetrics(double RecognitionMs = 0);
     internal sealed class FakeWorker(int delay) : IFinalWorker {
-        internal int Delay = delay, Runs; internal bool Fail, Disposed; internal string Text = "fictional words";
+        internal int Delay = delay, Runs; internal bool Fail, Disposed; internal string Text = "fictional words"; internal string? CheckPath;
         public async Task<(string Text, SpeechMetrics Metrics)> Run(string audio, string language, string prompt, CancellationToken cancel, float[]? samples) {
+            if (samples != null) throw new Exception("Check must use the same whole-file mode as finished text.");
+            if (audio != "fictional.wav") {
+                CheckPath = audio; using var file = new BinaryReader(File.OpenRead(audio));
+                if (new string(file.ReadChars(4)) != "RIFF" || file.ReadInt32() != 32036 || new string(file.ReadChars(8)) != "WAVEfmt ") throw new Exception("Invalid built-in check WAV");
+            }
             Runs++; if (Fail) throw new IOException("injected run failure"); await Task.Delay(Delay, cancel); return (Text, new(Delay));
         }
         public void Dispose() => Disposed = true;
