@@ -57,21 +57,25 @@ try {
     }
     async Task Regression(int finding) {
         string path = Path.Combine(folder, "review-" + finding);
+        if (finding == 5) File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new GpuFinal.Verdict("v1|review-device", true, 40, 1)));
         FakeWorker? current = null; int cpus = 0; int identities = 0;
         TaskCompletionSource entered = new();
         async Task<IFinalWorker> Start(bool gpu, CancellationToken token) {
             if (!gpu) { cpus++; return new FakeWorker(40); }
-            if (finding == 1 && identities == 1) { entered.TrySetResult(); await Task.Delay(10000, token); }
+            if (finding is 1 or 5 && identities == 1) {
+                entered.TrySetResult();
+                try { await Task.Delay(10000, token); } catch (OperationCanceledException) { throw new IOException("canceled worker pipe closed"); }
+            }
             return current = new FakeWorker(1);
         }
         GpuFinal New() => new(Start, _ => { identities++; return Task.FromResult("review-device"); }, new float[16000], path, "v1", _ => { });
         await using (var service = New()) {
             service.Prepare();
-            if (finding == 1) {
+            if (finding is 1 or 5) {
                 await entered.Task; service.TakeStarted(); await service.Prepared;
                 service.Prepare(); Check(identities == 1, "review 1 no preparation during take");
                 service.TakeEnded(); await service.Prepared;
-                Check((await service.TryRun("fictional.wav", "en", "", 1, default)) != null, "review 1 interrupted calibration retries at idle");
+                Check((await service.TryRun("fictional.wav", "en", "", 1, default)) != null, "review " + finding + " interrupted preparation retries at idle");
                 return;
             }
             await service.Prepared;
@@ -109,7 +113,7 @@ try {
         }
     }
     if (args.Length > 0) { await Regression(int.Parse(args[0])); }
-    else for (int finding = 1; finding <= 4; finding++) await Regression(finding);
+    else for (int finding = 1; finding <= 5; finding++) await Regression(finding);
     Console.WriteLine($"{checks} checks passed");
 } finally { Directory.Delete(folder, true); }
 
