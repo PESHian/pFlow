@@ -41,6 +41,13 @@ internal static class RespacedChecks
             var test = Begin(out _, out _); string value = "\u200B" + bad + tail;
             Check("changed words refused", test.Check(State(value, 1 + bad.Length)) != null);
         }
+        {
+            var test = LiveInlineOwnership.Begin(State("", 0), true, out _)!;
+            var write = (LiveStep.Write)test.Update("harbor lights glow", State("", 0), committed: true);
+            test.Confirm(true, State(write.Text, write.Text.Length));
+            string value = write.Text.Remove(3, 1);
+            Check("letter removed between letters stops live typing", test.Check(State(value, value.Length)) != null);
+        }
         foreach (int kind in new[] { 0, 1, 2 }) {
             var test = Begin(out _, out _); var state = State(read, 299);
             state = kind switch { 0 => state with { Value = "X" + read[1..] }, 1 => state with { Value = read[..^1] + "X" }, _ => state with { Selection = new TextSpan(298, 0) } };

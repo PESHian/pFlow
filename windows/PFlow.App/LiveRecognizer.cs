@@ -13,7 +13,7 @@ internal sealed class LiveRecognizer
     readonly Action onFailure;
     readonly Action? onTooSlow;
     readonly TimeSpan windowLimit;
-    internal static bool RecognizePieces { get; set; } = false;
+    internal static bool RecognizePieces { get; set; } = true;
     readonly FinishedPiecePlanner pieces = new();
     readonly object pieceSync = new();
     readonly List<(FinishedPiece Piece, string Text)> completedPieces = [];
@@ -95,8 +95,10 @@ internal sealed class LiveRecognizer
         try {
             while (!stopping.IsCancellationRequested) {
                 await Task.Delay(tick, stopping.Token);
-                if (vocabulary != null && await NextPiece(takeCancel)) continue;
-                if (!liveEnabled || session.Next() is not { } request) continue;
+                if (!liveEnabled || session.Next() is not { } request) {
+                    if (vocabulary != null) await NextPiece(takeCancel);
+                    continue;
+                }
                 IReadOnlyList<WhisperWindowSegment>? segments;
                 // A window that outlives the limit is canceled (the worker keeps its warm model) and counts as slow.
                 using var window = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
@@ -117,6 +119,7 @@ internal sealed class LiveRecognizer
                         new DiagField("floorMs", LiveSession.SlowWindowFloorMs), new DiagField("windowLimitMs", (long)windowLimit.TotalMilliseconds));
                     onTooSlow?.Invoke();
                 }
+                if (vocabulary != null && !stopping.IsCancellationRequested) await NextPiece(takeCancel);
             }
         } catch (OperationCanceledException) { }
         catch (Exception error) {

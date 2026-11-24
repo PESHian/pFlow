@@ -64,13 +64,13 @@ internal static class Windows030Checks
             var planner = new FinishedPiecePlanner();
             short[] speech = Enumerable.Repeat((short)10000, 16000 * 8).ToArray();
             planner.Append(speech); Check("eight seconds of speech alone is not cut", planner.Next() == null);
-            planner.Append(new short[7999]); Check("pause shorter than half a second is not cut", planner.Next() == null);
+            planner.Append(new short[23999]); Check("pause shorter than one and a one and a half seconds is not cut", planner.Next() == null);
             planner.Append(new short[1]);
-            Check("half second pause waits for speech", planner.Next() == null);
+            Check("one and a half second pause waits for speech", planner.Next() == null);
             planner.Append(Enumerable.Repeat((short)10000, 1600).ToArray()); var first = planner.Next();
-            Check("speech after half second pause closes the piece", first is { Start: 0 } && first.End == 136000);
-            planner.Append(new short[] { 12345 }); var tail = planner.Tail(137601);
-            Check("tail keeps last sample exactly once", tail is { Start: 136000 } && tail.Samples.Length == 1601 && tail.Samples[^1] == 12345 / 32768f);
+            Check("speech after one and a half second pause closes the piece", first is { Start: 0 } && first.End == 152000);
+            planner.Append(new short[] { 12345 }); var tail = planner.Tail(153601);
+            Check("tail keeps last sample exactly once", tail is { Start: 152000 } && tail.Samples.Length == 1601 && tail.Samples[^1] == 12345 / 32768f);
             Check("a recording cut before a closed piece falls back", planner.Tail(100) == null);
         }
         {
@@ -84,6 +84,18 @@ internal static class Windows030Checks
             Check("forced cut picks quietest block in last five seconds", first?.End == 22 * 16000 + 1600);
             var tail = planner.Tail(pcm.Length);
             Check("forced pieces partition every sample", first != null && tail != null && first.End == tail.Start && first.Samples.Length + tail.Samples.Length == pcm.Length);
+        }
+        foreach (int pauseMs in new[] { 500, 700, 1000, 1400, 1500 }) {
+            var planner = new FinishedPiecePlanner();
+            planner.Append(Enumerable.Repeat((short)10000, 10 * 16000).ToArray());
+            planner.Append(Enumerable.Range(0, pauseMs * 16).Select(i => (short)(i % 2 == 0 ? 49 : -49)).ToArray());
+            planner.Append(Enumerable.Repeat((short)10000, 1600).ToArray());
+            Check("noisy mid-sentence pause threshold " + pauseMs, (planner.Next() != null) == (pauseMs >= 1500));
+        }
+        {
+            var planner = new FinishedPiecePlanner();
+            planner.Append(new short[25 * 16000]);
+            Check("maximum also cuts sustained quiet", planner.Next() != null);
         }
         {
             byte[] frame = LiveWorkerProtocol.EncodePiece("en", "harbor", [0.5f, -0.5f]);

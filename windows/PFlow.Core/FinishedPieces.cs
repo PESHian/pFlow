@@ -25,8 +25,8 @@ public sealed class FinishedPiecePlanner
             double energy = Energy(analyzed); analyzed += Block;
             int pause = quiet;
             quiet = energy < 0.000004 ? quiet + Block : 0;
-            int cut = quiet == 0 && analyzed - Block >= Minimum && pause >= Rate / 2 ? analyzed - Block : 0;
-            if (analyzed >= Maximum && cut == 0 && quiet == 0) {
+            int cut = quiet == 0 && analyzed - Block >= Minimum && pause >= 3 * Rate / 2 ? analyzed - Block : 0;
+            if (analyzed >= Maximum && cut == 0) {
                 cut = analyzed - 5 * Rate + Block; double lowest = double.MaxValue;
                 for (int at = analyzed - 5 * Rate; at + Block <= analyzed; at += Block) {
                     double candidate = Energy(at);
