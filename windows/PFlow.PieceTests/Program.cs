@@ -8,7 +8,7 @@ using PFlow.Windows;
 static class Program
 {
     static void Check(string name, bool value) { if (!value) throw new Exception("FAIL: " + name); Console.WriteLine("PASS: " + name); }
-    static byte[] Audio(int samples) => MemoryMarshal.AsBytes(Enumerable.Repeat((short)10000, samples).ToArray().AsSpan()).ToArray();
+    static byte[] Audio(int samples, short level = 10000) => MemoryMarshal.AsBytes(Enumerable.Repeat(level, samples).ToArray().AsSpan()).ToArray();
     static LiveRecognizer Make(Whisper worker, bool live = false, CancellationToken cancel = default) =>
         new(1, worker, "en", _ => { }, () => { }, tick: TimeSpan.FromMilliseconds(1), vocabulary: [], liveEnabled: live, takeCancel: cancel);
     static void ClosedPiece(LiveRecognizer live) {
@@ -21,6 +21,15 @@ static class Program
     static async Task Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "--replay") { await Replay(args); return; }
+        if (args.Length == 2 && args[0] == "--gates") {
+            byte[] audio = ReadWave(args[1]); var planner = new FinishedPiecePlanner(); int count = 0;
+            for (int at = 0; at < audio.Length; at += 3200) {
+                planner.Append(MemoryMarshal.Cast<byte, short>(audio.AsSpan(at, Math.Min(3200, audio.Length - at))));
+                while (planner.Next() is { } piece) { Check("timed piece takes unchanged loud path " + ++count, LiveAudioGate.HasSpeech(piece.Samples)); }
+            }
+            var tail = planner.Tail(audio.Length / 2)!;
+            Check("timed tail takes unchanged loud path", LiveAudioGate.HasSpeech(tail.Samples)); return;
+        }
         Check("pieces enabled by default", LiveRecognizer.RecognizePieces);
         {
             using var worker = new Whisper(); var live = Make(worker); live.Append(Audio(160000));
@@ -30,6 +39,13 @@ static class Program
             using var worker = new Whisper(); var live = Make(worker); ClosedPiece(live);
             Check("piece and tail once in order", await live.FinishedText(187200, default) == "Piece1. Piece2." && worker.Calls.SequenceEqual(new[] { "piece", "piece" }));
             Check("sample partition", worker.PieceSizes.SequenceEqual(new[] { 184000, 3200 }) && worker.MaximumConcurrent == 1);
+        }
+        foreach (bool quietFirst in new[] { true, false }) {
+            using var worker = new Whisper(); var live = Make(worker);
+            live.Append(Audio(10 * 16000, quietFirst ? (short)200 : (short)10000));
+            live.Append(new byte[3 * 16000]);
+            live.Append(Audio(3200, quietFirst ? (short)10000 : (short)200));
+            Check("quiet speech never discarded " + quietFirst, await live.FinishedText(187200, default) == null && !live.UsedPieces);
         }
         {
             using var worker = new Whisper { FailPiece = true }; var live = Make(worker); ClosedPiece(live);
