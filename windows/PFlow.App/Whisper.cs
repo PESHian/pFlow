@@ -8,6 +8,7 @@ internal sealed class Whisper : IAsyncDisposable
     readonly SemaphoreSlim modelLock = new(1);
     readonly CancellationTokenSource lifetime = new();
     SpeechWorker? worker;
+    GpuFinal? gpu;
     internal SpeechMetrics LastMetrics { get; private set; }
     internal int? WorkerId => worker?.Id;
     internal int WorkerStartHeartbeats => worker?.StartHeartbeats ?? 0;
@@ -112,15 +113,39 @@ internal sealed class Whisper : IAsyncDisposable
             throw;
         }
     }
+    void PrepareGpu()
+    {
+        string executable = System.IO.Path.Combine(assets, "engine", "pflow-whisper-vulkan.exe");
+        if (gpu != null || RuntimeInformation.ProcessArchitecture != Architecture.X64 || !File.Exists(executable)) return;
+        using var resource = typeof(Whisper).Assembly.GetManifestResourceStream("pFlow.Assets.GpuCheck.pcm");
+        if (resource == null) { InsertionLog.Record("GPU self-check clip missing; using CPU"); return; }
+        using var data = new MemoryStream(); resource.CopyTo(data); byte[] pcm = data.ToArray();
+        var samples = new float[pcm.Length / 2];
+        for (int i = 0; i < samples.Length; i++) samples[i] = BitConverter.ToInt16(pcm, i * 2) / 32768f;
+        gpu = new GpuFinal(async (accelerated, token) => await SpeechWorker.Start(accelerated ? executable : Executable, ModelPath, null, token),
+            async token => {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                using var process = Process.Start(new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true, Arguments = "--device-info" }) ?? throw new IOException("GPU check could not start.");
+                using var kill = timeout.Token.Register(() => { try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { } });
+                var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+                string identity = await process.StandardOutput.ReadToEndAsync(timeout.Token); await process.WaitForExitAsync(timeout.Token); await errors;
+                if (process.ExitCode != 0 || string.IsNullOrWhiteSpace(identity)) throw new IOException("No Vulkan device.");
+                return identity.Trim().Replace('\n', ';').Replace('\r', ' ');
+            }, samples, System.IO.Path.Combine(root, "gpu-choice.json"), typeof(Whisper).Assembly.GetName().Version!.ToString(), InsertionLog.Record);
+        gpu.Prepare();
+    }
     internal async Task Prewarm(CancellationToken cancel = default)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token);
         await modelLock.WaitAsync(linked.Token);
         try { if (FilesPresent) await EnsureWorker(linked.Token); }
         finally { modelLock.Release(); }
+        PrepareGpu();
     }
     public async Task<string> Transcribe(string audio, string language, IEnumerable<string> vocabulary, CancellationToken cancel)
     {
+        gpu?.TakeStarted();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token); cancel = linked.Token;
         if (!File.Exists(Executable)) throw new FileNotFoundException("The Windows speech engine is missing. Install a complete pFlow package.");
         await modelLock.WaitAsync(cancel);
@@ -143,7 +168,10 @@ internal sealed class Whisper : IAsyncDisposable
         bool reused = worker != null && !worker.Exited; var watch = Stopwatch.StartNew();
         LastMetrics = default; await EnsureWorker(cancel); double initialization = watch.Elapsed.TotalMilliseconds;
         var terms = string.Join(", ", vocabulary.Where(x => !string.IsNullOrWhiteSpace(x))).Trim();
-        var result = await worker!.Transcribe(audio, language, terms[..Math.Min(terms.Length, 2000)], cancel);
+        string prompt = terms[..Math.Min(terms.Length, 2000)];
+        double seconds = Math.Max(0, (new FileInfo(audio).Length - 44) / 32000.0);
+        var result = await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null))
+            ?? await worker!.Transcribe(audio, language, prompt, cancel);
         LastMetrics = result.Metrics with { Reused = reused, InitializationMs = initialization };
         string text = result.Text.Trim();
         if (string.IsNullOrWhiteSpace(text)) throw new IOException("No speech was found. Check the microphone and try again.");
@@ -174,6 +202,7 @@ internal sealed class Whisper : IAsyncDisposable
     /// prewarm), so the caller's speed judgement and time limit cover the recognition only.
     internal async Task<IReadOnlyList<WhisperWindowSegment>?> RecognizeLive(LiveWindowRequest request, string language, CancellationToken cancel, Action? started = null)
     {
+        gpu?.TakeStarted();
         using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token)) {
             try { await modelLock.WaitAsync(waiting.Token); } catch (OperationCanceledException) { return null; }
         }
@@ -200,6 +229,6 @@ internal sealed class Whisper : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         lifetime.Cancel(); await modelLock.WaitAsync();
-        try { ResetWorker(); } finally { modelLock.Release(); }
+        try { if (gpu != null) await gpu.DisposeAsync(); ResetWorker(); } finally { modelLock.Release(); }
     }
 }
