@@ -25,26 +25,44 @@ internal sealed class GpuFinal : IAsyncDisposable
     CancellationTokenSource? checking;
     Task? preparation;
     volatile IFinalWorker? ready;
+    readonly object state = new();
+    int failureSessions;
+    bool emptyResult;
     double cpuMs;
     volatile bool stopped, takeStarted;
     string? key;
-    internal sealed record Verdict(string Key, bool Gpu, double CpuMs, double GpuMs);
+    internal sealed record Verdict(string Key, bool Gpu, double CpuMs, double GpuMs, int FailureSessions = 0);
     internal GpuFinal(Func<bool, CancellationToken, Task<IFinalWorker>> start,
         Func<CancellationToken, Task<string>> identity, float[] clip, string cachePath, string version, Action<string> log)
     { this.start = start; this.identity = identity; this.clip = clip; this.cachePath = cachePath; this.version = version; this.log = log; }
 
     internal void Prepare()
     {
-        if (preparation != null || stopped || takeStarted) return;
-        checking = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        if (takeStarted) checking.Cancel();
-        preparation = Check(checking.Token);
+        lock (state) {
+            if (preparation is { IsCompleted: false } || ready != null || stopped || takeStarted || lifetime.IsCancellationRequested) return;
+            checking?.Dispose();
+            checking = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            preparation = Check(checking.Token);
+        }
     }
     internal void TakeStarted()
     {
-        // Check publishes its worker before finishing. A complete preparation remains usable.
-        if (ready == null) takeStarted = true;
-        if (ready == null && preparation is { IsCompleted: false }) checking?.Cancel();
+        lock (state) {
+            takeStarted = true;
+            if (ready == null) checking?.Cancel();
+        }
+    }
+    internal void TakeEnded()
+    {
+        lock (state) {
+            takeStarted = false;
+            _ = ResumeWhenIdle(preparation ?? Task.CompletedTask);
+        }
+    }
+    async Task ResumeWhenIdle(Task pending)
+    {
+        await pending;
+        Prepare();
     }
     void Save(Verdict verdict)
     {
@@ -59,7 +77,8 @@ internal sealed class GpuFinal : IAsyncDisposable
             Verdict? cached = null;
             try { cached = JsonSerializer.Deserialize<Verdict>(File.ReadAllText(cachePath)); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
-            if (cached?.Key == key && double.IsFinite(cached.CpuMs) && cached.CpuMs > 0) {
+            if (cached?.Key == key) failureSessions = cached.FailureSessions;
+            if (cached?.Key == key && (cached.Gpu || cached.FailureSessions != 1) && double.IsFinite(cached.CpuMs) && cached.CpuMs > 0) {
                 log($"GPU self-check cached device={key} choice={(cached.Gpu ? "GPU" : "CPU")} cpuMs={cached.CpuMs:F0} gpuMs={cached.GpuMs:F0}");
                 if (!cached.Gpu) return;
                 cpuMs = cached.CpuMs;
@@ -78,10 +97,10 @@ internal sealed class GpuFinal : IAsyncDisposable
                 bool wins = gpuMs < cpuMs && !string.IsNullOrWhiteSpace(baseline.Text) && candidate.Text.Trim() == baseline.Text.Trim();
                 cancel.ThrowIfCancellationRequested();
                 log($"GPU self-check device={key} choice={(wins ? "GPU" : "CPU")} cpuMs={cpuMs:F0} gpuMs={gpuMs:F0} sameText={candidate.Text.Trim() == baseline.Text.Trim()}");
-                Save(new(key, wins, cpuMs, gpuMs));
+                Save(new(key, wins, cpuMs, gpuMs, failureSessions));
                 if (!wins) return;
             }
-            cancel.ThrowIfCancellationRequested(); ready = gpu; gpu = null;
+            lock (state) { cancel.ThrowIfCancellationRequested(); ready = gpu; gpu = null; }
         } catch (OperationCanceledException) when (cancel.IsCancellationRequested) { log("GPU self-check stopped; CPU stays ready"); }
         catch (Exception e) { Disable("load or device check", e); }
         finally {
@@ -108,10 +127,11 @@ internal sealed class GpuFinal : IAsyncDisposable
     {
         stopped = true; ready?.Dispose(); ready = null;
         log("GPU fallback to CPU: " + reason + " (" + e.GetType().Name + ")");
-        if (key != null && cpuMs > 0) Save(new(key, false, cpuMs, 0));
+        if (key != null && cpuMs > 0) Save(new(key, false, cpuMs, 0, Math.Min(2, failureSessions + 1)));
     }
     internal async Task<(string Text, SpeechMetrics Metrics)?> TryRun(string audio, string language, string prompt, double seconds, CancellationToken cancel)
     {
+        emptyResult = false;
         TakeStarted();
         var gpu = ready;
         if (gpu == null || stopped) return null;
@@ -123,11 +143,18 @@ internal sealed class GpuFinal : IAsyncDisposable
         try {
             var watch = Stopwatch.StartNew();
             var result = await gpu.Run(audio, language, prompt, deadline.Token, null);
-            if (string.IsNullOrWhiteSpace(result.Text)) throw new IOException("GPU returned no text.");
+            if (string.IsNullOrWhiteSpace(result.Text)) { emptyResult = true; return null; }
+            if (failureSessions != 0 && key != null) { failureSessions = 0; Save(new(key, true, cpuMs, 0)); }
             log($"GPU final device={key} ms={watch.Elapsed.TotalMilliseconds:F0} budgetMs={budgetMs:F0}");
             return result;
         } catch (Exception e) when (!cancel.IsCancellationRequested && !lifetime.IsCancellationRequested) { Disable("failed or too-slow run", e); return null; }
-        catch { Disable("canceled run", new OperationCanceledException()); throw; }
+        catch { ready?.Dispose(); ready = null; log("GPU run canceled; reload at idle"); throw; }
+    }
+    internal void CpuCompleted(string text)
+    {
+        if (!emptyResult) return;
+        emptyResult = false;
+        if (!string.IsNullOrWhiteSpace(text)) Disable("GPU missed speech found by CPU", new IOException("GPU returned no text."));
     }
     public async ValueTask DisposeAsync()
     {

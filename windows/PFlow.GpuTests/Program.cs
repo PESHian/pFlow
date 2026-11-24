@@ -23,7 +23,7 @@ try {
         var result = await service.TryRun("fictional.wav", "en", "", 1, default);
         Check(result == null, failure + " yields CPU fallback");
         Check(messages.Count > 0, failure + " logged");
-        if (failure is "run" or "slow" or "empty") {
+        if (failure is "run" or "slow") {
             Check(gpuWorker.Disposed && gpuWorker.Runs == before + 1, failure + " worker released");
             Check(await service.TryRun("fictional.wav", "en", "", 1, default) == null && gpuWorker.Runs == before + 1, failure + " stays on CPU");
         }
@@ -55,6 +55,61 @@ try {
         bool propagated = false; try { await service.TryRun("fictional.wav", "en", "", 1, cancel.Token); } catch (OperationCanceledException) { propagated = true; }
         Check(propagated, "user cancel does not trigger CPU recognition");
     }
+    async Task Regression(int finding) {
+        string path = Path.Combine(folder, "review-" + finding);
+        FakeWorker? current = null; int cpus = 0; int identities = 0;
+        TaskCompletionSource entered = new();
+        async Task<IFinalWorker> Start(bool gpu, CancellationToken token) {
+            if (!gpu) { cpus++; return new FakeWorker(40); }
+            if (finding == 1 && identities == 1) { entered.TrySetResult(); await Task.Delay(10000, token); }
+            return current = new FakeWorker(1);
+        }
+        GpuFinal New() => new(Start, _ => { identities++; return Task.FromResult("review-device"); }, new float[16000], path, "v1", _ => { });
+        await using (var service = New()) {
+            service.Prepare();
+            if (finding == 1) {
+                await entered.Task; service.TakeStarted(); await service.Prepared;
+                service.Prepare(); Check(identities == 1, "review 1 no preparation during take");
+                service.TakeEnded(); await service.Prepared;
+                Check((await service.TryRun("fictional.wav", "en", "", 1, default)) != null, "review 1 interrupted calibration retries at idle");
+                return;
+            }
+            await service.Prepared;
+            if (finding == 2) {
+                string before = File.ReadAllText(path);
+                current!.Delay = 10000; using var cancel = new CancellationTokenSource(20);
+                try { await service.TryRun("fictional.wav", "en", "", 1, cancel.Token); } catch (OperationCanceledException) { }
+                Check(File.ReadAllText(path) == before, "review 2 cancellation stores no failure");
+                service.TakeEnded(); await service.Prepared;
+                Check((await service.TryRun("fictional.wav", "en", "", 1, default)) != null, "review 2 canceled worker reloads at idle");
+                return;
+            }
+            if (finding == 3) {
+                current!.Text = "";
+                Check(await service.TryRun("fictional.wav", "en", "", 1, default) == null, "review 3 empty GPU falls back");
+                service.CpuCompleted(""); current.Text = "fictional words";
+                Check((await service.TryRun("fictional.wav", "en", "", 1, default)) != null, "review 3 silence does not disable GPU");
+                current.Text = ""; await service.TryRun("fictional.wav", "en", "", 1, default); service.CpuCompleted("words");
+                Check(current.Disposed, "review 3 CPU speech confirms GPU failure");
+                return;
+            }
+            current!.Fail = true; await service.TryRun("fictional.wav", "en", "", 1, default);
+        }
+        int beforeRetry = cpus;
+        await using (var retry = New()) {
+            retry.Prepare(); await retry.Prepared;
+            Check(cpus == beforeRetry + 1, "review 4 first failed session recalibrates next launch");
+            current!.Fail = true; await retry.TryRun("fictional.wav", "en", "", 1, default);
+        }
+        int beforePinned = cpus;
+        await using (var pinned = New()) {
+            pinned.Prepare(); await pinned.Prepared;
+            Check(await pinned.TryRun("fictional.wav", "en", "", 1, default) == null && cpus == beforePinned,
+                "review 4 two failed sessions retain CPU choice");
+        }
+    }
+    if (args.Length > 0) { await Regression(int.Parse(args[0])); }
+    else for (int finding = 1; finding <= 4; finding++) await Regression(finding);
     Console.WriteLine($"{checks} checks passed");
 } finally { Directory.Delete(folder, true); }
 

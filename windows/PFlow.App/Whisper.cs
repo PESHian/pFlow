@@ -113,7 +113,12 @@ internal sealed class Whisper : IAsyncDisposable
             throw;
         }
     }
-    void PrepareGpu()
+    readonly object gpuLifecycle = new();
+    bool takeActive;
+    internal void TakeStarted() { lock (gpuLifecycle) { takeActive = true; gpu?.TakeStarted(); } }
+    internal void TakeEnded() { lock (gpuLifecycle) { takeActive = false; gpu?.TakeEnded(); } }
+    void PrepareGpu() { lock (gpuLifecycle) PrepareGpuLocked(); }
+    void PrepareGpuLocked()
     {
         string executable = System.IO.Path.Combine(assets, "engine", "pflow-whisper-vulkan.exe");
         if (gpu != null || RuntimeInformation.ProcessArchitecture != Architecture.X64 || !File.Exists(executable)) return;
@@ -133,7 +138,8 @@ internal sealed class Whisper : IAsyncDisposable
                 if (process.ExitCode != 0 || string.IsNullOrWhiteSpace(identity)) throw new IOException("No Vulkan device.");
                 return identity.Trim().Replace('\n', ';').Replace('\r', ' ');
             }, samples, System.IO.Path.Combine(root, "gpu-choice.json"), typeof(Whisper).Assembly.GetName().Version!.ToString(), InsertionLog.Record);
-        gpu.Prepare();
+        if (takeActive) gpu.TakeStarted();
+        else gpu.Prepare();
     }
     internal async Task Prewarm(CancellationToken cancel = default)
     {
@@ -170,8 +176,9 @@ internal sealed class Whisper : IAsyncDisposable
         var terms = string.Join(", ", vocabulary.Where(x => !string.IsNullOrWhiteSpace(x))).Trim();
         string prompt = terms[..Math.Min(terms.Length, 2000)];
         double seconds = Math.Max(0, (new FileInfo(audio).Length - 44) / 32000.0);
-        var result = await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null))
-            ?? await worker!.Transcribe(audio, language, prompt, cancel);
+        var accelerated = await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null));
+        var result = accelerated ?? await worker!.Transcribe(audio, language, prompt, cancel);
+        if (accelerated == null) gpu?.CpuCompleted(result.Text);
         LastMetrics = result.Metrics with { Reused = reused, InitializationMs = initialization };
         string text = result.Text.Trim();
         if (string.IsNullOrWhiteSpace(text)) throw new IOException("No speech was found. Check the microphone and try again.");
