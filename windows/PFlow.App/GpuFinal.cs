@@ -101,7 +101,7 @@ internal sealed class GpuFinal : IAsyncDisposable
                 if (!wins) return;
             }
             lock (state) { cancel.ThrowIfCancellationRequested(); ready = gpu; gpu = null; }
-        } catch (OperationCanceledException) when (cancel.IsCancellationRequested) { log("GPU self-check stopped; CPU stays ready"); }
+        } catch (Exception) when (cancel.IsCancellationRequested) { log("GPU self-check stopped; CPU stays ready"); }
         catch (Exception e) { Disable("load or device check", e); }
         finally {
             gpu?.Dispose();
