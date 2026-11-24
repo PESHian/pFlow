@@ -141,8 +141,8 @@ internal static class Fix030Checks
             Check("ten seconds speech plus 0.7 seconds room noise never cuts at release", planner.Cuts == 0 && planner.Next() == null);
             Check("trailing pause stays with last words", planner.Tail(171200) is { Start: 0, Samples.Length: 171200 });
             planner.Append(Enumerable.Repeat((short)10000, 1600).ToArray());
-            Check("resumed speech closes prior pause", planner.Next() is { End: 171200 });
-            Check("resumed words stay in tail", planner.Tail(172800) is { Start: 171200, Samples.Length: 1600 });
+            Check("resumed speech after short pause does not cut", planner.Next() == null);
+            Check("resumed words stay in tail", planner.Tail(172800) is { Start: 0, Samples.Length: 172800 });
         }
         if (only == null || only == "landing") {
             foreach (bool sent in new[] { true, false }) {

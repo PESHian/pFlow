@@ -4,13 +4,15 @@ using System.Text.RegularExpressions;
 
 if (args.Contains("--updates-network-only")) { await UpdateChecks.Network(); return; }
 if (args.Contains("--paste-only")) { PasteRuleChecks.Run(); return; }
-if (args.Length == 2 && args[0] == "--cut-pcm") {
-    var planner = new FinishedPiecePlanner(); var cuts = new List<long>(); byte[] pcm = File.ReadAllBytes(args[1]);
+if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
+    var planner = new FinishedPiecePlanner(); var cuts = new List<long>(); var plan = new List<object>(); byte[] pcm = File.ReadAllBytes(args[1]);
     for (int at = 0; at < pcm.Length; at += 3200) {
         planner.Append(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(pcm.AsSpan(at, Math.Min(3200, pcm.Length - at))));
-        while (planner.Next() is { } piece) cuts.Add(piece.End);
+        while (planner.Next() is { } piece) {
+            cuts.Add(piece.End); plan.Add(new { end = piece.End, ready = Math.Min(at + 3200, pcm.Length) / 2 });
+        }
     }
-    Console.WriteLine(JsonSerializer.Serialize(cuts)); return;
+    Console.WriteLine(args[0] == "--cut-pcm" ? JsonSerializer.Serialize(cuts) : JsonSerializer.Serialize(plan)); return;
 }
 if (args.Length >= 1 && args[0] == "--fix030-only") { Fix030Checks.Run(args.ElementAtOrDefault(1)); return; }
 if (args.Contains("--settled-only")) { SettledWordsChecks.Run(); return; }
