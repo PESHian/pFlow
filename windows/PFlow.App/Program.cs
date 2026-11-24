@@ -253,6 +253,7 @@ internal sealed partial class Program : Application
             // W11c: listening starts at the key press, before the field lookup, so the first word is never cut off. Until
             // the lookup lets the take go ahead, what the microphone hears stays in memory (WaveRecorder.Keep): a refused
             // or failed start stops the microphone and drops it, and nothing reaches disk, History or the log.
+            whisper.TakeStarted();
             starting.Begin(); WaveRecorder? listening = null;
             try {
                 Diagnostics.Recorder.BeginTake(new DiagField("trigger", action == TriggerAction.Continuous ? triggerSource == "key" ? "double tap (hands-free)" : triggerSource : "hold"),
@@ -321,6 +322,7 @@ internal sealed partial class Program : Application
                     if (sessionDirectory != null && Directory.Exists(sessionDirectory)) Directory.Delete(sessionDirectory, true);
                     sessionDirectory = null;
                 }
+                whisper.TakeEnded();
                 Diagnostics.Recorder.EndTake(new DiagField("result", "could not start"), new DiagField("reason", PrivateLog.Reason(error)));
                 Failure(error);
                 return;
@@ -409,6 +411,7 @@ internal sealed partial class Program : Application
             active.Dispose(); cancellation.Dispose(); if (ReferenceEquals(session, cancellation)) session = null;
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
             if (operations.Complete(owner)) { takeInput?.Dispose(); takeInput = null; sessionDirectory = null; sessionId = 0; keyboard.Reset(); }
+            whisper.TakeEnded();
             InsertionTarget.Landing = null;
             timing["firstLiveUpdateMs"] = firstLiveAt == 0 ? -1 : firstLiveAt - pressed;
             timing["firstTypedMs"] = firstTypedAt == 0 ? -1 : firstTypedAt - pressed;
@@ -525,7 +528,7 @@ internal sealed partial class Program : Application
             sessionDirectory = null; session?.Dispose(); session = null;
             operations.Complete(sessionId); sessionId = 0;
         }
-        takeInput?.Dispose(); takeInput = null; EndLive(); keyboard?.Reset(); if (phase != Phase.Inserting) Set(Phase.Canceled);
+        takeInput?.Dispose(); takeInput = null; EndLive(); if (!operations.Busy) whisper.TakeEnded(); keyboard?.Reset(); if (phase != Phase.Inserting) Set(Phase.Canceled);
     }
     void Failure(Exception error) { Set(Phase.Failed, error.Message); Notify(error.Message); }
     void Notify(string text) { if (tray != null) { tray.BalloonTipTitle = "pFlow by Pesh"; tray.BalloonTipText = text; tray.ShowBalloonTip(6000); } }
