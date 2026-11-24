@@ -5,7 +5,7 @@ Extract method bodies from this checkout, compile them against Core, then run.
 import argparse, re, subprocess
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--dotnet',required=True);p.add_argument('--out',required=True)
-p.add_argument('--mutant',choices=['placeholder','clipboard-fallback','clipboard-sequence','paste-twice','key-reset','key-lock','key-replay','pieces-off']);a=p.parse_args()
+p.add_argument('--mutant',choices=['placeholder','clipboard-fallback','clipboard-sequence','paste-twice','key-reset','key-lock','key-replay','pieces-on']);a=p.parse_args()
 r=Path(__file__).resolve().parents[1];out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
 def method(file,signature):
  s=(r/'PFlow.App'/file).read_text();at=s.index(signature);start=s.index('{',at);depth=1;end=start+1
@@ -31,7 +31,7 @@ if a.mutant=='paste-twice':paste=paste.replace('throw new InvalidOperationExcept
 if a.mutant=='key-reset':k=k.replace('if (value != TriggerAction.Cancel && generation != Volatile.Read(ref resetGeneration)) return;','')
 if a.mutant=='key-lock':k=k.replace('=> router.Selected.Matches(Normalize(key), key.Scan & 255, (key.Flags & 1) != 0);','{ lock (sync) return router.Selected.Matches(Normalize(key), key.Scan & 255, (key.Flags & 1) != 0); }')
 if a.mutant=='key-replay':k=k.replace('lock (sync) consume = RouteKey(key, down, time, out replayKey);','lock (sync) { consume = RouteKey(key, down, time, out replayKey);').replace('        return consume;','        return consume; }',1)
-if a.mutant=='pieces-off':flag=flag.replace('= true','= false')
+if a.mutant=='pieces-on':flag=flag.replace('= false','= true')
 source='''using PFlow.Core;
 using System.Text;
 class Program {
