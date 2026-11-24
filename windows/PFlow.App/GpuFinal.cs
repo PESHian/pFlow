@@ -53,7 +53,7 @@ internal sealed class GpuFinal : IAsyncDisposable
     }
     async Task Check(CancellationToken cancel)
     {
-        IFinalWorker? gpu = null;
+        IFinalWorker? gpu = null; string? checkFile = null;
         try {
             key = version + "|" + await identity(cancel);
             Verdict? cached = null;
@@ -66,14 +66,15 @@ internal sealed class GpuFinal : IAsyncDisposable
                 gpu = await start(true, cancel);
             } else {
                 gpu = await start(true, cancel);
+                checkFile = WriteCheckClip();
                 using var cpu = await start(false, cancel);
                 // Compile driver pipelines before either timed pass.
-                await gpu.Run("", "en", "", cancel, clip);
-                await cpu.Run("", "en", "", cancel, clip);
+                await gpu.Run(checkFile, "en", "", cancel, null);
+                await cpu.Run(checkFile, "en", "", cancel, null);
                 // Both workers have loaded before either timed pass. Wall time includes pipe overhead.
                 var watch = Stopwatch.StartNew();
-                var baseline = await cpu.Run("", "en", "", cancel, clip); cpuMs = watch.Elapsed.TotalMilliseconds;
-                watch.Restart(); var candidate = await gpu.Run("", "en", "", cancel, clip); double gpuMs = watch.Elapsed.TotalMilliseconds;
+                var baseline = await cpu.Run(checkFile, "en", "", cancel, null); cpuMs = watch.Elapsed.TotalMilliseconds;
+                watch.Restart(); var candidate = await gpu.Run(checkFile, "en", "", cancel, null); double gpuMs = watch.Elapsed.TotalMilliseconds;
                 bool wins = gpuMs < cpuMs && !string.IsNullOrWhiteSpace(baseline.Text) && candidate.Text.Trim() == baseline.Text.Trim();
                 cancel.ThrowIfCancellationRequested();
                 log($"GPU self-check device={key} choice={(wins ? "GPU" : "CPU")} cpuMs={cpuMs:F0} gpuMs={gpuMs:F0} sameText={candidate.Text.Trim() == baseline.Text.Trim()}");
@@ -83,7 +84,25 @@ internal sealed class GpuFinal : IAsyncDisposable
             cancel.ThrowIfCancellationRequested(); ready = gpu; gpu = null;
         } catch (OperationCanceledException) when (cancel.IsCancellationRequested) { log("GPU self-check stopped; CPU stays ready"); }
         catch (Exception e) { Disable("load or device check", e); }
-        finally { gpu?.Dispose(); }
+        finally {
+            gpu?.Dispose();
+            if (checkFile != null) try { File.Delete(checkFile); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log("Fictional GPU check clip could not be removed (" + e.GetType().Name + ")"); }
+        }
+    }
+    string WriteCheckClip()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "pflow-gpu-fictional-" + Guid.NewGuid() + ".wav");
+        try {
+            using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var writer = new BinaryWriter(file);
+            writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); writer.Write(clip.Length * 2 + 36);
+            writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt ")); writer.Write(16);
+            writer.Write((short)1); writer.Write((short)1); writer.Write(16000); writer.Write(32000);
+            writer.Write((short)2); writer.Write((short)16); writer.Write(System.Text.Encoding.ASCII.GetBytes("data"));
+            writer.Write(clip.Length * 2);
+            foreach (float sample in clip) writer.Write((short)Math.Clamp((int)(sample * 32768), -32768, 32767));
+            return path;
+        } catch { try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { } throw; }
     }
     void Disable(string reason, Exception e)
     {
