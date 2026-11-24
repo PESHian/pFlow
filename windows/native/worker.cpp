@@ -1,3 +1,7 @@
+#ifdef PFLOW_VULKAN
+#include <vulkan/vulkan.h>
+#include "ggml-vulkan.h"
+#endif
 // MIT. Private stdin/stdout worker; no listener, transcript files, or console output.
 // Protocol PFW2 version 4: whole recordings (PFQ1, with progress frames while
 // the pass runs) and live windows (PFS1, canceled by PFC1). The hello carries
@@ -266,7 +270,13 @@ using Context = std::unique_ptr<whisper_context, decltype(&whisper_free)>;
 // while: progress frames go out (one as reading begins, then every 250 ms), so the app can tell a slow
 // load from a stuck worker. The C# lease pins the checked file. Paths retain Unicode on MinGW and MSVC.
 static Context load_model(const std::string & path, const char ** failure) {
-    auto options = whisper_context_default_params(); options.use_gpu = false; options.flash_attn = true;
+    auto options = whisper_context_default_params(); options.use_gpu =
+#ifdef PFLOW_VULKAN
+        true;
+#else
+        false;
+#endif
+    options.flash_attn = true;
     std::ifstream model_file(std::filesystem::u8path(path), std::ios::binary);
     if (!model_file) { *failure = "Speech model could not open."; return Context(nullptr, whisper_free); }
     whisper_model_loader loader{}; loader.context = &model_file;
@@ -278,7 +288,32 @@ static Context load_model(const std::string & path, const char ** failure) {
     return ctx;
 }
 
-int main() {
+int main(int argc, char ** argv) {
+#ifdef PFLOW_VULKAN
+    // Device identity is public hardware metadata. No recording or model is opened here.
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO}; app.apiVersion = VK_API_VERSION_1_2;
+    VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; info.pApplicationInfo = &app;
+    VkInstance instance{};
+    if (vkCreateInstance(&info, nullptr, &instance) != VK_SUCCESS) return 4;
+    uint32_t count = 0; vkEnumeratePhysicalDevices(instance, &count, nullptr);
+    std::vector<VkPhysicalDevice> devices(count);
+    if (!count || vkEnumeratePhysicalDevices(instance, &count, devices.data()) != VK_SUCCESS) { vkDestroyInstance(instance, nullptr); return 4; }
+    bool hardware = false;
+    if (argc == 2 && std::string(argv[1]) == "--device-info") {
+        for (auto device : devices) {
+            VkPhysicalDeviceProperties properties{}; vkGetPhysicalDeviceProperties(device, &properties);
+            if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+            hardware = true;
+            printf("%s|%u|%u|%u\n", properties.deviceName, properties.vendorID, properties.deviceID, properties.driverVersion);
+        }
+        if (hardware && ggml_backend_vk_get_device_count() > 0) {
+            char description[256]{}; ggml_backend_vk_get_device_description(0, description, sizeof(description));
+            printf("selected=%s\n", description);
+        } else hardware = false;
+        vkDestroyInstance(instance, nullptr); return hardware ? 0 : 4;
+    }
+    vkDestroyInstance(instance, nullptr);
+#endif
     #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY); _setmode(_fileno(stdout), _O_BINARY);
     #endif

@@ -96,7 +96,7 @@ for architecture, machine in machines.items():
     shutil.copytree(source, dest)
     required = ['pFlow.exe', 'engine/whisper-cli.exe', 'engine/pflow-whisper.exe']
     if architecture == 'x64':
-        required.extend(['engine/pflow-whisper-avx.exe', 'engine/pflow-whisper-avx2.exe'])  # chosen at run time on processors with AVX2 (SpeechEngine.Choose)
+        required.extend(['engine/pflow-whisper-avx.exe', 'engine/pflow-whisper-avx2.exe', 'engine/pflow-whisper-vulkan.exe'])  # chosen at run time on processors with AVX2 (SpeechEngine.Choose)
     for name in required:
         assert pe(dest / name)[0] == machine, name
     for name in ('install-windows.ps1', 'WindowsArchitecture.ps1'):
@@ -126,7 +126,9 @@ for architecture, machine in machines.items():
             actual, imports = pe(path)
             assert actual == machine, path.name
             for dependency in imports:
-                assert dependency in system_dlls or dependency.startswith(('api-ms-win-', 'ext-ms-win-')) or dependency in available, (path.name, dependency)
+                # Only the optional GPU process imports the driver loader. A missing loader falls back to CPU.
+                optional_vulkan = path.name == 'pflow-whisper-vulkan.exe' and dependency == 'vulkan-1.dll'
+                assert optional_vulkan or dependency in system_dlls or dependency.startswith(('api-ms-win-', 'ext-ms-win-')) or dependency in available, (path.name, dependency)
     for name in ('pFlow.dll', 'PFlow.Core.dll'):
         assert sha(dest / name) == sha(source / name), 'Do not change tested application assemblies'
 

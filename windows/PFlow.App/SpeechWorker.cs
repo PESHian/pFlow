@@ -9,7 +9,7 @@ internal readonly record struct SpeechMetrics(bool Reused, double Initialization
 /// Not a worker-reported error: a fresh worker may well succeed, so the caller retries once.
 internal sealed class SpeechWorkerLost(string message, Exception? inner = null) : IOException(message, inner);
 // Anonymous pipes belong to this app and its child. There is no HTTP server or socket.
-internal sealed class SpeechWorker : IDisposable
+internal sealed class SpeechWorker : IDisposable, IFinalWorker
 {
     readonly FileStream modelLease;
     readonly FileStream? liveModelLease;
@@ -151,6 +151,8 @@ internal sealed class SpeechWorker : IDisposable
     internal const string Stalled = "The speech engine stopped answering. Try again.";
     /// Progress frames received during finished-text passes.
     internal int Heartbeats { get; private set; }
+    Task<(string Text, SpeechMetrics Metrics)> IFinalWorker.Run(string audio, string language, string prompt, CancellationToken cancel, float[]? samples)
+        => Transcribe(audio, language, prompt, cancel, samples);
     internal async Task<(string Text, SpeechMetrics Metrics)> Transcribe(string audio, string language, string prompt, CancellationToken cancel, float[]? samples = null)
     {
         process.Refresh(); double cpuBefore = process.TotalProcessorTime.TotalMilliseconds;

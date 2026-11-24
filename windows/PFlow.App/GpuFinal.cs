@@ -1,0 +1,120 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace PFlow.Windows;
+
+internal interface IFinalWorker : IDisposable
+{
+    Task<(string Text, SpeechMetrics Metrics)> Run(string audio, string language, string prompt, CancellationToken cancel, float[]? samples);
+}
+
+// The optional final worker never shares the live worker's queue. Calibration is canceled as soon
+// as a take needs either engine; a take never waits for a benchmark or a GPU model load.
+internal sealed class GpuFinal : IAsyncDisposable
+{
+    readonly Func<bool, CancellationToken, Task<IFinalWorker>> start;
+    readonly Func<CancellationToken, Task<string>> identity;
+    readonly float[] clip;
+    readonly string cachePath, version;
+    readonly Action<string> log;
+    readonly CancellationTokenSource lifetime = new();
+    CancellationTokenSource? checking;
+    Task? preparation;
+    volatile IFinalWorker? ready;
+    double cpuMs;
+    volatile bool stopped, takeStarted;
+    string? key;
+    internal sealed record Verdict(string Key, bool Gpu, double CpuMs, double GpuMs);
+    internal GpuFinal(Func<bool, CancellationToken, Task<IFinalWorker>> start,
+        Func<CancellationToken, Task<string>> identity, float[] clip, string cachePath, string version, Action<string> log)
+    { this.start = start; this.identity = identity; this.clip = clip; this.cachePath = cachePath; this.version = version; this.log = log; }
+
+    internal void Prepare()
+    {
+        if (preparation != null || stopped || takeStarted) return;
+        checking = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        if (takeStarted) checking.Cancel();
+        preparation = Check(checking.Token);
+    }
+    internal void TakeStarted()
+    {
+        // Check publishes its worker before finishing. A complete preparation remains usable.
+        if (ready == null) takeStarted = true;
+        if (ready == null && preparation is { IsCompleted: false }) checking?.Cancel();
+    }
+    void Save(Verdict verdict)
+    {
+        try { Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!); File.WriteAllText(cachePath, JsonSerializer.Serialize(verdict)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log("GPU choice could not be saved (" + e.GetType().Name + ")"); }
+    }
+    async Task Check(CancellationToken cancel)
+    {
+        IFinalWorker? gpu = null;
+        try {
+            key = version + "|" + await identity(cancel);
+            Verdict? cached = null;
+            try { cached = JsonSerializer.Deserialize<Verdict>(File.ReadAllText(cachePath)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
+            if (cached?.Key == key && double.IsFinite(cached.CpuMs) && cached.CpuMs > 0) {
+                log($"GPU self-check cached device={key} choice={(cached.Gpu ? "GPU" : "CPU")} cpuMs={cached.CpuMs:F0} gpuMs={cached.GpuMs:F0}");
+                if (!cached.Gpu) return;
+                cpuMs = cached.CpuMs;
+                gpu = await start(true, cancel);
+            } else {
+                gpu = await start(true, cancel);
+                using var cpu = await start(false, cancel);
+                // Compile driver pipelines before either timed pass.
+                await gpu.Run("", "en", "", cancel, clip);
+                await cpu.Run("", "en", "", cancel, clip);
+                // Both workers have loaded before either timed pass. Wall time includes pipe overhead.
+                var watch = Stopwatch.StartNew();
+                var baseline = await cpu.Run("", "en", "", cancel, clip); cpuMs = watch.Elapsed.TotalMilliseconds;
+                watch.Restart(); var candidate = await gpu.Run("", "en", "", cancel, clip); double gpuMs = watch.Elapsed.TotalMilliseconds;
+                bool wins = gpuMs < cpuMs && !string.IsNullOrWhiteSpace(baseline.Text) && candidate.Text.Trim() == baseline.Text.Trim();
+                cancel.ThrowIfCancellationRequested();
+                log($"GPU self-check device={key} choice={(wins ? "GPU" : "CPU")} cpuMs={cpuMs:F0} gpuMs={gpuMs:F0} sameText={candidate.Text.Trim() == baseline.Text.Trim()}");
+                Save(new(key, wins, cpuMs, gpuMs));
+                if (!wins) return;
+            }
+            cancel.ThrowIfCancellationRequested(); ready = gpu; gpu = null;
+        } catch (OperationCanceledException) when (cancel.IsCancellationRequested) { log("GPU self-check stopped; CPU stays ready"); }
+        catch (Exception e) { Disable("load or device check", e); }
+        finally { gpu?.Dispose(); }
+    }
+    void Disable(string reason, Exception e)
+    {
+        stopped = true; ready?.Dispose(); ready = null;
+        log("GPU fallback to CPU: " + reason + " (" + e.GetType().Name + ")");
+        if (key != null && cpuMs > 0) Save(new(key, false, cpuMs, 0));
+    }
+    internal async Task<(string Text, SpeechMetrics Metrics)?> TryRun(string audio, string language, string prompt, double seconds, CancellationToken cancel)
+    {
+        TakeStarted();
+        var gpu = ready;
+        if (gpu == null || stopped) return null;
+        // Progress frames cannot keep a hung or newly slow driver alive forever. The calibration
+        // predicts CPU time; after this budget the untouched take goes through the CPU worker.
+        double budgetMs = Math.Clamp(cpuMs * Math.Max(1, seconds / (clip.Length / 16000.0)) * 1.5 + 1000, 1000, 300000);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token);
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(budgetMs));
+        try {
+            var watch = Stopwatch.StartNew();
+            var result = await gpu.Run(audio, language, prompt, deadline.Token, null);
+            if (string.IsNullOrWhiteSpace(result.Text)) throw new IOException("GPU returned no text.");
+            log($"GPU final device={key} ms={watch.Elapsed.TotalMilliseconds:F0} budgetMs={budgetMs:F0}");
+            return result;
+        } catch (Exception e) when (!cancel.IsCancellationRequested && !lifetime.IsCancellationRequested) { Disable("failed or too-slow run", e); return null; }
+        catch { Disable("canceled run", new OperationCanceledException()); throw; }
+    }
+    public async ValueTask DisposeAsync()
+    {
+        lifetime.Cancel();
+        if (preparation != null) await preparation;
+        ready?.Dispose(); ready = null; checking?.Dispose(); lifetime.Dispose();
+    }
+    internal Task Prepared => preparation ?? Task.CompletedTask;
+}
