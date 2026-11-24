@@ -62,7 +62,7 @@ class Program {
   var replay=new Hook("rightControl");bool outside=false;replay.replay=_=>outside=!Monitor.IsEntered(replay.sync);
   replay.ProcessKey(new Native.HookKey{Vk=0xA3},true,3000);replay.ProcessKey(new Native.HookKey{Vk=0x43},true,3050);
   Check("shortcut replay runs outside router lock",outside);
-  var piece=new PieceMode(new[]{"fictional"});Check("finished recognition defaults to pieces",PieceMode.RecognizePieces && piece.HasPieces);
+  var piece=new PieceMode(new[]{"fictional"});Check("finished recognition defaults to whole take",!PieceMode.RecognizePieces && !piece.HasPieces);
  }
 }
 class PieceMode { FLAG readonly string[]? vocabulary; public bool HasPieces=>vocabulary!=null; public PieceMode(IEnumerable<string>? vocabulary) { ASSIGN } }

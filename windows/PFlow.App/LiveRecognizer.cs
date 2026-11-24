@@ -13,7 +13,7 @@ internal sealed class LiveRecognizer
     readonly Action onFailure;
     readonly Action? onTooSlow;
     readonly TimeSpan windowLimit;
-    internal static bool RecognizePieces { get; set; } = true;
+    internal static bool RecognizePieces { get; set; } = false;
     readonly FinishedPiecePlanner pieces = new();
     readonly object pieceSync = new();
     readonly List<(FinishedPiece Piece, string Text)> completedPieces = [];

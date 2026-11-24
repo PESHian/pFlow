@@ -30,7 +30,8 @@ static class Program
             var tail = planner.Tail(audio.Length / 2)!;
             Check("timed tail takes unchanged loud path", LiveAudioGate.HasSpeech(tail.Samples)); return;
         }
-        Check("pieces enabled by default", LiveRecognizer.RecognizePieces);
+        Check("pieces disabled by default", !LiveRecognizer.RecognizePieces);
+        LiveRecognizer.RecognizePieces = true;
         {
             using var worker = new Whisper(); var live = Make(worker); live.Append(Audio(160000));
             await live.Stop(); Check("single piece uses unchanged whole pass", await live.FinishedText(160000, default) == null && worker.Calls.Count == 0);
