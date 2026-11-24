@@ -209,7 +209,6 @@ internal sealed class Whisper : IAsyncDisposable
     /// prewarm), so the caller's speed judgement and time limit cover the recognition only.
     internal async Task<IReadOnlyList<WhisperWindowSegment>?> RecognizeLive(LiveWindowRequest request, string language, CancellationToken cancel, Action? started = null)
     {
-        gpu?.TakeStarted();
         using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token)) {
             try { await modelLock.WaitAsync(waiting.Token); } catch (OperationCanceledException) { return null; }
         }
