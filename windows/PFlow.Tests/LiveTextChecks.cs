@@ -88,11 +88,11 @@ internal static class LiveTextChecks
             string original = File.ReadAllText(settings);
             var store = new StateStore(directory);
             Check("settings from before Live text load as Off", store.Preferences.LiveTextMode == LiveTextModes.Off);
-            Check("loading old settings does not rewrite them", File.ReadAllText(settings) == original);
+            Check("catalog upgrade keeps the original settings backup", File.ReadAllText(Path.Combine(directory, "settings-before-custom-templates.json")) == original);
             var before = JsonNode.Parse(original)!.AsObject();
             var loaded = JsonNode.Parse(JsonSerializer.Serialize(store.Preferences, StateStore.Json))!.AsObject();
             // The AI cleanup switch was retired in 0.1.25: it is read without complaint and never written again.
-            var changed = before.Where(pair => pair.Key != "useAICleanup" && !JsonNode.DeepEquals(pair.Value, loaded[pair.Key])).Select(pair => pair.Key).ToList();
+            var changed = before.Where(pair => pair.Key is not ("useAICleanup" or "templateCatalogVersion" or "templates") && !JsonNode.DeepEquals(pair.Value, loaded[pair.Key])).Select(pair => pair.Key).ToList();
             Check("every earlier setting survives unchanged " + string.Join(",", changed), changed.Count == 0);
             Check("the retired AI cleanup switch is dropped", before.ContainsKey("useAICleanup") && !loaded.ContainsKey("useAICleanup"));
             Check("the only new settings are Live text and the troubleshooting log (W5), which an older file reads as off",
@@ -101,7 +101,7 @@ internal static class LiveTextChecks
             Check("a saved Preview in pFlow choice loads as Type in the current app", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.TypeInApp);
             store.Preferences.LiveTextMode = LiveTextModes.TypeInApp; store.SavePreferences();
             var reopened = new StateStore(directory).Preferences;
-            Check("Type in the current app persists with other settings intact", reopened.LiveTextMode == LiveTextModes.TypeInApp && reopened.Language == "es" && reopened.Templates.Single().Name == "Garden log");
+            Check("Type in the current app persists with other settings intact", reopened.LiveTextMode == LiveTextModes.TypeInApp && reopened.Language == "es" && reopened.Templates.Any(t => t.Name == "Garden log"));
             File.WriteAllText(settings, File.ReadAllText(settings).Replace("\"liveTextMode\": \"type\"", "\"liveTextMode\": \"sideways\""));
             Check("an unknown saved Live text value loads as Off", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Off);
             Check("Type in the current app runs live words; Off and unknown values do not", LiveTextModes.ShowsPreview(LiveTextModes.TypeInApp) && !LiveTextModes.ShowsPreview(LiveTextModes.Off) && !LiveTextModes.ShowsPreview("sideways"));

@@ -4,6 +4,17 @@ string folder = Path.Combine(Path.GetTempPath(), "pflow-gpu-check-" + Guid.NewGu
 int checks = 0;
 void Check(bool condition, string label) { if (!condition) throw new Exception("FAIL " + label); Console.WriteLine("PASS " + label); checks++; }
 try {
+    for (int restart = 0; restart < 3; restart++) {
+        int launches = 0; var messages = new List<string>();
+        await using var missing = new GpuFinal((gpu, token) => { launches++; return Task.FromResult<IFinalWorker>(new FakeWorker(1)); },
+            token => { GpuLoader.RequireAvailable(_ => false); return Task.FromResult("unreachable"); },
+            new float[16000], Path.Combine(folder, "missing-loader"), "v1", messages.Add);
+        missing.Prepare(); await missing.Prepared;
+        Check(launches == 0 && await missing.TryRun("fictional.wav", "en", "", 1, default) == null, "missing loader restart never launches a helper and falls back to CPU");
+        Check(messages.Exists(message => message.Contains("Vulkan loader unavailable")), "missing loader reason logged");
+    }
+    GpuLoader.RequireAvailable(path => path.EndsWith("vulkan-1.dll"));
+    Check(true, "present loader permits the existing device check");
     foreach (string failure in new[] { "loader", "device", "load", "run", "slow", "empty", "mismatch", "slower" }) {
         var messages = new List<string>(); int launches = 0; var gpuWorker = new FakeWorker(1);
         await using var service = new GpuFinal((gpu, token) => {
