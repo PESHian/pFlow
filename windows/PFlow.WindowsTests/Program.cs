@@ -67,7 +67,7 @@ internal static partial class Program
         if (args.Length == 2 && args[0] == "--update-helper") return RunUpdateHelper(args[1]);
         if (args.Length > 0 && args[0] == "--architecture-speech") return ArchitectureSpeech(args[1], args[2]).GetAwaiter().GetResult();
         if (args.Length > 0 && args[0] == "--model") return ModelChecks(args[1]);
-        if (args.Length == 0 || args[0] is "--updates-only" or "--controls-only" or "--learn-keys-only" or "--insertion-only" or "--scroll-only" or "--tray-only" or "--speech-models-only" or "--s3-only" or "--s4-only" or "--clipboard-only") { try { return LaunchPrivate(args.Length > 0 ? args[0] : ""); } catch (Exception error) { Console.Error.WriteLine(error); return 1; } }
+        if (args.Length == 0 || args[0] is "--updates-only" or "--controls-only" or "--templates-only" or "--learn-keys-only" or "--insertion-only" or "--scroll-only" or "--tray-only" or "--speech-models-only" or "--s3-only" or "--s4-only" or "--clipboard-only") { try { return LaunchPrivate(args.Length > 0 ? args[0] : ""); } catch (Exception error) { Console.Error.WriteLine(error); return 1; } }
         using var reportWriter = new StreamWriter(args[1]) { AutoFlush = true }; Console.SetOut(reportWriter); Console.SetError(reportWriter);
         try {
             Check("isolated window station", ObjectName(GetProcessWindowStation()) == args[2]);
@@ -78,6 +78,7 @@ internal static partial class Program
             if (args.Contains("--scroll-only")) { NativeScroll(); Console.WriteLine($"{passed} native scroll checks passed."); return 0; }
             if (args.Contains("--tray-only")) { NativeTray(); Console.WriteLine($"{passed} native tray checks passed."); return 0; }
             if (args.Contains("--speech-models-only")) { NativeSpeechModels(); Console.WriteLine($"{passed} native speech model checks passed."); return 0; }
+            if (args.Contains("--templates-only")) { NativeTemplates(); Console.WriteLine($"{passed} native template checks passed."); return 0; }
             if (args.Contains("--controls-only")) { NativeControls(); NativeHistory(); NativeDownloads(); NativeSpeechModels(); NativeScroll(); NativeTray(); NativeCapsule(); Console.WriteLine($"{passed} native settings controls checks passed."); return 0; }
             NativeUpdates();
             if (args.Contains("--s3-only")) { NativeIdentity(); NativeCapsule(); Console.WriteLine($"{passed} native W029 S3 checks passed."); return 0; }
