@@ -28,16 +28,23 @@ static class SpokenTemplateChecks
             ("Template force report use of force was necessary.", force, "Use of force was necessary."),
             ("Template detailed notes fine.", detailed, "Fine."),
             ("Template notes the roof leaks again.", general, "The roof leaks again."),
+            ("Template notes the layout is wrong.", general, "The layout is wrong."),
+            ("Template notes a template for the roof is ready.", general, "A template for the roof is ready."),
+            ("Template notes layout of the yard is done.", general, "Layout of the yard is done."),
+            ("Template notes the general is here.", general, "The general is here."),
+            ("Template notes roof general inspection.", general, "Roof general inspection."),
+            ("Template tuning roof note inspection.", tuning, "Roof note inspection."),
             ("Template notes iPhone sales were flat.", general, "iPhone sales were flat."),
             ("Template notes pH was 7.", general, "pH was 7.") })
             Check("narrative boundary " + source, TemplateCommand.Parse(source, all) is { } c && c.Template.Id == expected.Id && c.Text == rest);
         var summary = Make("Short summary", "notes summary");
-        Check("trigger extends in order", TemplateCommand.Parse("Template notes summary. " + body, [general, summary])?.Template.Id == summary.Id);
+        Check("trigger words stay narrative", TemplateCommand.Parse("Template notes summary. " + body, [general, summary]) is { } trigger && trigger.Template.Id == general.Id && trigger.Text == "Summary. " + body);
         Check("trigger does not extend out of order", TemplateCommand.Parse("Template notes short. " + body, [general, summary])?.Template.Id == general.Id);
         Check("another name middle stays narrative", TemplateCommand.Parse("Template notes summary of the call was short.", [general, Make("Meeting notes summary")]) is { } middle && middle.Template.Id == general.Id && middle.Text == "Summary of the call was short.");
-        Check("whole name wins", TemplateCommand.Parse("Template notes. " + body, [general, Make("Notes")])?.Template.Id != general.Id);
+        var notes = Make("Notes");
+        Check("whole name wins", TemplateCommand.Parse("Template notes. " + body, [general, notes]) is { } whole && whole.Template.Id == notes.Id && whole.Text == body);
         var twin = Make("Meeting notes", "notes");
-        Check("equal candidates do not switch", TemplateCommand.Parse("Template notes. " + body, [general, twin]) == null);
+        Check("equal candidates do not switch", TemplateCommand.Parse("Template notes. " + body, [Make("Field notes"), twin]) == null);
         Check("specific name resolves tie", TemplateCommand.Parse("Template meeting. " + body, [general, twin])?.Template.Id == twin.Id);
         foreach (string ordinary in new[] { "Templates are useful for reports.", "Template matching finds the logo.", "The template notes are in the drawer.", "I said template notes yesterday.", "Template", "Template.", "Notes template.", "Template notebook for Sam.", "Template notesy.", "These notes are for Sam. Template notes.", "Call Sam about the roof.", "Templates. Note that the logo must be centered.", "Templates notes are in the drawer.", "Temple notes from Sunday's service.", "Template the.", "Template banana." })
             Check("ordinary speech kept " + ordinary, TemplateCommand.Parse(ordinary + " " + body, [general, Make("Field notes")]) == null);
@@ -46,6 +53,9 @@ static class SpokenTemplateChecks
         foreach (string after in new[] { "-5 degrees was recorded.", ".5 grams were found.", "-.5 degrees was recorded.", ",5 grams were found." })
             foreach (string separator in new[] { ". ", ": ", " " })
                 Check("number retained " + separator + after, TemplateCommand.Parse("Template notes" + separator + after, [general])?.Text == after);
+        var level = Make("Level 5");
+        foreach (string number in new[] { "-5", "−5", "–5", "+5", "-.5", ".5", ",5" })
+            Check("numeric name narrative boundary " + number, TemplateCommand.Parse("Template level " + number + " degrees was recorded.", [level]) is { } measurement && measurement.Template.Id == level.Id && measurement.Text == number + " degrees was recorded.");
         foreach (string phrase in new[] { "Template General notes.", "Template notes.", "Use General notes.", "This is General notes.", "Write as General notes.", "Format as General notes." })
             Check("page example or existing opening " + phrase, TemplateCommand.Parse(phrase + " " + body, [general]) is { } c && c.Template.Id == general.Id && c.Text == body);
         string directory = Path.Combine(Path.GetTempPath(), "pflow-template-choice-" + Guid.NewGuid());

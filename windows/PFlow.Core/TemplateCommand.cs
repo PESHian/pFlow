@@ -41,8 +41,8 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
     static TemplateCommand? ParseTemplate(string source, List<DictationTemplate> templates)
     {
         int start = Regex.Match(source, @"^\s*(?:template|templar|templet)(?![\p{L}\p{N}_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Length;
-        // Windows has trigger phrases rather than the Mac's separate spoken-name field.
-        var names = templates.Select(t => new[] { t.Name }.Concat(t.Name.Equals("General notes", StringComparison.OrdinalIgnoreCase) ? new[] { "notes" } : Array.Empty<string>()).Concat(t.VoiceTriggers ?? []).Select(Words).ToArray()).ToArray();
+        // The explicit Template command uses names only; legacy openings still accept voice triggers.
+        var names = templates.Select(t => new[] { t.Name }.Concat(t.Name.Equals("General notes", StringComparison.OrdinalIgnoreCase) ? new[] { "notes" } : Array.Empty<string>()).Select(Words).ToArray()).ToArray();
         var vocab = names.Select(ns => {
             var words = new List<string>();
             foreach (string w in ns.SelectMany(n => n)) if (!words.Any(k => Same(w, k))) words.Add(w);
@@ -55,9 +55,10 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
             int at = start + m.Index;
             string gap = source[previous..at];
             if (previous != start && !gap.All(c => char.IsWhiteSpace(c) && c != '\r' && c != '\n' || "-\u2011'\u2019".Contains(c))) break;
+            if (char.IsDigit(m.Value[0]) && gap.Any(c => "-+\u2013\u2212.,".Contains(c))) break;
             previous = at + m.Length;
             string word = m.Value.ToLowerInvariant();
-            foreach (int i in Enumerable.Range(0, templates.Count)) if (names[i].Any(n => Covers(said, n))) namedOnce.Add(i);
+            foreach (int i in Enumerable.Range(0, templates.Count)) if (names[i].Any(n => Covers(said, n) || said.Count > 0 && Runs(said, n) && Same(said[^1], n[^1]))) namedOnce.Add(i);
             var next = new List<string>(said) { word };
             bool adds = false;
             for (int i = 0; i < templates.Count; i++) {
@@ -67,7 +68,7 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
                 for (int j = 0; j < vocab[i].Count; j++) if (!matched[i][j] && Same(word, vocab[i][j])) { matched[i][j] = true; adds = true; }
             }
             if (adds) { said.Add(word); end = previous; }
-            else if (!new[] { "a", "an", "the", "my", "our" }.Contains(word)) break;
+            else if (said.Count > 0 || !new[] { "a", "an", "the", "my", "our" }.Contains(word)) break;
         }
         if (said.Count == 0) return null;
         var ranked = templates.Select((t, i) => new {
