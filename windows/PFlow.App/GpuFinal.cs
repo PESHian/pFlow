@@ -126,7 +126,7 @@ internal sealed class GpuFinal : IAsyncDisposable
     void Disable(string reason, Exception e)
     {
         stopped = true; ready?.Dispose(); ready = null;
-        log("GPU fallback to CPU: " + reason + " (" + e.GetType().Name + ")");
+        log("GPU fallback to CPU: " + reason + " (" + e.GetType().Name + (e is FileNotFoundException ? ": Vulkan loader unavailable" : "") + ")");
         if (key != null && cpuMs > 0) Save(new(key, false, cpuMs, 0, Math.Min(2, failureSessions + 1)));
     }
     internal async Task<(string Text, SpeechMetrics Metrics)?> TryRun(string audio, string language, string prompt, double seconds, CancellationToken cancel)

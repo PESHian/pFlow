@@ -55,6 +55,8 @@ internal sealed partial class Program : Application
     readonly Mutex single = new(true, ThisCopy.Identity.InstanceLock, out _);
     [STAThread] public static int Main(string[] args)
     {
+        // Children inherit this mode: a missing optional GPU DLL must never open a Windows error box.
+        NativeErrorDialogs.Suppress();
         if (InstalledCopies.RunsFromPackage(Environment.ProcessPath ?? "")) { MessageBox.Show("Install pFlow first: double-click pFlow Setup.", "pFlow by Pesh"); return 0; }
         if (args.Contains(UninstallEntry.UninstallSwitch)) return Uninstaller.Run(args.Contains("--quiet"));
         var app = new Program();

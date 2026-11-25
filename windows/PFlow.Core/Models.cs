@@ -31,7 +31,19 @@ public sealed class DictationTemplate
     public List<ReportSection> Sections { get; set; } = [];
     public List<string>? VoiceTriggers { get; set; }
     public bool NeedsAI => Sections.Any(s => s.IncludeFullDictation != true);
-    // Migration/reference fixtures only. New users start with an empty template catalog.
+    public static DictationTemplate GeneralNotes() => new() {
+        Name = "General notes", Title = "Notes",
+        Instructions = "Organize what the speaker said. Keep their words, names, numbers and dates. Do not add facts or advice.",
+        HeadingStyle = "uppercase", BoldHeadings = true, MissingText = "None mentioned.",
+        VoiceTriggers = ["notes layout", "general notes template"],
+        Sections = [
+            new() { Title = "Summary", Instructions = "One or two short sentences on what this is about.", Summarize = true },
+            new() { Title = "Key points", Instructions = "The main points, one per line, in the speaker's words.", Bullets = true },
+            new() { Title = "Details", Instructions = "Everything the speaker said, in order.", IncludeFullDictation = true },
+            new() { Title = "Next steps", Instructions = "Only actions or to-dos the speaker stated, with who and when if they said it.", Bullets = true }
+        ]
+    };
+    // Migration/reference fixtures only.
     public static List<DictationTemplate> LegacyExamples() => new[] { "Police report", "Supplement", "Follow-up report" }.Select((name, index) => new DictationTemplate {
         Name = name, Title = index == 0 ? "Incident report" : index == 1 ? "Supplemental report" : name,
         Instructions = "Write a factual report. Preserve the speaker's perspective. Do not infer facts or include advice.",
@@ -107,11 +119,12 @@ public sealed class Preferences
         if (!System.Text.RegularExpressions.Regex.IsMatch(WaveBlend ?? "", "^[0-9a-fA-F]{6}$")) WaveBlend = "3DFF85";
         if (!double.IsFinite(CapsuleX) || !double.IsFinite(CapsuleY)) { CapsuleX = CapsuleY = -1; CapsulePositionVersion = 0; }
         DictionaryTerms ??= []; DictionaryReplacements ??= []; Templates ??= [];
-        if (TemplateCatalogVersion < 1) {
+        if (TemplateCatalogVersion < 2) {
             var removed = Templates.Where(DictationTemplate.IsUnchangedExample).Select(template => template.Id).ToHashSet();
             Templates.RemoveAll(template => DictationTemplate.IsUnchangedExample(template));
             if (ActiveTemplateId.HasValue && removed.Contains(ActiveTemplateId.Value) && !Templates.Any(template => template?.Id == ActiveTemplateId)) ActiveTemplateId = null;
-            TemplateCatalogVersion = 1;
+            if (!Templates.Any(template => string.Equals(template?.Name, "General notes", StringComparison.OrdinalIgnoreCase))) Templates.Add(DictationTemplate.GeneralNotes());
+            TemplateCatalogVersion = 2;
         }
         LiveTextMode = LiveTextModes.Resolve(LiveTextMode);
         Language = string.IsNullOrWhiteSpace(Language) || Language.Equals("auto", StringComparison.OrdinalIgnoreCase) ? "en" : Language.Trim().ToLowerInvariant();
@@ -141,7 +154,7 @@ public sealed class StateStore
     public StateStore(string directory)
     {
         DirectoryPath = directory; Directory.CreateDirectory(directory);
-        Preferences = Read<Preferences>("settings.json") ?? new(); bool migrate = Preferences.TemplateCatalogVersion < 1; Preferences.Validate();
+        Preferences = Read<Preferences>("settings.json") ?? new(); bool migrate = Preferences.TemplateCatalogVersion < 2; Preferences.Validate();
         History = Read<List<Transcript>>("history.json") ?? [];
         if (migrate) {
             string settings = Path.Combine(directory, "settings.json"), backup = Path.Combine(directory, "settings-before-custom-templates.json");

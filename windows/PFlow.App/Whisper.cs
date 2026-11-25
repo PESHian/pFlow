@@ -129,6 +129,7 @@ internal sealed class Whisper : IAsyncDisposable
         for (int i = 0; i < samples.Length; i++) samples[i] = BitConverter.ToInt16(pcm, i * 2) / 32768f;
         gpu = new GpuFinal(async (accelerated, token) => await SpeechWorker.Start(accelerated ? executable : Executable, ModelPath, null, token),
             async token => {
+                GpuLoader.RequireAvailable();
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(10));
                 using var process = Process.Start(new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardOutput = true, RedirectStandardError = true, Arguments = "--device-info" }) ?? throw new IOException("GPU check could not start.");

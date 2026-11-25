@@ -3,7 +3,7 @@
     <OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>disable</ImplicitUsings><Nullable>enable</Nullable><AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <AssemblyName>pFlow</AssemblyName><Product>pFlow</Product><Company>Pesh</Company><Version>0.1.37</Version><ApplicationIcon>Assets/Pesh.ico</ApplicationIcon><ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>pFlow</AssemblyName><Product>pFlow</Product><Company>Pesh</Company><Version>0.1.38</Version><ApplicationIcon>Assets/Pesh.ico</ApplicationIcon><ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
   <!-- W6: a build is pFlow (the release) only when the package build asks for it with PFlowRelease=true
