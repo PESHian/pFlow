@@ -2,6 +2,9 @@ using PFlow.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+if (args.Contains("--spoken-template-only")) { SpokenTemplateChecks.Run(); return; }
+SpokenTemplateChecks.Run();
+
 if (args.Contains("--updates-network-only")) { await UpdateChecks.Network(); return; }
 if (args.Contains("--paste-only")) { PasteRuleChecks.Run(); return; }
 if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {

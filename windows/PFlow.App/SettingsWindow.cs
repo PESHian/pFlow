@@ -289,22 +289,51 @@ internal sealed partial class SettingsWindow : Window
     }
     UIElement Templates()
     {
-        var p = Panel(); p.Children.Add(Text("Create your own templates, or use plain dictation without a format. Give a new template a name, then edit and save its sections below."));
-        var picker = new ComboBox { DisplayMemberPath = "Name", ItemsSource = store.Preferences.Templates, SelectedItem = store.Preferences.Templates.FirstOrDefault(x => x.Id == store.Preferences.ActiveTemplateId) }; System.Windows.Automation.AutomationProperties.SetName(picker, "Your templates"); p.Children.Add(picker);
+        var p = Panel(); p.Children.Add(Text("General notes is an example you can use or change. Choose a template below, or use plain dictation without a format."));
+        p.Children.Add(Text("For one take, start with 'Template' and a word of the name. Say 'Template General notes. Call Sam about the roof.' for General notes. You can also start with 'Use General notes.' Choose plain dictation below to turn off the saved format."));
+        var choices = new StackPanel(); p.Children.Add(choices);
+        var current = Text(""); p.Children.Add(current);
+        var preview = new StackPanel(); p.Children.Add(preview);
         var empty = Text("No templates yet. Create one below whenever you need it."); empty.Visibility = store.Preferences.Templates.Count == 0 ? Visibility.Visible : Visibility.Collapsed; p.Children.Add(empty);
         var editor = Pannable(new TextBox { AcceptsReturn = true, AcceptsTab = true, FontFamily = new FontFamily("Consolas"), Height = 280, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
         p.Children.Add(Text("Template name")); var name = new TextBox(); System.Windows.Automation.AutomationProperties.SetName(name, "Template name"); p.Children.Add(name);
         var create = Button("New template", () => { var t = new DictationTemplate { Name = name.Text.Trim(), Sections = [new() { Title = "Narrative", IncludeFullDictation = true }] }; editor.Text = JsonSerializer.Serialize(t, StateStore.Json); });
         create.IsEnabled = false; name.TextChanged += (_, _) => create.IsEnabled = !string.IsNullOrWhiteSpace(name.Text); p.Children.Add(create);
-        picker.SelectionChanged += (_, _) => { if (picker.SelectedItem is DictationTemplate t) { store.Preferences.ActiveTemplateId = t.Id; editor.Text = JsonSerializer.Serialize(t, StateStore.Json); Save(); } };
-        if (picker.SelectedItem is DictationTemplate selected) editor.Text = JsonSerializer.Serialize(selected, StateStore.Json);
-        p.Children.Add(Button("Use plain dictation", () => { picker.SelectedItem = null; store.Preferences.ActiveTemplateId = null; Save(); })); p.Children.Add(editor);
+        void ShowTemplate(DictationTemplate? selected) {
+            current.Text = selected == null ? "In use: Plain dictation" : "In use: " + selected.Name;
+            preview.Children.Clear();
+            if (selected == null) { editor.Text = ""; preview.Children.Add(Text("Your words without template headings or sections.")); return; }
+            editor.Text = JsonSerializer.Serialize(selected, StateStore.Json);
+            preview.Children.Add(Text("Title: " + (string.IsNullOrWhiteSpace(selected.Title) ? "No title" : selected.Title)));
+            if (!string.IsNullOrWhiteSpace(selected.Instructions)) preview.Children.Add(Text(selected.Instructions));
+            preview.Children.Add(Text("Headings: " + selected.HeadingStyle + (selected.BoldHeadings == true ? ", bold" : "")));
+            foreach (var section in selected.Sections) {
+                string format = section.IncludeFullDictation == true ? "Full dictation" : section.Summarize ? "Summary" : "Selected details";
+                if (section.Bullets) format += ", bullet points";
+                preview.Children.Add(Text(section.Title + " · " + format + ". " + section.Instructions));
+            }
+            preview.Children.Add(Text("When nothing was mentioned: " + selected.MissingText));
+        }
+        void RefreshChoices() {
+            choices.Children.Clear();
+            void AddChoice(string label, DictationTemplate? template) {
+                var choice = new RadioButton { Content = label, GroupName = "ActiveTemplate", Margin = new Thickness(0, 4, 0, 4), IsChecked = template == null ? store.Preferences.ActiveTemplateId == null : store.Preferences.ActiveTemplateId == template.Id };
+                choice.SetResourceReference(Control.ForegroundProperty, "PeshText");
+                System.Windows.Automation.AutomationProperties.SetName(choice, label);
+                choice.Checked += (_, _) => { store.Preferences.ActiveTemplateId = template?.Id; ShowTemplate(template); Save(); };
+                choices.Children.Add(choice);
+            }
+            AddChoice("Plain dictation", null);
+            foreach (var template in store.Preferences.Templates) AddChoice(template.Name, template);
+            ShowTemplate(store.Preferences.Templates.FirstOrDefault(t => t.Id == store.Preferences.ActiveTemplateId));
+        }
+        RefreshChoices(); p.Children.Add(editor);
         p.Children.Add(Button("Save template JSON", () => {
             try {
                 var t = JsonSerializer.Deserialize<DictationTemplate>(editor.Text, StateStore.Json) ?? throw new InvalidDataException("Enter a template first.");
                 if (string.IsNullOrWhiteSpace(t.Name) || t.Sections == null || t.Sections.Count == 0 || t.Sections.Any(x => x == null || x.Title == null)) throw new InvalidDataException("A template needs a name and sections.");
                 int index = store.Preferences.Templates.FindIndex(x => x.Id == t.Id); if (index < 0) store.Preferences.Templates.Add(t); else store.Preferences.Templates[index] = t;
-                store.Preferences.ActiveTemplateId = t.Id; empty.Visibility = Visibility.Collapsed; picker.ItemsSource = null; picker.ItemsSource = store.Preferences.Templates; picker.SelectedItem = t; Save();
+                store.Preferences.ActiveTemplateId = t.Id; empty.Visibility = Visibility.Collapsed; RefreshChoices(); Save();
             } catch (Exception e) { MessageBox.Show(e.Message, "Template was not saved"); }
         }));
 
