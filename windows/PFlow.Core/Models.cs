@@ -92,6 +92,8 @@ public sealed class Preferences
     public double CapsuleY { get; set; } = -1;
     public List<string> DictionaryTerms { get; set; } = [];
     public List<DictionaryEntry> DictionaryReplacements { get; set; } = [];
+    [JsonIgnore] public List<string> RecognitionTerms => DictionaryTerms.Concat(DictionaryReplacements.Select(x => x.Replacement))
+        .Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     public List<DictationTemplate> Templates { get; set; } = [];
     public int TemplateCatalogVersion { get; set; }
     public Guid? ActiveTemplateId { get; set; }

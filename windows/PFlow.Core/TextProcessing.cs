@@ -4,6 +4,11 @@ namespace PFlow.Core;
 
 public static class TextProcessing
 {
+    public static string RecognitionPrompt(IEnumerable<string> vocabulary)
+    {
+        string terms = string.Join(", ", vocabulary.Where(x => !string.IsNullOrWhiteSpace(x))).Trim();
+        return terms[..Math.Min(terms.Length, 2000)];
+    }
     public static bool SameText(string left, string right) => left.Replace("\r\n", "\n").Replace('\r', '\n') == right.Replace("\r\n", "\n").Replace('\r', '\n');
     /// The same words in the same order, whatever the line breaks and spaces between them.
     public static bool SameWords(string left, string right) => Words(left) == Words(right);
@@ -11,15 +16,7 @@ public static class TextProcessing
     public static int WordCount(string text) => Regex.Matches(text, @"\S+").Count;
     public static string Replace(string text, IEnumerable<DictionaryEntry> entries)
     {
-        var rules = entries.Where(x => !string.IsNullOrWhiteSpace(x.Heard) && !string.IsNullOrWhiteSpace(x.Replacement))
-            .OrderByDescending(x => x.Heard.Length).GroupBy(x => x.Heard.Trim(), StringComparer.OrdinalIgnoreCase).Select(x => x.First()).ToList();
-        if (rules.Count == 0) return text;
-        var patterns = rules.Select(x => string.Join(@"\s+", Regex.Split(x.Heard.Trim(), @"\s+").Select(Regex.Escape))).ToList();
-        var expression = @"(?<![\p{L}\p{N}_])(?:" + string.Join("|", patterns.Select((p, i) => $"(?<r{i}>{p})")) + @")(?![\p{L}\p{N}_])";
-        return Regex.Replace(text, expression, match => {
-            for (int i = 0; i < rules.Count; i++) if (match.Groups[$"r{i}"].Success) return rules[i].Replacement;
-            return match.Value;
-        }, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+        return DictionarySpelling.Apply(text, entries);
     }
     public static bool SupportsEnglishCleanup(string language) => language.Equals("en", StringComparison.OrdinalIgnoreCase) || language.Equals("english", StringComparison.OrdinalIgnoreCase);
     // These filler and fidelity rules are English only; preserve other languages.
