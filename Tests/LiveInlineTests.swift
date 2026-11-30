@@ -910,6 +910,28 @@ struct LiveInlineTests {
         await coordinator.cancel()
     }
 
+    @Test func dictionaryMeaningShapesTheLiveTypedFinal() async {
+        let field = SimulatedTextField("")
+        let session = FakeSession()
+        session.textToReturn = "Set up WIX authentication. I lit several Wix on a candle."
+        let cleaner = FakeCleaner()
+        cleaner.choices = [1: "wicks"]
+        let injector = LiveFakeInjector(field: field)
+        let history = FakeHistory()
+        let coordinator = RecordingCoordinator(
+            session: session, injector: injector, history: history, hud: FakeHUD(), sounds: FakeSounds(),
+            cleaner: cleaner, cleanupEnabled: { false }, vocabulary: { [] }, deviceName: { nil },
+            replacements: { [.init(heard: "wicks", replacement: "Wix")] }, liveTextMode: { .typeInApp })
+        coordinator.begin()
+        await Task.yield()
+        session.emit("Set up WIX")
+        session.emit("Set up WIX authentication")
+        await coordinator.finish()
+        #expect(field.value == "Set up Wix authentication. I lit several wicks on a candle.")
+        #expect(history.saved == [field.value])
+        #expect(cleaner.dictionaryCalls == 1)
+    }
+
     @Test func cleanupAndDictionaryRulesShapeTheTypedFinal() async {
         let field = SimulatedTextField("")
         let session = FakeSession()
