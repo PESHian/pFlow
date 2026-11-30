@@ -125,8 +125,9 @@ final class AppState {
         (modelContainer, historyUnavailable) = HistoryContainer.make()
 
         soundsEnabled = (UserDefaults.standard.object(forKey: "soundsEnabled") as? Bool) ?? true
-        transcriptionEngine = TranscriptionEngine.saved()
-        if transcriptionEngine == .parakeet { ParakeetModelStore.shared.download() }
+        let savedEngine = TranscriptionEngine.saved()
+        transcriptionEngine = savedEngine
+        if savedEngine == .parakeet { ParakeetModelStore.shared.download() }
         liveTextMode = LiveTextMode.saved()
         showInDock = (UserDefaults.standard.object(forKey: "showInDock") as? Bool) ?? false
         showInMenuBar = (UserDefaults.standard.object(forKey: "showInMenuBar") as? Bool) ?? true
