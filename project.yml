@@ -25,6 +25,9 @@ packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
     revision: 503b4bd1bbf7220882de39fe8ae6716aae4132da
+    # Parakeet decodes its own numbers, case, and punctuation. NeMo is for
+    # separate text normalization/TTS APIs that pFlow does not call.
+    traits: []
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
     from: "2.0.0"
