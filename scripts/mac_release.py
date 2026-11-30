@@ -45,8 +45,15 @@ def preflight(env):
         raise ValueError('The selected usable Developer ID identity does not match the approved publisher and team')
     if run('spctl', '--status').strip() != b'assessments enabled':
         raise ValueError('Enable Gatekeeper before preparing a trusted release')
-    profile = env.get('YAP_NOTARY_PROFILE', 'yap-notary')
-    notary = ['--keychain-profile', profile] + (['--keychain', keychain] if keychain else [])
+    api = [env.get(name, '') for name in ('PFLOW_NOTARY_KEY', 'PFLOW_NOTARY_KEY_ID', 'PFLOW_NOTARY_ISSUER')]
+    if any(api):
+        key, key_id, issuer = api
+        if not key or not Path(key).is_file() or not re.fullmatch(r'[A-Z0-9]{10}', key_id) or not re.fullmatch(r'[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}', issuer):
+            raise ValueError('Set all three valid notary API-key settings')
+        notary = ['--key', key, '--key-id', key_id, '--issuer', issuer]
+    else:
+        profile = env.get('YAP_NOTARY_PROFILE', 'yap-notary')
+        notary = ['--keychain-profile', profile] + (['--keychain', keychain] if keychain else [])
     run('xcrun', 'notarytool', 'history', *notary, '--output-format', 'json')
     return team, identity, keychain, notary
 

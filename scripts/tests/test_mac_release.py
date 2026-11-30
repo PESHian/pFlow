@@ -133,6 +133,32 @@ class MacReleaseTests(unittest.TestCase):
         self.assertTrue(all(IDENTITY in a for a in signed))
         self.assertEqual(sum(a[:3] == ('xcrun', 'notarytool', 'submit') for a in self.calls), 2)
 
+    def test_api_key_auth_is_used_for_history_and_both_submissions(self):
+        key = self.root / 'fictional.p8'; key.write_text('fictional private key')
+        env = dict(ENV, PFLOW_NOTARY_KEY=str(key), PFLOW_NOTARY_KEY_ID='ABC123DE45',
+                   PFLOW_NOTARY_ISSUER='12345678-1234-1234-1234-123456789012')
+        release.package(self.app, self.dist, env=env)
+        calls = [a for a in self.calls if a[:2] == ('xcrun', 'notarytool')]
+        self.assertEqual(len(calls), 3)
+        for call in calls:
+            self.assertEqual(call[call.index('--key') + 1], str(key))
+            self.assertEqual(call[call.index('--key-id') + 1], 'ABC123DE45')
+            self.assertEqual(call[call.index('--issuer') + 1], env['PFLOW_NOTARY_ISSUER'])
+            self.assertNotIn('--keychain-profile', call)
+        self.assertEqual(sum(a[:3] == ('xcrun', 'stapler', 'validate') for a in self.calls), 3)
+
+    def test_partial_or_invalid_api_auth_never_falls_back_to_profile(self):
+        key = self.root / 'fictional.p8'; key.write_text('fictional private key')
+        values = dict(PFLOW_NOTARY_KEY=str(key), PFLOW_NOTARY_KEY_ID='ABC123DE45',
+                      PFLOW_NOTARY_ISSUER='12345678-1234-1234-1234-123456789012')
+        for field in values:
+            for bad in ['', 'invalid']:
+                with self.subTest(field=field, bad=bad):
+                    self.calls.clear()
+                    with self.assertRaises(ValueError):
+                        release.preflight(dict(ENV, **(values | {field: bad})))
+                    self.assertFalse(any(a[:2] == ('xcrun', 'notarytool') for a in self.calls))
+
     def test_notary_exit_zero_without_accepted_is_rejected(self):
         for status in ['Invalid', 'In Progress', 'Rejected', '']:
             with self.subTest(status=status):
