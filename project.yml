@@ -12,7 +12,7 @@ settings:
     SWIFT_STRICT_CONCURRENCY: minimal
     SWIFT_SERIALIZE_DEBUGGING_OPTIONS: NO
     OTHER_SWIFT_FLAGS: '$(inherited) -file-prefix-map "$(SRCROOT)=/_/pflow" -debug-prefix-map "$(SRCROOT)=/_/pflow"'
-    MARKETING_VERSION: "0.3.22"
+    MARKETING_VERSION: "0.3.23"
     CURRENT_PROJECT_VERSION: "66"
     PFLOW_DEVELOPER_TEAM: ""
     DEAD_CODE_STRIPPING: YES
@@ -22,6 +22,9 @@ settings:
     ONLY_ACTIVE_ARCH: NO
 
 packages:
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    revision: 503b4bd1bbf7220882de39fe8ae6716aae4132da
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
     from: "2.0.0"
@@ -34,6 +37,7 @@ targets:
       - path: Sources
     dependencies:
       - package: KeyboardShortcuts
+      - package: FluidAudio
       # pFlow Dictation, the input method for live words, ships inside the app;
       # pFlow installs or updates it in ~/Library/Input Methods at launch.
       # Built first, copied in by "Embed pFlow Dictation" below.

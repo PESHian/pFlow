@@ -88,6 +88,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let app = AppState.shared
         app.bootstrap()
         InstalledCopies.retireOlderCopies(login: app.launchAtLogin)
+        if TranscriptionEngine.takeNotice() {
+            app.openMain(page: .settings)
+            let notice = NSAlert()
+            notice.messageText = "A new listener is here"
+            notice.informativeText = "It can pick words by their meaning. Switch to it, or keep your current listener. You can change this in Settings any time."
+            notice.addButton(withTitle: "Switch to the new listener")
+            notice.addButton(withTitle: "Keep my current listener")
+            if notice.runModal() == .alertFirstButtonReturn {
+                ParakeetModelStore.shared.download { app.transcriptionEngine = .parakeet }
+            }
+        }
 
         if !app.permissions.allGranted {
             app.openOnboarding()

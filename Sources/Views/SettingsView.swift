@@ -160,6 +160,7 @@ struct DownloadControls: Equatable {
 /// takes the widest section's own width, and anything wider than the window
 /// is centred and cut off on both sides.
 struct SettingsContent: View {
+    @State private var parakeet = ParakeetModelStore.shared
     let model: SettingsPageModel
 
     var body: some View {
@@ -386,8 +387,20 @@ struct SettingsContent: View {
                         ForEach(TranscriptionEngine.allCases) { engine in Text(engine.title).tag(engine) }
                     }
                     .disabled(!model.idle)
-                    Text("Both run on this Mac. Apple Intelligence handles cleanup with either engine.")
+                    Text("All run on this Mac. Apple Intelligence handles cleanup with any listener.")
                         .peshText(12).foregroundStyle(.secondary)
+                    if model.engine.wrappedValue == .parakeet || parakeet.isDownloading || parakeet.errorMessage != nil {
+                        Button(parakeet.isReady ? "New listener is ready" : "Get the new listener") {
+                            parakeet.download()
+                        }.disabled(parakeet.isDownloading || parakeet.isReady)
+                        if parakeet.isDownloading {
+                            ProgressView(value: parakeet.progress)
+                            Text("Getting the new listener ready. Your current listener still works.").peshText(12)
+                        } else if !parakeet.isReady {
+                            Text("Apple listens until the new listener is ready.").peshText(12)
+                        }
+                        if let message = parakeet.errorMessage { Text(message).peshText(12).foregroundStyle(.red) }
+                    }
                     if model.engine.wrappedValue == .whisper {
                         // One state, one set of controls: nothing is shown
                         // that cannot be acted on right now (no Cancel unless
@@ -508,7 +521,7 @@ struct SettingsContent: View {
             Text("pFlow · by Pesh")
                 .peshText(11).foregroundStyle(.tertiary)
             Spacer()
-            Text("MIT licensed")
+            Text("MIT licensed. Parakeet TDT v3 by NVIDIA: CC-BY-4.0. Core ML conversion and FluidAudio by Fluid Inference: MIT. Model and runtime licenses are included with pFlow.")
                 .peshText(11).foregroundStyle(.tertiary)
         }
     }
