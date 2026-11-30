@@ -95,8 +95,8 @@ internal static class LiveTextChecks
             var changed = before.Where(pair => pair.Key is not ("useAICleanup" or "templateCatalogVersion" or "templates") && !JsonNode.DeepEquals(pair.Value, loaded[pair.Key])).Select(pair => pair.Key).ToList();
             Check("every earlier setting survives unchanged " + string.Join(",", changed), changed.Count == 0);
             Check("the retired AI cleanup switch is dropped", before.ContainsKey("useAICleanup") && !loaded.ContainsKey("useAICleanup"));
-            Check("the only new settings are Live text and the troubleshooting log (W5), which an older file reads as off",
-                loaded.Select(x => x.Key).Except(before.Select(x => x.Key)).SequenceEqual(new[] { "liveTextMode", "troubleshootingLog" }) && loaded["troubleshootingLog"]!.GetValue<bool>() == false);
+            Check("new fields keep Live text and logs off and the old listener on Whisper",
+                loaded.Select(x => x.Key).Except(before.Select(x => x.Key)).SequenceEqual(new[] { "speechListener", "liveTextMode", "troubleshootingLog" }) && loaded["troubleshootingLog"]!.GetValue<bool>() == false && loaded["speechListener"]!.GetValue<string>() == SpeechListeners.Whisper);
             store.Preferences.LiveTextMode = "preview"; store.SavePreferences();
             Check("a saved Preview in pFlow choice loads as Type in the current app", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.TypeInApp);
             store.Preferences.LiveTextMode = LiveTextModes.TypeInApp; store.SavePreferences();

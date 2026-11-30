@@ -232,6 +232,13 @@ internal sealed partial class SettingsWindow : Window
         language.SelectionChanged += (_, _) => { if (language.SelectedValue is string value) { store.Preferences.Language = value; store.SavePreferences(); } };
         p.Children.Add(language);
         // One speech model, in every package: named here, nothing to choose or download.
+        var listeners = new[] { new { Id = SpeechListeners.Whisper, Name = "Whisper small (default)" }, new { Id = SpeechListeners.Parakeet, Name = "Parakeet v3" } };
+        p.Children.Add(Text("Speech listener"));
+        var listener = new ComboBox { ItemsSource = listeners, DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = SpeechListeners.Resolve(store.Preferences.SpeechListener), Margin = new Thickness(0, 0, 0, 10) };
+        listener.IsEnabled = !busy();
+        listener.SelectionChanged += (_, _) => { if (listener.SelectedValue is string value) { store.Preferences.SpeechListener = value; store.SavePreferences(); } };
+        p.Children.Add(listener);
+        p.Children.Add(Muted("Both are included. Whisper shows live words and is the backup if Parakeet cannot finish. Parakeet supports 25 languages on x64 and ARM64; other languages and x86 use Whisper."));
         var speechModel = Text(SpeechModels.SettingsLine); System.Windows.Automation.AutomationProperties.SetName(speechModel, SpeechModels.SettingsLine); p.Children.Add(speechModel);
         if (whisper.OwnCopyNote is { } ownCopy) { var note = Text(ownCopy); note.FontSize = 12; note.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); p.Children.Add(note); }
         p.Children.Add(processingTime);

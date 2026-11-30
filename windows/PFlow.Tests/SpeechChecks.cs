@@ -9,6 +9,37 @@ internal static class SpeechChecks
     public static void Run()
     {
         passed = 0;
+        Check("fresh Windows settings keep Whisper after the memory comparison", new Preferences().SpeechListener == SpeechListeners.Whisper);
+        string folder = Path.Combine(Path.GetTempPath(), "pflow-listener-tests-" + Guid.NewGuid());
+        try {
+            var store = new StateStore(folder);
+            foreach (string choice in new[] { SpeechListeners.Parakeet, SpeechListeners.Whisper }) {
+                store.Preferences.SpeechListener = choice; store.SavePreferences();
+                Check("listener choice persists: " + choice, new StateStore(folder).Preferences.SpeechListener == choice);
+            }
+        } finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
+        Check("both listener choices and unknown settings are safe", SpeechListeners.Resolve("parakeet") == "parakeet" && SpeechListeners.Resolve("whisper") == "whisper" && SpeechListeners.Resolve("future") == "whisper");
+        foreach (var language in "bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk".Split(' '))
+            Check("Parakeet covers " + language + " on x64 and ARM64", ParakeetModel.Supports(language, "X64") && ParakeetModel.Supports(language, "Arm64"));
+        Check("unsupported languages and x86 fall back", !ParakeetModel.Supports("ja", "X64") && !ParakeetModel.Supports("en", "X86"));
+        foreach (string failure in new[] { "load", "run", "empty", "unsupported", "off" }) {
+            bool backup = false; var reasons = new List<string>();
+            string text = SpeechListeners.Finish(failure != "off", failure != "unsupported",
+                () => failure == "empty" ? Task.FromResult<string?>(" ") : throw new IOException("injected " + failure),
+                () => { backup = true; return Task.FromResult("All of the fictional take, including its last words."); }, reasons.Add, default).GetAwaiter().GetResult();
+            Check(failure + " keeps the whole take through the backup", backup && text == "All of the fictional take, including its last words.");
+            Check(failure + " has a reason only when selected", failure == "off" ? reasons.Count == 0 : reasons.Count == 1);
+        }
+        bool touched = false;
+        Check("Parakeet result reaches cleanup without the backup", SpeechListeners.Finish(true, true,
+            () => Task.FromResult<string?>("Set up Wix authentication."), () => { touched = true; return Task.FromResult("wicks"); }, _ => {}, default).GetAwaiter().GetResult() == "Set up Wix authentication." && !touched);
+        using (var canceled = new CancellationTokenSource()) {
+            canceled.Cancel(); bool threw = false;
+            try { SpeechListeners.Finish(true, true, () => Task.FromResult<string?>("wrong"), () => { touched = true; return Task.FromResult("wrong"); }, _ => {}, canceled.Token).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { threw = true; }
+            Check("canceled recognition never inserts fallback text", threw && !touched);
+        }
+
         Check("Whisper small is the one speech model, pinned by size and SHA-256, named in Settings as included",
             SpeechModels.Small.FileName == "ggml-small.bin" && SpeechModels.Small.Bytes == 487601967 && SpeechModels.Small.Sha == "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
             && SpeechModels.SettingsLine == "Speech model: Whisper small (included)");
