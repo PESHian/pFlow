@@ -120,11 +120,9 @@ final class WhisperTranscriber: StreamingTranscriber {
             try Task.checkCancellation()
             let audio = directory.appending(path: "audio.wav")
             let language = Self.language(for: locale)
-            if recognitionPrompt.isEmpty, let worker, let text = try await Self.finishWithHelper(worker, audio: audio, language: language) {
+            if let worker, let text = try await Self.finishWithHelper(worker, audio: audio, language: language, prompt: recognitionPrompt) {
                 return text
             }
-            // The loaded helper's protocol has no prompt field. Use the CLI's
-            // prompt-aware whole-take pass when this take has dictionary hints.
             worker?.stop()
             return try await Self.transcribe(audio: audio, model: modelURL,
                 executable: executableURL, output: directory.appending(path: "result"), locale: locale, prompt: recognitionPrompt)
@@ -137,12 +135,12 @@ final class WhisperTranscriber: StreamingTranscriber {
 
     /// The helper's finished text, or nil when it could not make it (whisper-cli
     /// then runs). Cancelling ends the helper and throws.
-    private static func finishWithHelper(_ worker: WhisperLiveWorking, audio: URL, language: String) async throws -> String? {
+    private static func finishWithHelper(_ worker: WhisperLiveWorking, audio: URL, language: String, prompt: String) async throws -> String? {
         let text: String? = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
                 DispatchQueue.global(qos: .userInitiated).async {
                     continuation.resume(returning: try? worker.finishTake(recording: audio, language: language,
-                                                                          threads: finalThreads))
+                                                                          threads: finalThreads, prompt: prompt))
                 }
             }
         } onCancel: {

@@ -65,11 +65,13 @@ final class FakeLiveWorker: WhisperLiveWorking, @unchecked Sendable {
         return try respond(call, samples)
     }
 
-    func finishTake(recording: URL, language: String, threads: Int) throws -> String {
+    var finishPrompts: [String] = []
+    func finishTake(recording: URL, language: String, threads: Int, prompt: String) throws -> String {
         let gate = lock.withLock { () -> DispatchSemaphore? in
             active += 1
             mostActive = max(mostActive, active)
             finishes.append((recording, language, threads))
+            finishPrompts.append(prompt)
             return finishGate
         }
         defer { lock.withLock { active -= 1 } }
@@ -397,6 +399,23 @@ struct WhisperLiveTests {
         #expect(frames.value == Int64(1.9 * 16_000))
         #expect(!cliRan(fake))
         #expect(worker.snapshot.stops >= 1)
+    }
+
+    @Test func hintsUseLoadedHelperAndReachItsFinishRequest() async throws {
+        let fake = try engine(final: "Cold CLI should not run")
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let worker = FakeLiveWorker()
+        worker.respond = { _, _ in [segment(" Set up Wix")] }
+        worker.finishText = { _, _, _ in "Set up Wix authentication." }
+        let transcriber = WhisperTranscriber(modelURL: fake.model, executableURL: fake.helper,
+                                             temporaryDirectory: fake.root, liveWorker: { worker })
+        try await transcriber.begin(locale: .init(identifier: "en-US"), contextualStrings: ["Wix", "Pesh"])
+        play(transcriber, seconds: 1.5)
+        await waitUntil { worker.snapshot.calls > 0 }
+        #expect(try await transcriber.finish() == "Set up Wix authentication.")
+        #expect(worker.finishes.count == 1 && !cliRan(fake))
+        #expect(worker.finishPrompts.count == 1)
+        #expect(worker.finishPrompts.first?.contains("Wix") == true)
     }
 
     @Test func helperThatCannotFinishFallsBackToWhisperCLI() async throws {

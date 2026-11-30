@@ -96,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             notice.addButton(withTitle: "Switch to the new listener")
             notice.addButton(withTitle: "Keep my current listener")
             if notice.runModal() == .alertFirstButtonReturn {
-                ParakeetModelStore.shared.download { app.transcriptionEngine = .parakeet }
+                app.requestParakeetSwitch()
             }
         }
 

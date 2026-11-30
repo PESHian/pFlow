@@ -34,11 +34,12 @@ final class ParakeetModelStore {
     private(set) var isDownloading = false
     private(set) var progress = 0.0
     private(set) var errorMessage: String?
+    @ObservationIgnored var didBecomeReady: @MainActor () -> Void = {}
     @ObservationIgnored private var task: Task<Void, Never>?
 
     func download(whenReady: @escaping @MainActor () -> Void = {}) {
         guard !isDownloading else { return }
-        if isReady { whenReady(); return }
+        if isReady { didBecomeReady(); whenReady(); return }
         isDownloading = true
         errorMessage = nil
         task = Task {
@@ -49,6 +50,7 @@ final class ParakeetModelStore {
                 }
                 try Task.checkCancellation()
                 isReady = true
+                didBecomeReady()
                 whenReady()
             } catch is CancellationError {
             } catch {

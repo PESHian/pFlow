@@ -36,6 +36,30 @@ struct ParakeetPolicyTests {
         #expect(TranscriptionEngine.takeNotice(in: d))
         #expect(!TranscriptionEngine.takeNotice(in: d))
     }
+    @Test func failedDownloadAndQuitKeepSwitchUntilReady() {
+        for engine in [TranscriptionEngine.apple, .whisper] {
+            let (d, name) = scratch(); defer { d.removePersistentDomain(forName: name) }
+            engine.save(in: d)
+            _ = TranscriptionEngine.takeNotice(in: d)
+            TranscriptionEngine.requestSwitch(in: d)
+            // Failed download: no completion; old listener works, intent survives a new defaults instance.
+            let relaunched = UserDefaults(suiteName: name)!
+            #expect(TranscriptionEngine.saved(in: relaunched) == engine)
+            #expect(relaunched.bool(forKey: TranscriptionEngine.pendingSwitchKey))
+            #expect(!TranscriptionEngine.takeNotice(in: relaunched))
+            #expect(TranscriptionEngine.completeSwitch(in: relaunched))
+            #expect(TranscriptionEngine.saved(in: d) == .parakeet)
+            #expect(!TranscriptionEngine.completeSwitch(in: d))
+        }
+    }
+    @Test func explicitChoiceCancelsPendingSwitch() {
+        let (d, name) = scratch(); defer { d.removePersistentDomain(forName: name) }
+        TranscriptionEngine.apple.save(in: d)
+        TranscriptionEngine.requestSwitch(in: d)
+        TranscriptionEngine.whisper.save(in: d)
+        #expect(!TranscriptionEngine.completeSwitch(in: d))
+        #expect(TranscriptionEngine.saved(in: d) == .whisper)
+    }
     @Test func languagesUseOnlyTheTwentyFiveSupportedCodes() {
         #expect(ParakeetLanguages.supported.count == 25)
         for language in ParakeetLanguages.supported { #expect(ParakeetLanguages.supports(Locale(identifier: language))) }

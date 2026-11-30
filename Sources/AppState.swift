@@ -183,7 +183,18 @@ final class AppState {
         permissions.requiresSpeechRecognition = transcriptionEngine != .whisper
     }
 
+    func requestParakeetSwitch() {
+        TranscriptionEngine.requestSwitch()
+        ParakeetModelStore.shared.download()
+    }
+
     func bootstrap() {
+        ParakeetModelStore.shared.didBecomeReady = { [weak self] in
+            if TranscriptionEngine.completeSwitch() { self?.transcriptionEngine = .parakeet }
+        }
+        if UserDefaults.standard.bool(forKey: TranscriptionEngine.pendingSwitchKey) {
+            ParakeetModelStore.shared.download()
+        }
         applyDockVisibility()
         observeWindowClosesForDockVisibility()
         permissions.refresh()
