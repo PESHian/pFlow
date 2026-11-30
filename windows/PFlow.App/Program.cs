@@ -81,7 +81,7 @@ internal sealed partial class Program : Application
             InsertionLog.Log = TroubleshootingLog.Start(directory, store.Preferences.TroubleshootingLog, Diagnostics.Recorder);
             // The diagnostic recorder's compact lines (what typing did, why it stopped) go to the log too.
             Diagnostics.Recorder.Compact = InsertionLog.Append;
-            whisper = new Whisper(directory);
+            whisper = new Whisper(directory) { SelectedEngine = () => SpeechListeners.Resolve(store.Preferences.SpeechListener) };
             textModel = new LocalTextModel(directory);
             if (whisper.OwnCopyNote is { } ownCopy) InsertionLog.Record(ownCopy);
             try { whisper.SweepPartials(); textModel.SweepPartials(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }

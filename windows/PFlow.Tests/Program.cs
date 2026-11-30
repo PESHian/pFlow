@@ -2,6 +2,7 @@ using PFlow.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+if (args.Contains("--parakeet-only")) { SpeechChecks.Run(); await LiveTextChecks.Run(); return; }
 await DictionarySpellingChecks.Run();
 if (args.Contains("--dictionary-only")) return;
 

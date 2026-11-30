@@ -8,6 +8,10 @@ internal sealed class Whisper : IAsyncDisposable
     readonly SemaphoreSlim modelLock = new(1);
     readonly CancellationTokenSource lifetime = new();
     SpeechWorker? worker;
+    ParakeetWorker? parakeet;
+    bool parakeetFailed;
+    internal Func<string> SelectedEngine { get; set; } = () => SpeechListeners.Whisper;
+    internal string FinishedEngine { get; private set; } = "Whisper small";
     GpuFinal? gpu;
     internal SpeechMetrics LastMetrics { get; private set; }
     internal int? WorkerId => worker?.Id;
@@ -161,7 +165,13 @@ internal sealed class Whisper : IAsyncDisposable
             // the finished text must come whenever recognition can complete. Worker-reported errors and the
             // caller's own cancel are not retried.
             for (int attempt = 1; ; attempt++) {
-                try { return await TranscribeOnce(audio, language, vocabulary, cancel); }
+                try {
+                    return await SpeechListeners.Finish(SelectedEngine() == SpeechListeners.Parakeet,
+                        ParakeetModel.Supports(language, RuntimeInformation.ProcessArchitecture.ToString()),
+                        () => TryParakeet(ParakeetWorker.ReadWave(audio), cancel),
+                        async () => { FinishedEngine = "Whisper small"; return await TranscribeOnce(audio, language, vocabulary, cancel); },
+                        reason => Diagnostics.Recorder.Event("parakeet.fallback", new DiagField("reason", reason), new DiagField("engine", "Whisper small")), cancel);
+                }
                 catch (SpeechWorkerLost) when (attempt == 1 && !cancel.IsCancellationRequested) { Retries++; ResetWorker(); }
             }
         } catch when (cancel.IsCancellationRequested) { ResetWorker(); throw new OperationCanceledException(cancel); }
@@ -198,6 +208,35 @@ internal sealed class Whisper : IAsyncDisposable
         } catch { ResetWorker(); throw; }
         finally { modelLock.Release(); }
     }
+    async Task EnsureParakeet(CancellationToken cancel)
+    {
+        if (parakeetFailed || parakeet is { Exited: false }) return;
+        try {
+            var previous = parakeet; parakeet = null; previous?.Dispose();
+            parakeet = await ParakeetWorker.Start(assets, cancel);
+            Diagnostics.Recorder.Event("parakeet.start", new DiagField("result", "ready"), new DiagField("loadMs", parakeet.LoadMs), new DiagField("provider", "cpu"));
+        } catch (OperationCanceledException) when (cancel.IsCancellationRequested) { throw; }
+        catch (Exception error) { FailParakeet(error); }
+    }
+    void FailParakeet(Exception error)
+    {
+        parakeet?.Dispose(); parakeet = null; parakeetFailed = true;
+        Diagnostics.Recorder.Event("parakeet.fallback", new DiagField("reason", error.GetType().Name), new DiagField("engine", "Whisper small"));
+    }
+    async Task<string?> TryParakeet(float[] samples, CancellationToken cancel)
+    {
+        var watch = Stopwatch.StartNew(); bool reused = parakeet is { Exited: false };
+        await EnsureParakeet(cancel); double initialization = watch.Elapsed.TotalMilliseconds;
+        if (parakeet == null) return null;
+        try {
+            var result = await parakeet.Transcribe(samples, cancel);
+            LastMetrics = new(reused, initialization, result.Ms, 0, 0, 0);
+            FinishedEngine = "Parakeet v3 int8 (CPU)";
+            Diagnostics.Recorder.Event("parakeet.finish", new DiagField("recognitionMs", result.Ms), new DiagField("provider", "cpu"));
+            return result.Text;
+        } catch (OperationCanceledException) when (cancel.IsCancellationRequested) { parakeet.Dispose(); parakeet = null; throw; }
+        catch (Exception error) { FailParakeet(error); return null; }
+    }
     /// Live windows sent to the worker; Off never sends any.
     internal int LiveRequests => Volatile.Read(ref liveRequests);
     int liveRequests;
@@ -230,11 +269,11 @@ internal sealed class Whisper : IAsyncDisposable
         finally { modelLock.Release(); }
     }
     /// Ends a stuck worker without waiting for the lock; the next request starts a new one.
-    internal void EndWorker() => worker?.Abort();
-    internal void Abort() { lifetime.Cancel(); worker?.Abort(); }
+    internal void EndWorker() { worker?.Abort(); parakeet?.Abort(); }
+    internal void Abort() { lifetime.Cancel(); worker?.Abort(); parakeet?.Abort(); }
     public async ValueTask DisposeAsync()
     {
         lifetime.Cancel(); await modelLock.WaitAsync();
-        try { if (gpu != null) await gpu.DisposeAsync(); ResetWorker(); } finally { modelLock.Release(); }
+        try { if (gpu != null) await gpu.DisposeAsync(); ResetWorker(); parakeet?.Dispose(); parakeet = null; } finally { modelLock.Release(); }
     }
 }
