@@ -1,6 +1,6 @@
 import Testing
 import AVFoundation
-@testable import Yap
+@testable import PFlow
 
 struct AudioLevelTests {
     @Test func waveformFollowsSyllablesWithoutHoldingPeaks() {

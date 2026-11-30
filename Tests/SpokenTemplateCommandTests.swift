@@ -1,5 +1,5 @@
 import Testing
-@testable import Yap
+@testable import PFlow
 
 struct SpokenTemplateCommandTests {
     @Test func understandsNaturalReportRequestsAndKeepsTheNarration() throws {

@@ -21,27 +21,30 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
     {
         state(Phase.Processing, "Transcribing");
         string raw;
+        string listener = whisper.SelectedEngine();
         using (var transcription = CancellationTokenSource.CreateLinkedTokenSource(cancel)) {
             // The worker reports progress about once a second and SpeechWorker ends one that goes
             // quiet (StallLimit), so a slow processor is never cut off while it is still working.
             // This outer limit only bounds the whole wait: ten times the recording plus two minutes.
             transcription.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(seconds * 10 + 120, 120, 3600)));
-            try { raw = await Measure("recognitionMs", () => SpeechListeners.WholeTake(whisper.SelectedEngine(), pieces,
+            try { raw = await Measure("recognitionMs", () => SpeechListeners.WholeTake(listener, pieces,
                 token => whisper.Transcribe(audio, store.Preferences.Language, store.Preferences.RecognitionTerms, token), transcription.Token)); }
             catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new RecognitionFailure("Transcription took too long. Try a shorter recording.", null); }
             catch (Exception error) when (error is not OperationCanceledException) { throw new RecognitionFailure(error.Message, error); }
         }
-        return await Shape(raw, folder, state, cancel);
+        string engine = listener == SpeechListeners.Parakeet ? whisper.FinishedEngine : "Whisper small";
+        InsertionLog.Record(engine.StartsWith("Parakeet", StringComparison.Ordinal) ? "take listener: parakeet" : "take listener: whisper");
+        return await Shape(raw, folder, state, cancel, engine.StartsWith("Parakeet", StringComparison.Ordinal));
     }
     /// Dictionary, cleanup (the rule-based one: fillers, capitals and spacing), paragraphs and
     /// templates, once, on the whole take's words. The local text model only sorts sentences into a
     /// report template's sections and judges ambiguous dictionary occurrences.
-    internal async Task<Prepared> Shape(string raw, string folder, Action<Phase, string?> state, CancellationToken cancel)
+    internal async Task<Prepared> Shape(string raw, string folder, Action<Phase, string?> state, CancellationToken cancel, bool parakeet = false)
     {
         var preferences = store.Preferences;
         bool localReady = preferences.UseLocalAI && textModel.FilesPresent;
         string text = await DictionarySpelling.Resolve(raw, preferences.DictionaryReplacements,
-            localReady ? (source, candidates, token) => textModel.DictionaryChoices(source, candidates, folder, token) : null, cancel);
+            localReady ? (source, candidates, token) => textModel.DictionaryChoices(source, candidates, folder, token) : null, cancel, parakeet: parakeet, log: InsertionLog.Record);
         var spoken = localReady ? TemplateCommand.Parse(text, preferences.Templates) : null;
         if (spoken != null && !string.IsNullOrWhiteSpace(spoken.Text)) text = spoken.Text;
         if (preferences.Cleanup) text = TextProcessing.RemoveFillers(text, preferences.DictionaryTerms, preferences.Language);

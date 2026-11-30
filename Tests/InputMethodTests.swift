@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// pFlow Dictation (the input method route): the guard for marked text, the
 /// route rule, and pFlow's side of a take over a fake channel and fake input sources.

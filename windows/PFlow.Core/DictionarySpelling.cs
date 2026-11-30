@@ -67,19 +67,33 @@ public static class DictionarySpelling
     }
     public static async Task<string> Resolve(string text, IEnumerable<DictionaryEntry> rules,
         Func<string, IReadOnlyList<Candidate>, CancellationToken, Task<IReadOnlyDictionary<int, string>>>? judge,
-        CancellationToken cancel = default, TimeSpan? limit = null)
+        CancellationToken cancel = default, TimeSpan? limit = null, bool parakeet = false, Action<string>? log = null)
     {
+        cancel.ThrowIfCancellationRequested();
         var list = rules.ToList(); var edits = Edits(text, list); var candidates = Candidates(text, edits, list);
-        if (judge == null || candidates.Count == 0 || candidates.Count > 24) return Apply(text, edits, new Dictionary<int, string>());
+        string Finish(IReadOnlyDictionary<int, string> selected) {
+            int cases = edits.Count(e => !e.Heard.Equals(e.Write, StringComparison.Ordinal) && e.Heard.Equals(e.Write, StringComparison.OrdinalIgnoreCase));
+            int swaps = edits.Select((e, i) => (e, i)).Count(x => x.e.Heard != (selected.TryGetValue(x.i, out var word) ? word : x.e.Write));
+            log?.Invoke($"dictionary counts: matched={edits.Count} case={cases} swaps={swaps}");
+            return Apply(text, edits, selected);
+        }
+        if (parakeet) {
+            var kept = edits.Select((e, i) => (e, i)).Where(x => IsOrdinary(x.e.Heard) && !x.e.Heard.Equals(x.e.Write, StringComparison.OrdinalIgnoreCase)).ToDictionary(x => x.i, x => x.e.Heard);
+            log?.Invoke($"dictionary meaning skipped for Parakeet: {kept.Count}");
+            return Finish(kept);
+        }
+        if (judge == null || candidates.Count == 0 || candidates.Count > 24) { log?.Invoke("dictionary meaning not asked: unavailable or no candidates"); return Finish(new Dictionary<int, string>()); }
+        log?.Invoke($"dictionary meaning asked: {candidates.Count}");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(limit ?? TimeSpan.FromSeconds(1));
         IReadOnlyDictionary<int, string> choices = new Dictionary<int, string>();
         try {
             choices = await judge(text, candidates, timeout.Token).WaitAsync(timeout.Token);
+            log?.Invoke($"dictionary meaning answered: {choices.Count}");
             if (choices.Any(item => !candidates.Any(c => c.Id == item.Key && c.Forms.Contains(item.Value)))) choices = new Dictionary<int, string>();
-        } catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { }
+        } catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { log?.Invoke("dictionary meaning timed out"); }
         catch (Exception error) when (error is not OperationCanceledException) { }
         cancel.ThrowIfCancellationRequested();
-        return Apply(text, edits, choices);
+        return Finish(choices);
     }
 }

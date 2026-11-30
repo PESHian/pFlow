@@ -1,5 +1,5 @@
 import XCTest
-@testable import Yap
+@testable import PFlow
 
 final class RightCommandActivationTests: XCTestCase {
     func testReleaseRecoveryKeepsRecordingWhileCommandIsHeld() {

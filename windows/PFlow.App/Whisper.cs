@@ -90,6 +90,10 @@ internal sealed class Whisper : IAsyncDisposable
         if (file.Length != model.Bytes) return false;
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file)).Equals(model.Sha, StringComparison.OrdinalIgnoreCase);
     }
+    internal bool ParakeetFilesPresent => ParakeetModel.Files.All(model => {
+        string path = System.IO.Path.Combine(assets, "models", ParakeetModel.Folder, model.FileName);
+        return File.Exists(path) && new FileInfo(path).Length == model.Bytes;
+    });
     public bool FilesPresent => File.Exists(ModelPath) && new FileInfo(ModelPath).Length == SpeechModels.Small.Bytes && File.Exists(Executable);
     /// For Settings: "x64, fast speech engine (AVX2)" and the like (one rule: SpeechEngine.Describe).
     public string EngineDescription => SpeechEngine.Describe(RuntimeInformation.ProcessArchitecture.ToString(), System.IO.Path.GetFileName(Executable), LiveModelReady) + $", threads {SpeechThreads.Final(SpeechWorker.LogicalProcessors)} final / {SpeechThreads.Live(SpeechWorker.LogicalProcessors)} live";
@@ -170,7 +174,7 @@ internal sealed class Whisper : IAsyncDisposable
                         ParakeetModel.Supports(language, RuntimeInformation.ProcessArchitecture.ToString()),
                         () => TryParakeet(ParakeetWorker.ReadWave(audio), cancel),
                         async () => { FinishedEngine = "Whisper small"; return await TranscribeOnce(audio, language, vocabulary, cancel); },
-                        reason => Diagnostics.Recorder.Event("parakeet.fallback", new DiagField("reason", reason), new DiagField("engine", "Whisper small")), cancel);
+                        reason => { InsertionLog.Record("Parakeet fallback to Whisper: " + reason); Diagnostics.Recorder.Event("parakeet.fallback", new DiagField("reason", reason), new DiagField("engine", "Whisper small")); }, cancel);
                 }
                 catch (SpeechWorkerLost) when (attempt == 1 && !cancel.IsCancellationRequested) { Retries++; ResetWorker(); }
             }

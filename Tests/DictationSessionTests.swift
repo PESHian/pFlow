@@ -1,6 +1,6 @@
 @preconcurrency import AVFoundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Stands in for the microphone; no audio is opened or produced.
 private final class SilentCapture: AudioCapturing {

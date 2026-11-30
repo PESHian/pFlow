@@ -30,7 +30,7 @@ jobs:
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           python3 -c 'import os; from scripts.mac_release import requirement; requirement(os.environ["PFLOW_DEVELOPER_TEAM"])'
           xcodegen generate
-          xcodebuild -project Yap.xcodeproj -scheme Yap -configuration Release -destination 'platform=macOS' -derivedDataPath build -only-testing:YapTests/ReleaseUpdatesTests -only-testing:YapTests/MacUpdateProcessTests CODE_SIGN_IDENTITY=- ENABLE_TESTABILITY=YES "PFLOW_DEVELOPER_TEAM=$PFLOW_DEVELOPER_TEAM" test > "$RUNNER_TEMP/pflow-build.log" 2>&1 || { tail -30 "$RUNNER_TEMP/pflow-build.log"; exit 1; }
+          xcodebuild -project PFlow.xcodeproj -scheme PFlow -configuration Release -destination 'platform=macOS' -derivedDataPath build -only-testing:PFlowTests/ReleaseUpdatesTests -only-testing:PFlowTests/MacUpdateProcessTests CODE_SIGN_IDENTITY=- ENABLE_TESTABILITY=YES "PFLOW_DEVELOPER_TEAM=$PFLOW_DEVELOPER_TEAM" test > "$RUNNER_TEMP/pflow-build.log" 2>&1 || { tail -30 "$RUNNER_TEMP/pflow-build.log"; exit 1; }
           python3 -m unittest discover -s scripts/tests -p 'test_*.py'
       - name: Sign and notarize with a disposable keychain
         env:

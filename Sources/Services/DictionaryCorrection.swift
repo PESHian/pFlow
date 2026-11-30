@@ -45,7 +45,7 @@ enum DictionaryCorrection {
         }
     }
     /// Replaces any word that differs from a learned term only in its first
-    /// letter, e.g. "brigade" -> "Frigade". A swapped first consonant is the
+    /// letter, e.g. "nora" -> "Mora". A swapped first consonant is the
     /// most common way dictation mangles a name, and requiring everything after
     /// the first letter to match keeps this from touching unrelated words. Runs
     /// on device with no model, so it costs nothing.
