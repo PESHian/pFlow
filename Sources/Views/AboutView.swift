@@ -33,27 +33,14 @@ struct AboutView: View {
             Divider().overlay(Theme.hairline)
 
             VStack(spacing: Theme.s2) {
-                Link("View source on GitHub", destination: URL(string: "https://github.com/PESHian/yap")!)
+                Link("View source on GitHub", destination: URL(string: "https://github.com/PESHian/pFlow")!)
                     .font(.system(size: 12, weight: .medium))
-                Text("Released under the MIT License.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
             }
 
             Spacer(minLength: 0)
 
-            VStack(spacing: 2) {
-                HStack(spacing: 4) {
-                    Text("Based on Yap by")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                    Link("Frigade", destination: URL(string: "https://frigade.com")!)
-                        .font(.system(size: 11, weight: .medium))
-                }
-                Text("© 2026 Frigade, Inc.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.quaternary)
-            }
+            Text("pFlow by Pesh")
+                .font(.system(size: 11)).foregroundStyle(.tertiary)
         }
         .padding(Theme.s6)
         .frame(width: 360, height: 440)

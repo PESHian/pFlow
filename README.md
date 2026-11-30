@@ -13,7 +13,7 @@ It runs on your Mac. No account, no subscription, no word limit.
 - **Words as you talk, in every app.** pFlow shows your words in the field you're typing in, not in a separate window. It works in web apps and in Electron apps like VS Code too.
 - **Fast.** The first words show about 1.2 seconds after you start talking.
 - **Private.** Your speech is recognized on your Mac. Cleanup uses Apple Intelligence on your Mac when it's available. pFlow has no account, no servers and no tracking.
-- **Free and open source.** MIT licensed. No trial, no weekly word cap, no ads.
+- **Free and open source.** No trial, no weekly word cap, no ads.
 - **Careful with your text.** pFlow never types into password fields. If you click, type or switch apps mid-sentence, it stops and keeps your words in History. If it can't be sure where your words went, it doesn't paste; it shows them on a Copy card instead. Your clipboard is put back after a paste.
 - **Made to fit how you write.** A dictionary for names and terms, templates, local history, daily and per-app stats, and a small capsule with a Wave or Lines waveform in your colors.
 
@@ -65,7 +65,7 @@ Until pFlow is signed with an Apple Developer ID:
 - macOS treats each new version as a new app, so press **Grant** for Accessibility again after you update.
 - pFlow can't replace itself; you drag the new version in.
 
-Coming from Mac 0.3.6 or older, when the app was called Yap? Replace it the same way. If **System Settings › Privacy & Security › Accessibility** still lists Yap, select it, click **−**, then open pFlow and allow it again.
+Coming from Mac 0.3.6 or older, when the app was called PFlow? Replace it the same way. If **System Settings › Privacy & Security › Accessibility** still lists PFlow, select it, click **−**, then open pFlow and allow it again.
 
 ## Privacy
 
@@ -90,7 +90,7 @@ pFlow for Windows is in testing. The latest test build is `pFlow-Setup-0.1.28-te
 
 ## Build from source
 
-Mac: install Xcode with the macOS 27 SDK and [XcodeGen](https://github.com/yonaskolb/XcodeGen), run `xcodegen generate`, then build the Yap scheme from `Yap.xcodeproj`; it produces `pFlow.app`. `scripts/build-whisper.sh` prepares the pinned local engine. `release.sh` supports Developer ID signing/notarization when you supply your own credentials.
+Mac: install Xcode with the macOS 27 SDK and [XcodeGen](https://github.com/yonaskolb/XcodeGen), run `xcodegen generate`, then build the PFlow scheme from `PFlow.xcodeproj`; it produces `pFlow.app`. `scripts/build-whisper.sh` prepares the pinned local engine. `release.sh` supports Developer ID signing/notarization when you supply your own credentials.
 
 For trusted Mac candidates, follow the [signing setup and release checks](updates/MAC-RELEASE.md). Production packaging requires an approved Developer ID identity and notarization access. Development builds cannot use the production updater.
 
@@ -98,4 +98,4 @@ Windows: install .NET 10 SDK, CMake, and Visual Studio C++ tools for your archit
 
 ## License and attribution
 
-pFlow is based on [Yap by Frigade](https://github.com/FrigadeHQ/yap), under the [MIT License](LICENSE). The original copyright and license notice are retained. Pesh artwork and pFlow changes are distributed under the same license. whisper.cpp, its audio/model components, llama.cpp, Qwen, .NET, and Swift dependencies retain their own included licenses. Model downloads must keep their accompanying notices.
+Third-party notices are included in THIRD-PARTY-LICENSES.txt and in each download. Model downloads keep their accompanying notices.

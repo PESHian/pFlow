@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// A window the test owns, holding one real AppKit text control. Nothing here
 /// touches another app, posts key events, or reads the clipboard's contents.

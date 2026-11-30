@@ -21,7 +21,7 @@ struct DictionaryView: View {
                 VStack(alignment: .leading, spacing: Theme.s4) {
                     replacementsSection
                     SectionLabel("Learned words")
-                    Text("Teach pFlow names and words it often gets wrong. It leans toward these when it hears them, and fixes first-letter slips like \u{201C}brigade\u{201D} to \u{201C}Frigade\u{201D} on device. Use Heard → Write above for exact spelling changes.")
+                    Text("Teach pFlow names and words it often gets wrong. It leans toward these when it hears them, and fixes first-letter slips like \u{201C}nora\u{201D} to \u{201C}Mora\u{201D} on device. Use Heard → Write above for exact spelling changes.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

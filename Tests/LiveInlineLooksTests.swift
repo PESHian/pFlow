@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Renders the live typing notes and Settings text to PNG files for a person
 /// to look at. Runs only when PFLOW_SHOTS names a folder.

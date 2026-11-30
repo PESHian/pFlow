@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Settings → Troubleshooting log: nothing kept while off, every line from
 /// both programs while on, oldest first, and gone when turned off.

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
-@testable import Yap
+@testable import PFlow
 
 private final class FixtureBundle {}
 

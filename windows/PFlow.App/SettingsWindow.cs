@@ -239,7 +239,17 @@ internal sealed partial class SettingsWindow : Window
         listener.SelectionChanged += (_, _) => { if (listener.SelectedValue is string value) { store.Preferences.SpeechListener = value; store.SavePreferences(); } };
         p.Children.Add(listener);
         p.Children.Add(Muted("Both are included. Whisper shows live words and is the backup if Parakeet cannot finish. Parakeet supports 25 languages on x64 and ARM64; other languages and x86 use Whisper."));
-        var speechModel = Text(SpeechModels.SettingsLine); System.Windows.Automation.AutomationProperties.SetName(speechModel, SpeechModels.SettingsLine); p.Children.Add(speechModel);
+        var speechModel = Text("");
+        void ShowSpeechStatus() {
+            bool parakeet = SpeechListeners.Resolve(store.Preferences.SpeechListener) == SpeechListeners.Parakeet;
+            long size = parakeet ? ParakeetModel.Files.Sum(f => f.Bytes) : SpeechModels.Small.Bytes;
+            bool present = parakeet ? whisper.ParakeetFilesPresent : whisper.FilesPresent;
+            bool supported = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X86;
+            speechModel.Text = parakeet && !supported ? "Not available on this processor · Whisper works offline" : present ? $"Downloaded · {FileSize.Describe(size)} · works offline"
+                : "Not installed · reinstall pFlow to restore this listener";
+            System.Windows.Automation.AutomationProperties.SetName(speechModel, speechModel.Text);
+        }
+        ShowSpeechStatus(); listener.SelectionChanged += (_, _) => ShowSpeechStatus(); p.Children.Add(speechModel);
         if (whisper.OwnCopyNote is { } ownCopy) { var note = Text(ownCopy); note.FontSize = 12; note.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); p.Children.Add(note); }
         p.Children.Add(processingTime);
         p.Children.Add(Text($"Microphone devices: {WaveRecorder.waveInGetNumDevs()}. Windows microphone access must allow desktop apps."));

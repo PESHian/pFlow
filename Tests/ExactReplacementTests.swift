@@ -1,5 +1,5 @@
 import Testing
-@testable import Yap
+@testable import PFlow
 
 struct ExactReplacementTests {
     @Test func correctsRequestedNamesAndPhrasesWithoutTouchingOtherWords() {
@@ -25,7 +25,7 @@ struct ExactReplacementTests {
     }
 
     @Test func explicitSourceIsProtectedFromAutomaticFirstLetterCorrection() {
-        #expect(DictionaryCorrection.correctFirstLetterMisses(in: "brigade and genten", terms: ["Frigade", "Senten"], excluding: ["brigade"])
-            == "brigade and Senten")
+        #expect(DictionaryCorrection.correctFirstLetterMisses(in: "nora and genten", terms: ["Mora", "Senten"], excluding: ["nora"])
+            == "nora and Senten")
     }
 }

@@ -45,7 +45,7 @@ def preflight(env):
         raise ValueError('The selected usable Developer ID identity does not match the approved publisher and team')
     if run('spctl', '--status').strip() != b'assessments enabled':
         raise ValueError('Enable Gatekeeper before preparing a trusted release')
-    profile = env.get('YAP_NOTARY_PROFILE', 'yap-notary')
+    profile = env.get('PFLOW_NOTARY_PROFILE', 'pflow-notary')
     notary = ['--keychain-profile', profile] + (['--keychain', keychain] if keychain else [])
     run('xcrun', 'notarytool', 'history', *notary, '--output-format', 'json')
     return team, identity, keychain, notary
@@ -122,7 +122,7 @@ def package(app, dist, *, testing=False, env=None):
             app = ROOT / 'build/Build/Products/Release/pFlow.app'
         else:
             run('xcodegen', 'generate')
-            run('xcodebuild', '-project', 'Yap.xcodeproj', '-scheme', 'Yap', '-configuration', 'Release',
+            run('xcodebuild', '-project', 'PFlow.xcodeproj', '-scheme', 'PFlow', '-configuration', 'Release',
                 '-destination', 'platform=macOS', '-derivedDataPath', 'build', 'CODE_SIGNING_ALLOWED=NO',
                 'CODE_SIGNING_REQUIRED=NO', 'CODE_SIGN_IDENTITY=', f'PFLOW_DEVELOPER_TEAM={signing[0]}', 'clean', 'build')
             app = ROOT / 'build/Build/Products/Release/pFlow.app'
@@ -131,8 +131,8 @@ def package(app, dist, *, testing=False, env=None):
     version = info.get('CFBundleShortVersionString', '')
     if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version) or any(int(x) > 2147483647 for x in version.split('.')):
         raise ValueError('Invalid app version')
-    # Keep the bundle ID for existing data; the executable is the name macOS shows.
-    if info.get('CFBundleIdentifier') != 'com.pesh.Yap' or info.get('CFBundleExecutable') != 'pFlow':
+    # The carry-over release uses the new ID; only current-ID updates are accepted.
+    if info.get('CFBundleIdentifier') != 'com.pesh.pflow' or info.get('CFBundleExecutable') != 'pFlow':
         raise ValueError('Unexpected app identity')
     executable = app / 'Contents/MacOS/pFlow'
     if executable.is_symlink() or not executable.is_file():
@@ -152,7 +152,7 @@ def package(app, dist, *, testing=False, env=None):
             team, identity, keychain, auth = signing
             if info.get('PFLOWUpdateTeamID') != team:
                 raise ValueError('Build the app with the approved PFLOW_DEVELOPER_TEAM')
-            entitlements = Path(env.get('PFLOW_ENTITLEMENTS_FILE', str(ROOT / 'Sources/Yap.entitlements')))
+            entitlements = Path(env.get('PFLOW_ENTITLEMENTS_FILE', str(ROOT / 'Sources/PFlow.entitlements')))
             policy = plistlib.loads(entitlements.read_bytes())
             if 'com.apple.security.get-task-allow' in policy:
                 raise ValueError('Debug signing entitlement is forbidden')
@@ -173,7 +173,7 @@ def package(app, dist, *, testing=False, env=None):
             # certificate anchor any local app signed with the same identifier would
             # inherit this app's privacy grants.
             run('codesign', '--verify', '--deep', '--strict', final_app)
-        shutil.copyfile(ROOT / 'LICENSE', stage / 'LICENSE.txt')
+        shutil.copyfile(ROOT / 'THIRD-PARTY-LICENSES.txt', stage / 'THIRD-PARTY-LICENSES.txt')
         (stage / 'Applications').symlink_to('/Applications')
         dmg = work / name
         run('hdiutil', 'create', '-volname', 'pFlow by Pesh', '-srcfolder', stage, '-format', 'UDZO', dmg)

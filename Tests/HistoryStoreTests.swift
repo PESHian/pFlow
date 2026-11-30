@@ -1,6 +1,6 @@
 import Testing
 import SwiftData
-@testable import Yap
+@testable import PFlow
 
 /// Serialized around one shared in-memory container: SwiftData traps when multiple `ModelContainer`s for the same model are created concurrently.
 @MainActor

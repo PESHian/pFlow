@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 import Testing
-@testable import Yap
+@testable import PFlow
 
 struct MacUpdateProcessTests {
     // Only this test closure permits fixture signatures. The shipped command
@@ -78,7 +78,7 @@ struct MacUpdateProcessTests {
             let macos = path.appendingPathComponent("Contents/MacOS")
             try fm.createDirectory(at: macos, withIntermediateDirectories: true)
             try fm.copyItem(at: executable, to: macos.appendingPathComponent("pFlow"))
-            let info: [String: Any] = ["CFBundleIdentifier":"com.pesh.Yap", "CFBundleExecutable":"pFlow", "CFBundleName":"pFlow fictional update fixture", "CFBundlePackageType":"APPL", "CFBundleShortVersionString":version, "CFBundleVersion":"1", "LSUIElement":true, "PFLOWFixtureRoot":control.path]
+            let info: [String: Any] = ["CFBundleIdentifier":"com.pesh.pflow", "CFBundleExecutable":"pFlow", "CFBundleName":"pFlow fictional update fixture", "CFBundlePackageType":"APPL", "CFBundleShortVersionString":version, "CFBundleVersion":"1", "LSUIElement":true, "PFLOWFixtureRoot":control.path]
             try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: path.appendingPathComponent("Contents/Info.plist"))
             try MacUpdateInstaller.run("/usr/bin/codesign", ["--force", "--sign", "-", path.path])
         }

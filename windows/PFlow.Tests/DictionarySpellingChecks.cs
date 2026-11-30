@@ -5,6 +5,13 @@ static class DictionarySpellingChecks
     static void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL dictionary " + name); Console.WriteLine("PASS dictionary " + name); }
     public static async Task Run()
     {
+        var log = new List<string>(); int parakeetCalls = 0;
+        DictionaryEntry[] parakeetRules = [new() { Heard = "wicks", Replacement = "Wix" }, new() { Heard = "Senten", Replacement = "Sinton" }];
+        var kept = await DictionarySpelling.Resolve("Candle wicks. WIX login. Senten.", parakeetRules,
+            (_, _, _) => { parakeetCalls++; throw new Exception("Parakeet must not ask"); }, parakeet: true, log: log.Add);
+        Check(kept == "Candle wicks. Wix login. Sinton." && parakeetCalls == 0, "Parakeet trusts words, fixes case and invented names without model");
+        Check(log.Any(x => x == "dictionary counts: matched=3 case=1 swaps=2") && log.Any(x => x.EndsWith("Parakeet: 1")), "Parakeet counts only log");
+        Check(!log.Any(x => x.Contains("Candle") || x.Contains("WIX") || x.Contains("Senten")), "no take words logged");
         foreach (string heard in new[] { "wick", "wicks" }) {
             DictionaryEntry[] rules = [new() { Heard = heard, Replacement = "Wix" }];
             Check(TextProcessing.Replace("Set up WIX authentication. set up wix authentication.", rules) == "Set up Wix authentication. set up Wix authentication.", heard + " case");

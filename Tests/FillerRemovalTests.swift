@@ -1,5 +1,5 @@
 import Testing
-@testable import Yap
+@testable import PFlow
 
 struct FillerRemovalTests {
     private func strip(_ text: String) -> String { FillerRemoval.strip(text) }

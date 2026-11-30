@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// pFlow Dictation through TextInjector, the way a take runs it: the first
 /// marks looked for at the caret in the target (the 0.7 s check), and the end

@@ -1,7 +1,7 @@
 @preconcurrency import AVFoundation
 import AppKit
 import Testing
-@testable import Yap
+@testable import PFlow
 
 // Live proof on a Mac: a fictional recording goes through the real Apple
 // Speech path (TranscriptionService) instead of the microphone, and Right

@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
-          xcodebuild -project Yap.xcodeproj -scheme Yap -configuration Release -destination 'platform=macOS' -derivedDataPath build -only-testing:YapTests/ReleaseUpdatesTests -only-testing:YapTests/MacUpdateProcessTests CODE_SIGN_IDENTITY=- ENABLE_TESTABILITY=YES test > build-updates.log 2>&1 || { tail -60 build-updates.log; exit 1; }
+          xcodebuild -project PFlow.xcodeproj -scheme PFlow -configuration Release -destination 'platform=macOS' -derivedDataPath build -only-testing:PFlowTests/ReleaseUpdatesTests -only-testing:PFlowTests/MacUpdateProcessTests CODE_SIGN_IDENTITY=- ENABLE_TESTABILITY=YES test > build-updates.log 2>&1 || { tail -60 build-updates.log; exit 1; }
           tail -20 build-updates.log
           app=build/Build/Products/Release/pFlow.app
           codesign --verify --deep --strict "$app"
