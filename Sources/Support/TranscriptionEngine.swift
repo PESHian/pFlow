@@ -11,6 +11,7 @@ enum TranscriptionEngine: String, CaseIterable, Identifiable {
         }
     }
     static let defaultsKey = "transcriptionEngine"
+    static let pendingSwitchKey = "parakeetSwitchPending"
     static let noticeKey = "parakeetNoticeSeen"
 
     static func saved(in defaults: UserDefaults = .standard) -> Self {
@@ -33,8 +34,18 @@ enum TranscriptionEngine: String, CaseIterable, Identifiable {
         return true
     }
 
+    static func requestSwitch(in defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: pendingSwitchKey)
+    }
+    static func completeSwitch(in defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.bool(forKey: pendingSwitchKey) else { return false }
+        Self.parakeet.save(in: defaults)
+        return true
+    }
+
     func save(in defaults: UserDefaults = .standard) {
         defaults.set(rawValue, forKey: Self.defaultsKey)
+        defaults.removeObject(forKey: Self.pendingSwitchKey)
     }
 }
 
