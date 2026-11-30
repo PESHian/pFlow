@@ -2,6 +2,9 @@ using PFlow.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+await DictionarySpellingChecks.Run();
+if (args.Contains("--dictionary-only")) return;
+
 if (args.Contains("--spoken-template-only")) { SpokenTemplateChecks.Run(); return; }
 SpokenTemplateChecks.Run();
 

@@ -27,7 +27,7 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
             // This outer limit only bounds the whole wait: ten times the recording plus two minutes.
             transcription.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(seconds * 10 + 120, 120, 3600)));
             try { raw = await Measure("recognitionMs", async () => (pieces == null ? null : await pieces(transcription.Token))
-                ?? await whisper.Transcribe(audio, store.Preferences.Language, store.Preferences.DictionaryTerms, transcription.Token)); }
+                ?? await whisper.Transcribe(audio, store.Preferences.Language, store.Preferences.RecognitionTerms, transcription.Token)); }
             catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new RecognitionFailure("Transcription took too long. Try a shorter recording.", null); }
             catch (Exception error) when (error is not OperationCanceledException) { throw new RecognitionFailure(error.Message, error); }
         }
@@ -35,12 +35,13 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
     }
     /// Dictionary, cleanup (the rule-based one: fillers, capitals and spacing), paragraphs and
     /// templates, once, on the whole take's words. The local text model only sorts sentences into a
-    /// report template's sections; it never rewrites dictation.
+    /// report template's sections and judges ambiguous dictionary occurrences.
     internal async Task<Prepared> Shape(string raw, string folder, Action<Phase, string?> state, CancellationToken cancel)
     {
         var preferences = store.Preferences;
-        string text = TextProcessing.Replace(raw, preferences.DictionaryReplacements);
         bool localReady = preferences.UseLocalAI && textModel.FilesPresent;
+        string text = await DictionarySpelling.Resolve(raw, preferences.DictionaryReplacements,
+            localReady ? (source, candidates, token) => textModel.DictionaryChoices(source, candidates, folder, token) : null, cancel);
         var spoken = localReady ? TemplateCommand.Parse(text, preferences.Templates) : null;
         if (spoken != null && !string.IsNullOrWhiteSpace(spoken.Text)) text = spoken.Text;
         if (preferences.Cleanup) text = TextProcessing.RemoveFillers(text, preferences.DictionaryTerms, preferences.Language);

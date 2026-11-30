@@ -174,8 +174,7 @@ internal sealed class Whisper : IAsyncDisposable
     {
         bool reused = worker != null && !worker.Exited; var watch = Stopwatch.StartNew();
         LastMetrics = default; await EnsureWorker(cancel); double initialization = watch.Elapsed.TotalMilliseconds;
-        var terms = string.Join(", ", vocabulary.Where(x => !string.IsNullOrWhiteSpace(x))).Trim();
-        string prompt = terms[..Math.Min(terms.Length, 2000)];
+        string prompt = TextProcessing.RecognitionPrompt(vocabulary);
         double seconds = Math.Max(0, (new FileInfo(audio).Length - 44) / 32000.0);
         var accelerated = await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null));
         var result = accelerated ?? await worker!.Transcribe(audio, language, prompt, cancel);

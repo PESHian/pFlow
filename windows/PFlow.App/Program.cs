@@ -280,7 +280,7 @@ internal sealed partial class Program : Application
                     recognizer = new LiveRecognizer(unchecked((uint)sessionId), whisper, store.Preferences.Language,
                         update => Dispatcher.InvokeAsync(() => ShowLive(recognizer, update)), () => Dispatcher.InvokeAsync(() => LiveStopped(recognizer)),
                         onTooSlow: () => Dispatcher.InvokeAsync(() => LiveTooSlow(recognizer)),
-                        vocabulary: store.Preferences.DictionaryTerms, liveEnabled: LiveTextModes.ShowsPreview(mode), takeCancel: session.Token);
+                        vocabulary: store.Preferences.RecognitionTerms, liveEnabled: LiveTextModes.ShowsPreview(mode), takeCancel: session.Token);
                     live = recognizer; transcript.Begin(recognizer.SessionName); preview.Begin();
                     if (mode == LiveTextModes.TypeInApp) {
                         // Checked against the field just captured, before any pFlow window shows.
