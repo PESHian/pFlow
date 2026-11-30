@@ -9,6 +9,15 @@ internal static class SpeechChecks
     public static void Run()
     {
         passed = 0;
+        foreach (var listener in new[] { SpeechListeners.Whisper, SpeechListeners.Parakeet }) {
+            bool piecesCalled = false, wholeCalled = false;
+            var result = SpeechListeners.WholeTake(listener, _ => { piecesCalled = true; return Task.FromResult<string?>("Whisper live pieces"); },
+                _ => { wholeCalled = true; return Task.FromResult("Parakeet whole take"); }, default).GetAwaiter().GetResult();
+            Check("long take uses selected listener " + listener, listener == SpeechListeners.Parakeet
+                ? result == "Parakeet whole take" && wholeCalled && !piecesCalled
+                : result == "Whisper live pieces" && piecesCalled && !wholeCalled);
+        }
+
         Check("fresh Windows settings keep Whisper after the memory comparison", new Preferences().SpeechListener == SpeechListeners.Whisper);
         string folder = Path.Combine(Path.GetTempPath(), "pflow-listener-tests-" + Guid.NewGuid());
         try {

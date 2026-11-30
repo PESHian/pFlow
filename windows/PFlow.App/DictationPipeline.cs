@@ -26,8 +26,8 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
             // quiet (StallLimit), so a slow processor is never cut off while it is still working.
             // This outer limit only bounds the whole wait: ten times the recording plus two minutes.
             transcription.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(seconds * 10 + 120, 120, 3600)));
-            try { raw = await Measure("recognitionMs", async () => (pieces == null ? null : await pieces(transcription.Token))
-                ?? await whisper.Transcribe(audio, store.Preferences.Language, store.Preferences.RecognitionTerms, transcription.Token)); }
+            try { raw = await Measure("recognitionMs", () => SpeechListeners.WholeTake(whisper.SelectedEngine(), pieces,
+                token => whisper.Transcribe(audio, store.Preferences.Language, store.Preferences.RecognitionTerms, token), transcription.Token)); }
             catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new RecognitionFailure("Transcription took too long. Try a shorter recording.", null); }
             catch (Exception error) when (error is not OperationCanceledException) { throw new RecognitionFailure(error.Message, error); }
         }

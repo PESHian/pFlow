@@ -19,6 +19,7 @@ try {
     config.ModelConfig.ModelType = "nemo_transducer";
     config.ModelConfig.NumThreads = Math.Clamp(threads, 1, 8); config.ModelConfig.Provider = "cpu";
     using var recognizer = new OfflineRecognizer(config);
+    await heartbeat.DisposeAsync(); // Drain any in-flight progress write before handing over the pipe.
     Send(new { status = "ready", loadMs = watch.Elapsed.TotalMilliseconds });
     using var input = new BinaryReader(Console.OpenStandardInput());
     while (true) {
