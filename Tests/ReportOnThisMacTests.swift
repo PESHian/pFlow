@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Real Apple Intelligence on two fictional two-minute reports, the kind that used to run out of time
 /// or be refused. Runs only when PFLOW_REAL_REPORTS is set, on a Mac with Apple Intelligence on.

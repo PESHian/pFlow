@@ -562,13 +562,20 @@ final class RecordingCoordinator {
             }
 
             var dictionaryChoices: [Int: String] = [:]
-            if cleaner.isAvailable {
+            if session.finishedEngine == .parakeet {
+                dictionaryChoices = DictionaryCorrection.parakeetChoices(in: text, rules: rules)
+                if TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary meaning skipped for Parakeet: \(dictionaryChoices.count)", by: .app) }
+            } else if cleaner.isAvailable {
                 let cleaner = self.cleaner
                 dictionaryChoices = await DictionaryCorrection.choices(in: text, rules: rules,
                     stop: { [weak self] in self?.stopWaitingRequested ?? true }) { source, candidates in
                     await cleaner.dictionaryChoices(source, candidates: candidates)
                 }
+            } else if TroubleshootingLog.isOn {
+                TroubleshootingLog.append("dictionary meaning not asked: unavailable", by: .app)
             }
+
+            DictionaryCorrection.logCounts(in: text, rules: rules, choices: dictionaryChoices)
 
             // Explicit user spellings win over model cleanup and work offline
             // even when Apple Intelligence is disabled or unavailable.

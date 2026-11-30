@@ -1,5 +1,5 @@
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// "Template" first, then a word or two of the template's name (owner 2026-11-07): the closest template wins.
 struct SpokenTemplateCommandTests {

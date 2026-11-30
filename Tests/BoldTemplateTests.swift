@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 @MainActor
 struct BoldTemplateTests {

@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// A take right after the last one, in the same field (owner 2026-11-11, T3 Code): its space comes from
 /// pFlow's own last words there, not from a caret the app reports inside them.

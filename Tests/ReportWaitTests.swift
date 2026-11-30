@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// A report's wait has an end: Escape twice ends it, and the cleanup of the full dictation has its own
 /// share of the time (review 2026-11-11). Either way every word is in the report.

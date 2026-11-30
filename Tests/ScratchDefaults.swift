@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// A throwaway preferences domain for one test. Its name is a file path in a
 /// temporary folder, so it never lands in ~/Library/Preferences (a removed
@@ -49,8 +49,8 @@ struct ScratchDefaultsTests {
 
     /// The test host is a Debug build: its own app ID and input source, never pFlow's.
     @Test func theTestHostIsNotTheRealApp() throws {
-        #expect(Bundle.main.bundleIdentifier == "com.pesh.Yap.debug")
-        #expect(InputMethodWire.appIdentifier == "com.pesh.Yap.debug")
+        #expect(Bundle.main.bundleIdentifier == "com.pesh.pflow.debug")
+        #expect(InputMethodWire.appIdentifier == "com.pesh.pflow.debug")
         #expect(InputMethodWire.sourceID == "com.pesh.inputmethod.pFlow.debug")
         #expect(InputMethodWire.bundleName == "pFlow Dictation Debug.app", "never installed over the real pFlow Dictation.app")
         #expect(FileManager.default.fileExists(atPath: InputMethodWire.embedded(in: Bundle.main.bundleURL).path))

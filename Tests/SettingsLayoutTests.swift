@@ -2,7 +2,7 @@ import AppKit
 import SwiftData
 import SwiftUI
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Every page and every Settings section fits the main window at its minimum
 /// width, light and dark, at the normal and the largest text size. A vertical
@@ -247,8 +247,7 @@ struct SettingsLayoutTests {
         #expect(window.collectionBehavior.contains(.fullScreenNone))
         #expect(!window.collectionBehavior.contains(.fullScreenPrimary))
         #expect(!window.styleMask.contains(.fullScreen))
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "Sources")
+        let sources = TestSources.root.appending(path: "Sources")
         let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         for case let file as URL in files where file.pathExtension == "swift" {
             let text = try String(contentsOf: file, encoding: .utf8)

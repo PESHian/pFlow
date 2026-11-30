@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import Yap
+@testable import PFlow
 
 @MainActor
 final class ActivationKeyMonitorTests: XCTestCase {

@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// An empty rich-text editor read through Accessibility: it shows a
 /// placeholder until the first character lands, then drops it or keeps it

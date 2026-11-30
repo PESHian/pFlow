@@ -112,7 +112,7 @@ enum InstalledCopies {
     @MainActor static func retireOtherInstances() -> Bool {
         guard let bundleID = Bundle.main.bundleIdentifier else { return false }
         let me = ProcessInfo.processInfo.processIdentifier
-        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        let others = [bundleID, LegacyIdentity.oldID(for: bundleID)].flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
             .filter { $0.processIdentifier != me }
         let copies = others.map { app in
             app.bundleURL.flatMap(copy(at:)) ?? Copy(url: app.bundleURL ?? URL(fileURLWithPath: "/"), version: "")
@@ -130,7 +130,7 @@ enum InstalledCopies {
     /// copy does nothing at all.
     @MainActor static func retireOlderCopies(login: LaunchAtLoginService, defaults: UserDefaults = .standard) {
         guard let bundleID = Bundle.main.bundleIdentifier, actsForInstall(running) else { return }
-        let found = older(than: running, among: installed(bundleID: bundleID))
+        let found = older(than: running, among: installed(bundleID: bundleID) + installed(bundleID: LegacyIdentity.oldID(for: bundleID)))
         guard !found.isEmpty else { return }
         ReasonLog.note("older copies installed:", LogCount(found.count))
         _ = pointLoginItemAtThisCopy(status: SMAppService.mainApp.status,

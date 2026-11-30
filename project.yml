@@ -1,4 +1,4 @@
-name: Yap
+name: PFlow
 options:
   bundleIdPrefix: com.pesh
   deploymentTarget:
@@ -12,8 +12,8 @@ settings:
     SWIFT_STRICT_CONCURRENCY: minimal
     SWIFT_SERIALIZE_DEBUGGING_OPTIONS: NO
     OTHER_SWIFT_FLAGS: '$(inherited) -file-prefix-map "$(SRCROOT)=/_/pflow" -debug-prefix-map "$(SRCROOT)=/_/pflow"'
-    MARKETING_VERSION: "0.3.23"
-    CURRENT_PROJECT_VERSION: "66"
+    MARKETING_VERSION: "0.3.24"
+    CURRENT_PROJECT_VERSION: "68"
     PFLOW_DEVELOPER_TEAM: ""
     DEAD_CODE_STRIPPING: YES
     # Apple Silicon only. The on-device SpeechAnalyzer needs it, and the Intel
@@ -33,11 +33,13 @@ packages:
     from: "2.0.0"
 
 targets:
-  Yap:
+  PFlow:
     type: application
     platform: macOS
     sources:
       - path: Sources
+      - path: THIRD-PARTY-LICENSES.txt
+        buildPhase: resources
     dependencies:
       - package: KeyboardShortcuts
       - package: FluidAudio
@@ -65,15 +67,15 @@ targets:
     settings:
       base:
         INFOPLIST_FILE: Sources/Info.plist
-        PRODUCT_BUNDLE_IDENTIFIER: com.pesh.Yap
+        PRODUCT_BUNDLE_IDENTIFIER: com.pesh.pflow
         # The executable and built app are pFlow so macOS lists that name. The
-        # bundle ID and Swift module stay Yap to keep data, login and tests.
+        # settings are carried over before the app starts.
         PRODUCT_NAME: pFlow
-        PRODUCT_MODULE_NAME: Yap
+        PRODUCT_MODULE_NAME: PFlow
         # pFlowInput's PRODUCT_NAME, per configuration (InputMethodWire.bundleName says the same).
         PFLOW_IM_PRODUCT_NAME: pFlow Dictation
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/Yap-Bridging-Header.h
-        PFLOW_ENTITLEMENTS_FILE: Sources/Yap.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/PFlow-Bridging-Header.h
+        PFLOW_ENTITLEMENTS_FILE: Sources/PFlow.entitlements
         CODE_SIGN_ENTITLEMENTS: $(PFLOW_ENTITLEMENTS_FILE)
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
@@ -85,7 +87,7 @@ targets:
         # on a Mac where pFlow is installed never shares its preferences, login
         # item or app ID with the real app.
         Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: com.pesh.Yap.debug
+          PRODUCT_BUNDLE_IDENTIFIER: com.pesh.pflow.debug
           PFLOW_IM_PRODUCT_NAME: pFlow Dictation Debug
         # Release drops the debug map, which records each object file by its
         # build-machine path (the builder's home folder) inside the app binary.
@@ -127,7 +129,7 @@ targets:
           STRIP_INSTALLED_PRODUCT: YES
           STRIP_STYLE: debugging
 
-  YapTests:
+  PFlowTests:
     type: bundle.unit-test
     platform: macOS
     sources:
@@ -144,19 +146,19 @@ targets:
         type: folder
         buildPhase: resources
     dependencies:
-      - target: Yap
+      - target: PFlow
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.pesh.YapTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.pesh.pflowTests
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/pFlow.app/Contents/MacOS/pFlow
         GENERATE_INFOPLIST_FILE: YES
 
 schemes:
-  Yap:
+  PFlow:
     build:
       targets:
-        Yap: all
-        YapTests: [test]
+        PFlow: all
+        PFlowTests: [test]
     test:
       targets:
-        - YapTests
+        - PFlowTests

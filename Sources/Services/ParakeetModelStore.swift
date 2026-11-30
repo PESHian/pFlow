@@ -30,12 +30,25 @@ actor ParakeetRecognition {
 @MainActor @Observable
 final class ParakeetModelStore {
     static let shared = ParakeetModelStore()
+    static var downloadedSize: String {
+        let root = AsrModels.defaultCacheDirectory(for: .v3)
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
+        var bytes: Int64 = 0
+        while let url = files?.nextObject() as? URL {
+            if let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), values.isRegularFile == true {
+                bytes += Int64(values.fileSize ?? 0)
+            }
+        }
+        return bytes > 0 ? ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) : "on this Mac"
+    }
     private(set) var isReady = false
     private(set) var isDownloading = false
     private(set) var progress = 0.0
     private(set) var errorMessage: String?
     @ObservationIgnored var didBecomeReady: @MainActor () -> Void = {}
     @ObservationIgnored private var task: Task<Void, Never>?
+
+    func cancel() { task?.cancel() }
 
     func download(whenReady: @escaping @MainActor () -> Void = {}) {
         guard !isDownloading else { return }

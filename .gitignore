@@ -14,7 +14,7 @@ DerivedData/
 .swiftpm/
 
 # XcodeGen-generated project (source of truth is project.yml)
-Yap.xcodeproj/
+PFlow.xcodeproj/
 
 # Secrets / signing
 *.p12

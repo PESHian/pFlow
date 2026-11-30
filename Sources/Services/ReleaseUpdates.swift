@@ -105,7 +105,7 @@ enum MacUpdateInstaller {
     static func verifyDeveloperID(_ app: URL, team: String) throws {
         try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "--all-architectures", "-R", "=" + (try developerRequirement(team: team)), app.path])
     }
-    // Earlier builds, including public 0.3.5, used the internal name Yap. Updates
+    // Earlier builds, including public 0.3.5, used the internal name PFlow. Updates
     // only move forward, so every bundle this code accepts (its own helper copy
     // and the download) carries the current name.
     static let permittedExecutables: Set<String> = ["pFlow"]
@@ -123,7 +123,7 @@ enum MacUpdateInstaller {
     }
     static func verifyBundle(_ app: URL, version: String) throws {
         let info = try metadata(app)
-        guard info["CFBundleIdentifier"] as? String == "com.pesh.Yap", info["CFBundleShortVersionString"] as? String == version else { throw UpdateError.invalid }
+        guard info["CFBundleIdentifier"] as? String == "com.pesh.pflow", info["CFBundleShortVersionString"] as? String == version else { throw UpdateError.invalid }
         try run("/usr/bin/lipo", ["-verify_arch", "arm64", try executable(app).path])
     }
     static func verify(_ app: URL, version: String) throws {
@@ -142,7 +142,7 @@ enum MacUpdateInstaller {
         let deadline = Date().addingTimeInterval(10)
         var launched: NSRunningApplication?
         while launched == nil, Date() < deadline {
-            launched = NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.Yap").first { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == app.resolvingSymlinksInPath() }
+            launched = NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow").first { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == app.resolvingSymlinksInPath() }
             if launched == nil { Thread.sleep(forTimeInterval: 0.1) }
         }
         guard let launched else { throw UpdateError.failed }
@@ -185,7 +185,7 @@ enum MacUpdateInstaller {
                 guard Date() < deadline, !fm.fileExists(atPath: job.appendingPathComponent("cancel").path) else { throw UpdateError.failed }
                 Thread.sleep(forTimeInterval: 0.1)
             }
-            guard !fm.fileExists(atPath: job.appendingPathComponent("cancel").path), !NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.Yap").contains(where: { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == plan.destination }) else { throw UpdateError.busy }
+            guard !fm.fileExists(atPath: job.appendingPathComponent("cancel").path), !NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow").contains(where: { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == plan.destination }) else { throw UpdateError.busy }
             restart = plan.destination
             try validate(plan.source, plan.version)
             try replace(source: plan.source, destination: plan.destination) {
@@ -196,7 +196,7 @@ enum MacUpdateInstaller {
             try? fm.removeItem(at: plan.source.deletingLastPathComponent())
             return 0
         } catch {
-            if let destination = restart, !NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.Yap").contains(where: { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == destination }) { try? run("/usr/bin/open", ["-n", destination.path]) }
+            if let destination = restart, !NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow").contains(where: { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == destination }) { try? run("/usr/bin/open", ["-n", destination.path]) }
             try? Data("Update failed. The previous application was kept.".utf8).write(to: job.appendingPathComponent("result"), options: .atomic)
             return 1
         }

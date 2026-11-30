@@ -55,7 +55,7 @@ final class AudioCaptureService {
         // UI event. Catch them here, plus any Swift error from start(), and fail
         // the start cleanly so the next attempt rebuilds from scratch.
         var startError: Error?
-        let raised = YapRunCatchingExceptions { [self] in
+        let raised = PFlowRunCatchingExceptions { [self] in
             installTap()
             engine.prepare()
             do {
@@ -83,7 +83,7 @@ final class AudioCaptureService {
         // Stopping the engine halts rendering but leaves the input node's HAL
         // unit instantiated, which keeps the microphone device open. That is
         // enough to hold Bluetooth headsets in their low-quality call/recording
-        // mode, degrading all system audio for as long as Yap runs after the
+        // mode, degrading all system audio for as long as PFlow runs after the
         // first dictation. Drop the engine so the input unit is deallocated and
         // the device released; start() builds a fresh one for the next take.
         engine = AVAudioEngine()

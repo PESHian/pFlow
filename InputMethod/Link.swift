@@ -10,18 +10,14 @@ struct ReasonLines {
 
     func notice(_ line: String) {
         let on = TroubleshootingLog.isOn
-        #if DEBUG
-        logger.notice("\(line, privacy: .public)")
-        #else
         if on { logger.notice("\(line, privacy: .public)") }
-        #endif
         if on { TroubleshootingLog.append(line, by: .inputMethod) }
     }
 
     /// Only in the system log, and only on a test Mac.
     func debug(_ line: String) {
         #if DEBUG
-        logger.debug("\(line, privacy: .public)")
+        if TroubleshootingLog.isOn { logger.debug("\(line, privacy: .public)") }
         #endif
     }
 }

@@ -1,12 +1,21 @@
 import Testing
 import AppKit
-@testable import Yap
+@testable import PFlow
 
 @MainActor
 struct PasteboardSnapshotTests {
+    @Test func oldClipboardMarkerIsReadForOneRelease() {
+        let board = NSPasteboard(name: .init("pflow.compatibility.test.\(UUID())"))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setString("old-session", forType: .init(LegacyIdentity.clipboardType))
+        #expect(PasteboardSnapshot.isOwned(board, change: board.changeCount, session: "old-session"))
+        #expect(!PasteboardSnapshot.isOwned(board, change: board.changeCount, session: "other-session"))
+    }
+
     @Test func restoresPreviousStringContents() throws {
         // Use a private, named pasteboard so we don't disturb the user's clipboard.
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("com.frigade.yap.tests"))
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("com.pesh.pflow.tests"))
         pasteboard.clearContents()
         pasteboard.setString("original", forType: .string)
 

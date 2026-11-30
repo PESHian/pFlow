@@ -78,7 +78,7 @@ protocol TextInjecting {
     var targetApplicationName: String? { get }
     var targetApplicationBundleID: String? { get }
     /// Records which app to paste into. Called the moment recording starts,
-    /// before any Yap UI appears, so the target can't be mistaken for our own HUD.
+    /// before any PFlow UI appears, so the target can't be mistaken for our own HUD.
     func captureTarget()
     func deliver(_ text: String) async -> InjectionOutcome
     func deliver(_ text: String, formatted: NSAttributedString?) async -> InjectionOutcome
@@ -1566,7 +1566,7 @@ final class TextInjector: TextInjecting {
 }
 
 enum PasteboardSnapshot {
-    static let sessionType = NSPasteboard.PasteboardType("com.frigade.yap.session")
+    static let sessionType = NSPasteboard.PasteboardType("com.pesh.pflow.session")
 
     /// Every item of the clipboard with every type's data, so it can come back whole. Nil when any
     /// type gives no data (a promise its app no longer keeps, an Excel range's lazy formats): a
@@ -1587,7 +1587,8 @@ enum PasteboardSnapshot {
     }
 
     static func isOwned(_ pasteboard: NSPasteboard, change: Int, session: String) -> Bool {
-        pasteboard.changeCount == change && pasteboard.string(forType: sessionType) == session
+        pasteboard.changeCount == change && (pasteboard.string(forType: sessionType) == session
+            || pasteboard.string(forType: NSPasteboard.PasteboardType(LegacyIdentity.clipboardType)) == session)
     }
 
     @discardableResult

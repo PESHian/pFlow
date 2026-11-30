@@ -390,16 +390,23 @@ struct SettingsContent: View {
                     Text("All run on this Mac. Apple Intelligence handles cleanup with any listener.")
                         .peshText(12).foregroundStyle(.secondary)
                     if model.engine.wrappedValue == .parakeet || parakeet.isDownloading || parakeet.errorMessage != nil {
-                        Button(parakeet.isReady ? "New listener is ready" : "Get the new listener") {
-                            parakeet.download()
-                        }.disabled(parakeet.isDownloading || parakeet.isReady)
-                        if parakeet.isDownloading {
-                            ProgressView(value: parakeet.progress)
-                            Text("Getting the new listener ready. Your current listener still works.").peshText(12)
-                        } else if !parakeet.isReady {
-                            Text("Apple listens until the new listener is ready.").peshText(12)
+                        if parakeet.isReady {
+                            Label("Downloaded · \(ParakeetModelStore.downloadedSize) · works offline", systemImage: "checkmark.circle")
+                                .peshText(12).foregroundStyle(.secondary)
+                        } else {
+                            if parakeet.isDownloading {
+                                Button("Cancel") { parakeet.cancel() }
+                                ProgressView(value: parakeet.progress)
+                                Text("Downloading… \(Int(parakeet.progress * 100))%").peshText(12)
+                            } else {
+                                Button("Download") { parakeet.download() }
+                            }
                         }
                         if let message = parakeet.errorMessage { Text(message).peshText(12).foregroundStyle(.red) }
+                    }
+                    if model.engine.wrappedValue == .apple {
+                        Label("Included · managed by macOS · works offline", systemImage: "checkmark.circle")
+                            .peshText(12).foregroundStyle(.secondary)
                     }
                     if model.engine.wrappedValue == .whisper {
                         // One state, one set of controls: nothing is shown

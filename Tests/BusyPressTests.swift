@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// The key pressed while the last take is still being finished, and Escape while Apple Intelligence
 /// works on a take (review 2026-11-11: the press was dropped without a sign; a long wait had no end).

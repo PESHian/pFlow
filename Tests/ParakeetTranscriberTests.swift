@@ -1,7 +1,7 @@
 import Foundation
 import AVFoundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 struct ParakeetTranscriberTests {
     final class Backup: StreamingTranscriber {
@@ -30,8 +30,15 @@ struct ParakeetTranscriberTests {
         memset(buffer.floatChannelData![0], 0, 1600 * MemoryLayout<Float>.size)
         engine.feed(buffer)
         #expect(try await engine.finish() == "The whole Apple take, including the end.")
+        #expect(!engine.usedParakeet)
         #expect(backup.frames == 1600)
         #expect(live == "live words")
+    }
+    @Test func successfulParakeetMarksItsOwnWords() async throws {
+        let engine = ParakeetTranscriber(fallback: Backup(), recognize: { _ in "Candle wicks." })
+        try await engine.begin(locale: Locale(identifier: "en-US"), contextualStrings: [])
+        #expect(try await engine.finish() == "Candle wicks.")
+        #expect(engine.usedParakeet)
     }
     @Test func unsupportedLanguageNeverCallsParakeet() async throws {
         let engine = ParakeetTranscriber(fallback: Backup(), recognize: { _ in

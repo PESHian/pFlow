@@ -27,7 +27,7 @@ class MacReleaseTests(unittest.TestCase):
         (self.app / 'Contents/Helpers').mkdir()
         for name in ['MacOS/pFlow', 'Helpers/whisper-cli']:
             (self.app / 'Contents' / name).write_bytes(bytes.fromhex('cffaedfe') + b'fictional')
-        info = dict(CFBundleIdentifier='com.pesh.Yap', CFBundleExecutable='pFlow', CFBundleShortVersionString='0.3.6', PFLOWUpdateTeamID=TEAM)
+        info = dict(CFBundleIdentifier='com.pesh.pflow', CFBundleExecutable='pFlow', CFBundleShortVersionString='0.3.6', PFLOWUpdateTeamID=TEAM)
         (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
         self.dist = self.root / 'dist'
         self.calls = []
@@ -201,7 +201,7 @@ class MacReleaseTests(unittest.TestCase):
 
     def test_only_the_pflow_executable_is_packaged(self):
         info = plistlib.loads((self.app / 'Contents/Info.plist').read_bytes())
-        for name in ['Yap', '../pFlow', 'Other']:
+        for name in ['PFlow', '../pFlow', 'Other']:
             with self.subTest(name=name):
                 (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(info, CFBundleExecutable=name)))
                 with self.assertRaises(ValueError): self.package(testing=True)

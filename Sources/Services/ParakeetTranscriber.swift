@@ -16,6 +16,7 @@ final class ParakeetTranscriber: StreamingTranscriber {
     private var samples: [Float] = []
     private var converter = BufferConverter()
     private var format: AVAudioFormat?
+    private(set) var usedParakeet = false
     private var failed = false
     private var supported = true
     init(fallback: StreamingTranscriber,
@@ -24,8 +25,9 @@ final class ParakeetTranscriber: StreamingTranscriber {
         self.recognize = recognize
     }
     func begin(locale: Locale, contextualStrings: [String]) async throws {
+        usedParakeet = false
         supported = ParakeetLanguages.supports(locale)
-        if !supported { TroubleshootingLog.append("Parakeet fallback to Apple: unsupported language", by: .app) }
+        if !supported { log("Parakeet fallback to Apple: unsupported language", by: .app) }
         try await fallback.begin(locale: locale, contextualStrings: contextualStrings)
     }
     func feed(_ buffer: AVAudioPCMBuffer) {
@@ -52,15 +54,20 @@ final class ParakeetTranscriber: StreamingTranscriber {
         try Task.checkCancellation()
         guard supported else { return try apple.get() }
         guard !queue.sync(execute: { failed }) else {
-            TroubleshootingLog.append("Parakeet fallback to Apple: audio conversion failed", by: .app)
+            log("Parakeet fallback to Apple: audio conversion failed", by: .app)
             return try apple.get()
         }
         return try await ParakeetFinalText.choose(primary: {
             let audio = self.queue.sync { self.samples }
-            return try await self.recognize(audio)
+            let text = try await self.recognize(audio)
+            self.usedParakeet = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return text
         }, backup: { try apple.get() }, failed: {
-            TroubleshootingLog.append("Parakeet fallback to Apple: model unavailable or recognition failed", by: .app)
+            log("Parakeet fallback to Apple: model unavailable or recognition failed", by: .app)
         })
+    }
+    private func log(_ line: String, by writer: TroubleshootingLog.Writer) {
+        if TroubleshootingLog.isOn { TroubleshootingLog.append(line, by: writer) }
     }
     func cancel() async {
         await fallback.cancel()
