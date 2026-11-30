@@ -12,6 +12,13 @@ import Testing
 private let longTakeModel = ProcessInfo.processInfo.environment["PFLOW_WHISPER_MODEL"]
 
 @Suite struct WhisperFinishedTextTests {
+    @Test func dictionaryHintsReachTheWhisperPromptArgument() {
+        let arguments = WhisperTranscriber.arguments(audio: URL(fileURLWithPath: "/tmp/fictional/audio.wav"),
+            model: URL(fileURLWithPath: "/tmp/fictional/model.bin"), output: URL(fileURLWithPath: "/tmp/fictional/result"),
+            language: "en", prompt: VocabularyStore.whisperPrompt(["Pesh", "Wix"]))
+        #expect(arguments.suffix(2) == ["--prompt", "Pesh, Wix"])
+    }
+
     @Test func wholeRecordingPassKeepsTimestampsSoLongTakesKeepTheirWords() {
         let arguments = WhisperTranscriber.arguments(audio: URL(fileURLWithPath: "/tmp/fictional/audio.wav"),
                                                      model: URL(fileURLWithPath: "/tmp/fictional/model.bin"),

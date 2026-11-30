@@ -33,9 +33,18 @@ final class VocabularyStore {
             .flatMap { try? JSONDecoder().decode([DictionaryReplacement].self, from: $0) } ?? []
     }
 
-    // Exact Heard → Write rules edit only matching text after recognition.
-    // Their output spellings must not bias unrelated audio toward that name.
-    var recognitionTerms: [String] { terms }
+    // Whisper hints the requested Write spellings as well as learned words. The finished
+    // transcript's meaning check can still restore an ordinary homophone.
+    var recognitionTerms: [String] {
+        var seen = Set<String>()
+        return (terms + replacements.map(\.replacement)).filter {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert($0.lowercased()).inserted
+        }
+    }
+
+    nonisolated static func whisperPrompt(_ terms: [String]) -> String {
+        String(terms.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: ", ").prefix(2_000))
+    }
 
     /// Cleanup may preserve these spellings, but may never introduce an absent
     /// name. This list is separate from recognition bias.

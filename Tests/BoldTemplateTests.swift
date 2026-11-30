@@ -110,6 +110,24 @@ struct BoldTemplateTests {
         #expect(board.data(forType: .rtf) == nil)
     }
 
+    @Test func dictionaryMeaningAndCaseAlsoApplyToFormattedTakes() async throws {
+        let session = FakeSession()
+        session.textToReturn = "Set up WIX authentication. I lit several Wix on a candle."
+        let injector = FakeInjector()
+        let cleaner = FakeCleaner()
+        cleaner.choices = [1: "wicks"]
+        let template = DictationTemplate(name: "Fixture", sections: [ReportSection(title: "Notes", includeFullDictation: true)])
+        let coordinator = makeCoordinator(session: session, injector: injector, cleaner: cleaner,
+            replacements: [.init(heard: "wicks", replacement: "Wix")],
+            formatter: TemplateFormatter(cleanNarrative: { text, _, _ in text }), activeTemplate: { template })
+        await coordinator.toggle()
+        await coordinator.finish()
+        let styled = try #require(injector.receivedFormatting.first ?? nil)
+        #expect(styled.string == "Notes\nSet up Wix authentication. I lit several wicks on a candle.")
+        #expect(injector.delivered == [styled.string])
+        #expect(cleaner.dictionaryCalls == 1)
+    }
+
     @Test func coordinatorPreservesFormattingAfterDictionaryAndKeepsHistoryPlain() async throws {
         let session = FakeSession()
         session.textToReturn = "Sinton inspected the lock."

@@ -21,16 +21,16 @@ final class VocabularyStoreTests {
         #expect(reloaded.replacements.first?.heard == "sent in")
         #expect(reloaded.replacements.first?.replacement == "Sinton")
         #expect(reloaded.terms == ["Pesh"])
-        #expect(reloaded.recognitionTerms == ["Pesh"])
+        #expect(reloaded.recognitionTerms == ["Pesh", "Sinton"])
         #expect(reloaded.preservationTerms == ["Pesh", "Sinton"])
         reloaded.removeReplacement(id)
         #expect(VocabularyStore(defaults: defaults).replacements.isEmpty)
     }
 
-    @Test func exactOnlyDictionaryProtectsNamesWithoutBiasingRecognition() {
+    @Test func exactDictionaryHintsRecognitionAndStillProtectsCleanup() {
         let store = VocabularyStore(defaults: isolatedDefaults())
         store.addReplacement(heard: "Senten", replacement: "Sinton")
-        #expect(store.recognitionTerms.isEmpty)
+        #expect(store.recognitionTerms == ["Sinton"])
         #expect(!TranscriptCleanupService.isFaithful(input: "The staff arrived.", output: "The Sinton arrived.", vocabulary: store.preservationTerms))
         #expect(DictionaryCorrection.applyReplacements(in: "The staff spoke to Senten.", rules: store.replacements) == "The staff spoke to Sinton.")
     }

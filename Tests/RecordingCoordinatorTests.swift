@@ -133,6 +133,14 @@ final class FakeCleaner: TranscriptCleaning {
     var isAvailable = true
     var transform: (String) -> String = { $0 }
     var cleaned: [String] = []
+    var dictionaryCalls = 0
+    var keeps: Set<Int> = []
+    var choices: [Int: String] = [:]
+    func dictionaryChoices(_ text: String, candidates: [DictionaryCorrection.Candidate]) async -> [Int: String] {
+        dictionaryCalls += 1
+        return choices.merging(Dictionary(uniqueKeysWithValues: candidates.filter { keeps.contains($0.id) }.map { ($0.id, $0.forms[0]) })) { chosen, _ in chosen }
+    }
+
 
     func process(_ text: String, cleanup: Bool, vocabulary: [String]) async -> String {
         cleaned.append(text)
@@ -179,6 +187,27 @@ func makeCoordinator(
 
 @MainActor
 struct RecordingCoordinatorTests {
+    @Test func dictionaryMeaningAndCaseWithCleanupOnAndOff() async {
+        for cleanup in [false, true] {
+            for available in [false, true] {
+                let session = FakeSession()
+                session.textToReturn = "Set up WIX authentication. I lit several Wix on a candle."
+                let cleaner = FakeCleaner()
+                cleaner.isAvailable = available
+                cleaner.choices = [1: "wicks"]
+                let injector = FakeInjector()
+                let coordinator = makeCoordinator(session: session, injector: injector, cleaner: cleaner,
+                    cleanupEnabled: cleanup, replacements: [.init(heard: "wicks", replacement: "Wix")])
+                await coordinator.toggle()
+                await coordinator.finish()
+                #expect(injector.delivered == [available
+                    ? "Set up Wix authentication. I lit several wicks on a candle."
+                    : "Set up Wix authentication. I lit several Wix on a candle."])
+                #expect(cleaner.dictionaryCalls == (available ? 1 : 0))
+            }
+        }
+    }
+
     @Test func explicitReplacementsWinAfterCleanupAndWorkWithoutTheModel() async {
         let rules = [DictionaryReplacement(heard: "Senten", replacement: "Sinton"),
                      DictionaryReplacement(heard: "sent in", replacement: "Sinton")]

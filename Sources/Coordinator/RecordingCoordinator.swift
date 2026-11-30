@@ -561,14 +561,23 @@ final class RecordingCoordinator {
                 endWaitingOnModel()
             }
 
+            var dictionaryChoices: [Int: String] = [:]
+            if cleaner.isAvailable {
+                let cleaner = self.cleaner
+                dictionaryChoices = await DictionaryCorrection.choices(in: text, rules: rules,
+                    stop: { [weak self] in self?.stopWaitingRequested ?? true }) { source, candidates in
+                    await cleaner.dictionaryChoices(source, candidates: candidates)
+                }
+            }
+
             // Explicit user spellings win over model cleanup and work offline
             // even when Apple Intelligence is disabled or unavailable.
             if let styled = formattedText {
-                let corrected = DictionaryCorrection.applyReplacements(in: styled, rules: rules)
+                let corrected = DictionaryCorrection.applyReplacements(in: styled, rules: rules, choices: dictionaryChoices)
                 formattedText = corrected
                 text = corrected.string
             } else {
-                text = DictionaryCorrection.applyReplacements(in: text, rules: rules)
+                text = DictionaryCorrection.applyReplacements(in: text, rules: rules, choices: dictionaryChoices)
             }
             state = .inserting
             let outcome: InjectionOutcome
