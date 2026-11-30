@@ -23,8 +23,9 @@ final class AppState {
     var transcriptionEngine: TranscriptionEngine {
         didSet {
             transcriptionEngine.save()
-            permissions.requiresSpeechRecognition = transcriptionEngine == .apple
-            if transcriptionEngine == .apple { applyDictationLocale() }
+            if transcriptionEngine == .parakeet { ParakeetModelStore.shared.download() }
+            permissions.requiresSpeechRecognition = transcriptionEngine != .whisper
+            if transcriptionEngine != .whisper { applyDictationLocale() }
         }
     }
 
@@ -125,6 +126,7 @@ final class AppState {
 
         soundsEnabled = (UserDefaults.standard.object(forKey: "soundsEnabled") as? Bool) ?? true
         transcriptionEngine = TranscriptionEngine.saved()
+        if transcriptionEngine == .parakeet { ParakeetModelStore.shared.download() }
         liveTextMode = LiveTextMode.saved()
         showInDock = (UserDefaults.standard.object(forKey: "showInDock") as? Bool) ?? false
         showInMenuBar = (UserDefaults.standard.object(forKey: "showInMenuBar") as? Bool) ?? true
@@ -177,7 +179,7 @@ final class AppState {
             return AboutYou.listenFor(dictionary: self.vocabulary.recognitionTerms, aboutYou: self.aboutYou.profile)
         }
         dictation.selectedEngine = { [weak self] in self?.transcriptionEngine ?? .apple }
-        permissions.requiresSpeechRecognition = transcriptionEngine == .apple
+        permissions.requiresSpeechRecognition = transcriptionEngine != .whisper
     }
 
     func bootstrap() {
@@ -233,7 +235,7 @@ final class AppState {
         // first press of the shortcut is immediate rather than paying setup cost.
         hud.prepare()
         let locale = effectiveDictationLocale
-        if transcriptionEngine == .apple {
+        if transcriptionEngine != .whisper {
             Task.detached(priority: .utility) {
                 await DictationSession.prewarm(locale: locale)
             }
@@ -275,7 +277,7 @@ final class AppState {
     private func applyDictationLocale() {
         let locale = effectiveDictationLocale
         dictation.setLocale(locale)
-        guard transcriptionEngine == .apple else { return }
+        guard transcriptionEngine != .whisper else { return }
         Task.detached(priority: .utility) {
             await DictationSession.prewarm(locale: locale)
         }

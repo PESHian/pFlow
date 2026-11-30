@@ -183,7 +183,7 @@ final class DictationSession: DictationSessioning {
             guard live, let fast = appleLiveEngine else { return appleEngine() }
             return DualTranscriber(live: fast(), final: appleEngine())
         }
-        let engine: StreamingTranscriber = choice == .apple ? apple()
+        let engine: StreamingTranscriber = choice == .parakeet ? ParakeetTranscriber(fallback: apple()) : choice == .apple ? apple()
             : WhisperTranscriber(modelURL: model, liveWorker: live ? { WhisperLiveProcess(model: model) } : nil)
         engine.onTranscript = { text in feed.post(text) }
         engine.onLiveStopped = { [weak self] in

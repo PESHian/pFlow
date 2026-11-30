@@ -7,12 +7,12 @@ import Darwin
 
 @MainActor
 struct TranscriptionEngineTests {
-    @Test func appleIsDefaultAndSavedWhisperSurvivesRelaunch() {
+    @Test func parakeetIsDefaultAndSavedWhisperSurvivesRelaunch() {
         let scratch = ScratchDefaults("pflow.engine.tests")
         defer { withExtendedLifetime(scratch) {} }
         let name = scratch.name
         let defaults = scratch.defaults
-        #expect(TranscriptionEngine.saved(in: defaults) == .apple)
+        #expect(TranscriptionEngine.saved(in: defaults) == .parakeet)
         TranscriptionEngine.whisper.save(in: defaults)
         #expect(TranscriptionEngine.saved(in: UserDefaults(suiteName: name)!) == .whisper)
         TranscriptionEngine.apple.save(in: defaults)
