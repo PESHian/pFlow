@@ -1,14 +1,14 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 private final class UpdateTestBundle: NSObject { }
 struct ReleaseUpdatesTests {
     /// MacUpdateInstaller.verifyBundle, also accepting the Debug test host's own bundle ID
-    /// (Debug builds are com.pesh.Yap.debug so they never share pFlow's identity).
+    /// (Debug builds are com.pesh.pflow.debug so they never share pFlow's identity).
     static func verifyBundleOrTestHost(_ app: URL, version: String) throws {
         let info = try MacUpdateInstaller.metadata(app)
-        guard let id = info["CFBundleIdentifier"] as? String, ["com.pesh.Yap", Bundle.main.bundleIdentifier].contains(id),
+        guard let id = info["CFBundleIdentifier"] as? String, ["com.pesh.pflow", Bundle.main.bundleIdentifier].contains(id),
               info["CFBundleShortVersionString"] as? String == version else { throw UpdateError.invalid }
         try MacUpdateInstaller.run("/usr/bin/lipo", ["-verify_arch", "arm64", try MacUpdateInstaller.executable(app).path])
     }
@@ -50,7 +50,7 @@ struct ReleaseUpdatesTests {
         try program.seek(toOffset: 4096); try program.write(contentsOf: Data([0, 1, 2, 3])); try program.close()
         #expect(throws: (any Error).self) { try integrityOnly(tampered, version) }
         let plist = helper.appendingPathComponent("Contents/Info.plist")
-        var info = try MacUpdateInstaller.metadata(helper); info["CFBundleIdentifier"] = "com.pesh.Yap.UpdateHelper"
+        var info = try MacUpdateInstaller.metadata(helper); info["CFBundleIdentifier"] = "com.pesh.pflow.UpdateHelper"
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: plist)
         #expect(throws: (any Error).self) { try integrityOnly(helper, version) }
     }
@@ -64,7 +64,7 @@ struct ReleaseUpdatesTests {
         func fixture(_ name: String, file: String, link: URL? = nil, program: URL? = nil) throws -> URL {
             let app = root.appendingPathComponent("\(UUID().uuidString).app"), target = app.appendingPathComponent("Contents/" + file)
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let info: [String: Any] = ["CFBundleIdentifier": "com.pesh.Yap", "CFBundleExecutable": name, "CFBundleShortVersionString": "0.3.6"]
+            let info: [String: Any] = ["CFBundleIdentifier": "com.pesh.pflow", "CFBundleExecutable": name, "CFBundleShortVersionString": "0.3.6"]
             try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
             if let link { try fm.createSymbolicLink(at: target, withDestinationURL: link) } else { try fm.copyItem(at: program ?? real, to: target) }
             return app
@@ -72,7 +72,7 @@ struct ReleaseUpdatesTests {
         let accepted = try fixture("pFlow", file: "MacOS/pFlow")
         #expect(try MacUpdateInstaller.executable(accepted) == accepted.appendingPathComponent("Contents/MacOS/pFlow"))
         try MacUpdateInstaller.verifyBundle(accepted, version: "0.3.6")
-        for (name, file) in [("Yap", "MacOS/Yap"), ("Other", "MacOS/Other"), ("../pFlow", "pFlow"), ("../../pFlow", "../pFlow"), ("pFlow ", "MacOS/pFlow ")] {
+        for (name, file) in [("PFlow", "MacOS/PFlow"), ("Other", "MacOS/Other"), ("../pFlow", "pFlow"), ("../../pFlow", "../pFlow"), ("pFlow ", "MacOS/pFlow ")] {
             let app = try fixture(name, file: file)
             #expect(throws: (any Error).self, "\(name)") { try MacUpdateInstaller.executable(app) }
             #expect(throws: (any Error).self, "\(name)") { try MacUpdateInstaller.verifyBundle(app, version: "0.3.6") }

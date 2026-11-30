@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// General notes on a real Mac with Apple Intelligence, the way the owner uses it: Right Command held
 /// for the take, Type mode, cleanup on, Apple Speech hearing a fictional recording, the real coordinator

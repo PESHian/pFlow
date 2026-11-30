@@ -63,13 +63,33 @@ enum DictionaryCorrection {
         }
     }
 
+    static func parakeetChoices(in text: String, rules: [DictionaryReplacement]) -> [Int: String] {
+        let ns = text as NSString
+        return Dictionary(uniqueKeysWithValues: replacementEdits(in: text, rules: rules).enumerated().compactMap { index, edit in
+            let heard = ns.substring(with: edit.0)
+            return isOrdinary(heard) && heard.caseInsensitiveCompare(edit.1) != .orderedSame ? (index, heard) : nil
+        })
+    }
+
+    static func logCounts(in text: String, rules: [DictionaryReplacement], choices: [Int: String]) {
+        let ns = text as NSString
+        let edits = replacementEdits(in: text, rules: rules)
+        let cases = edits.filter { ns.substring(with: $0.0) != $0.1 && ns.substring(with: $0.0).caseInsensitiveCompare($0.1) == .orderedSame }.count
+        let swaps = edits.enumerated().filter { ns.substring(with: $0.element.0) != (choices[$0.offset] ?? $0.element.1) }.count
+        if TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary counts: matched=\(edits.count) case=\(cases) swaps=\(swaps)", by: .app) }
+    }
+
     /// A late model never holds up insertion or changes the decision afterward.
     @MainActor
     static func choices(in text: String, rules: [DictionaryReplacement], limit: Duration = .seconds(1),
                       stop: @escaping @MainActor () -> Bool = { false },
                       judge: @escaping @MainActor (String, [Candidate]) async -> [Int: String]) async -> [Int: String] {
         let candidates = candidates(in: text, rules: rules)
-        guard !candidates.isEmpty, candidates.count <= 24, !Task.isCancelled else { return [:] }
+        guard !candidates.isEmpty, candidates.count <= 24, !Task.isCancelled else {
+            if TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary meaning not asked: no eligible candidates or cancelled", by: .app) }
+            return [:]
+        }
+        if TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary meaning asked: \(candidates.count)", by: .app) }
         let valid = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0.forms) })
         let race = JudgmentRace()
         return await withTaskCancellationHandler {
@@ -77,6 +97,7 @@ enum DictionaryCorrection {
                 race.continuation = continuation
                 race.job = Task { @MainActor in
                     let result = await judge(text, candidates)
+                    if race.continuation != nil, TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary meaning answered: \(result.count)", by: .app) }
                     race.finish(result.allSatisfy { valid[$0.key]?.contains($0.value) == true } ? result : [:])
                 }
                 race.timer = Task { @MainActor in
@@ -85,6 +106,7 @@ enum DictionaryCorrection {
                         while ContinuousClock.now < deadline && !stop() {
                             try await Task.sleep(for: .milliseconds(20))
                         }
+                        if race.continuation != nil, TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary meaning timed out or stopped", by: .app) }
                         race.finish([:])
                     } catch { }
                 }
@@ -143,7 +165,7 @@ enum DictionaryCorrection {
         }
     }
     /// Replaces any word that differs from a learned term only in its first
-    /// letter, e.g. "brigade" -> "Frigade". A swapped first consonant is the
+    /// letter, e.g. "nora" -> "Mora". A swapped first consonant is the
     /// most common way dictation mangles a name, and requiring everything after
     /// the first letter to match keeps this from touching unrelated words. Runs
     /// on device with no model, so it costs nothing.

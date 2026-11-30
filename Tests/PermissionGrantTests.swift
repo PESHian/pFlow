@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// One Grant press always does one visible thing, and never two at once.
 /// The real steps (tccutil, Apple's prompt, System Settings) are injected,
@@ -185,7 +185,7 @@ struct PermissionGrantTests {
         permissions.speech = .granted
         permissions.accessibility = true
         #expect(permissions.allGranted)
-        let plist = try? String(contentsOfFile: #filePath.replacingOccurrences(of: "Tests/PermissionGrantTests.swift", with: "Sources/Info.plist"), encoding: .utf8)
+        let plist = try? String(contentsOf: TestSources.root.appendingPathComponent("Sources/Info.plist"), encoding: .utf8)
         #expect(plist?.contains("NSAppleEventsUsageDescription") == false)
     }
 }

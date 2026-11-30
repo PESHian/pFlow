@@ -21,9 +21,9 @@ enum InputMethodWire {
     static let bundleName = "pFlow Dictation.app"
     #endif
     #if DEBUG
-    static let appIdentifier = "com.pesh.Yap.debug"
+    static let appIdentifier = "com.pesh.pflow.debug"
     #else
-    static let appIdentifier = "com.pesh.Yap"
+    static let appIdentifier = "com.pesh.pflow"
     #endif
     /// Longest message, in bytes; a take's words are far shorter.
     static let maxMessage = 1 << 20

@@ -9,7 +9,7 @@
 
 set -euo pipefail
 
-PROJECT="Yap"
+PROJECT="PFlow"
 APP_NAME="pFlow"
 BUILD_DIR="build"
 INSTALL_DIR="/Applications"
@@ -56,9 +56,7 @@ info "Installing to $INSTALL_DIR/$APP_NAME.app"
 rm -rf "${INSTALL_DIR:?}/$APP_NAME.app"
 cp -R "$BUILT_APP" "$INSTALL_DIR/"
 
-if [ -d "$INSTALL_DIR/Yap.app" ]; then
-  info "An older copy is still at $INSTALL_DIR/Yap.app. Quit it and move it to the Trash; your settings and history stay."
-fi
+
 
 info "Launching"
 open "$INSTALL_DIR/$APP_NAME.app"

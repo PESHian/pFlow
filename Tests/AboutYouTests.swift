@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Notes what Apple Intelligence was asked, and with what instructions.
 @MainActor
@@ -274,8 +274,8 @@ struct AboutYouTests {
     @Test func pFlowListensForYourWorldOnceEach() {
         #expect(rivera.listenFor == ["Officer Sam Rivera", "Maple Hollow Police Department", "Night shift", "Sgt. Lee Park", "Dr. Amy Chen",
                                      "Tess Ngata", "Elm Street", "Pine Valley", "Narcan", "Code 3"])
-        let both = AboutYou.listenFor(dictionary: ["tess ngata", "Frigade"], aboutYou: rivera)
-        #expect(Array(both.prefix(3)) == ["tess ngata", "Frigade", "Officer Sam Rivera"])
+        let both = AboutYou.listenFor(dictionary: ["tess ngata", "Mora"], aboutYou: rivera)
+        #expect(Array(both.prefix(3)) == ["tess ngata", "Mora", "Officer Sam Rivera"])
         #expect(both.filter { $0.lowercased() == "tess ngata" }.count == 1)
         #expect(AboutYou().listenFor.isEmpty)
     }

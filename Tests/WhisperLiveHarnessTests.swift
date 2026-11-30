@@ -2,7 +2,7 @@
 import AppKit
 import Darwin
 import Testing
-@testable import Yap
+@testable import PFlow
 
 // Live proof on a Mac: a fictional recording goes through the real Whisper path
 // (bundled whisper-cli and pflow-whisper-live, Metal) instead of the microphone.

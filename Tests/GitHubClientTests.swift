@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// The real update client (its own URLSession and delegate) against a stubbed
 /// URLProtocol: redirects off GitHub or to http are refused, the size cap

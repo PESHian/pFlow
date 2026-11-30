@@ -2,7 +2,7 @@
 import Darwin
 import Speech
 import Testing
-@testable import Yap
+@testable import PFlow
 
 // Speed measurement on a Mac. Fictional recordings play in real time through
 // the real DictationSession and RecordingCoordinator; a FileCapture stands in

@@ -80,7 +80,7 @@ final class AppState {
         }
     }
 
-    /// With this and `showInDock` both off, Yap runs on the shortcut alone and puts
+    /// With this and `showInDock` both off, PFlow runs on the shortcut alone and puts
     /// nothing on screen. Opening it again from Spotlight or Finder is the way back:
     /// `applicationShouldHandleReopen` surfaces a window without launching a second copy.
     var showInMenuBar: Bool {
@@ -353,7 +353,7 @@ final class AppState {
         }
     }
 
-    /// Surfaces a window when the user opens Yap from Finder/Dock. Without this,
+    /// Surfaces a window when the user opens PFlow from Finder/Dock. Without this,
     /// launching an already-running agent app appears to do nothing at all.
     func presentMainWindow() {
         if permissions.allGranted {

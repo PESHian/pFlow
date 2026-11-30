@@ -2,6 +2,7 @@ import AVFoundation
 
 @MainActor
 protocol DictationSessioning: AnyObject {
+    var finishedEngine: TranscriptionEngine { get }
     var onLevel: ((Float) -> Void)? { get set }
     /// Transcript revisions for the take started with `start(take:)`, on the
     /// main thread. Bursts are coalesced, so not every revision arrives.
@@ -19,6 +20,7 @@ protocol DictationSessioning: AnyObject {
 }
 
 extension DictationSessioning {
+    var finishedEngine: TranscriptionEngine { .apple }
     func cancel() async { _ = try? await stop() }
     var onLiveStopped: (() -> Void)? {
         get { nil }
@@ -49,6 +51,7 @@ extension AudioCaptureService: AudioCapturing {}
 
 @MainActor
 final class DictationSession: DictationSessioning {
+    private(set) var finishedEngine: TranscriptionEngine = .apple
     var onLevel: ((Float) -> Void)?
     var onTranscript: ((TranscriptUpdate) -> Void)?
     var onLiveStopped: (() -> Void)?
@@ -134,6 +137,7 @@ final class DictationSession: DictationSessioning {
         let feed = LiveTranscriptFeed(session: take) { [weak self] update in self?.onTranscript?(update) }
         self.feed = feed
         let choice = selectedEngine()
+        finishedEngine = choice
         if choice == .whisper, !WhisperModelStore.hasModel(at: whisperModel) {
             throw WhisperError.modelNeeded
         }
@@ -217,6 +221,10 @@ final class DictationSession: DictationSessioning {
             self.feed = nil
         }
         let text = try await transcriber?.finish() ?? ""
+        if let parakeet = transcriber as? ParakeetTranscriber {
+            finishedEngine = parakeet.usedParakeet ? .parakeet : .apple
+        }
+        if TroubleshootingLog.isOn { TroubleshootingLog.append("take listener: \(finishedEngine.rawValue)", by: .app) }
         // Audio held while recognition got ready ran past what pFlow keeps: the text has a gap, so
         // it is never put in as if whole; the take keeps it in History and says what happened.
         if dropped > 0 {

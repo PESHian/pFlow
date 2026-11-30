@@ -28,7 +28,7 @@ class UpdateTestDiffTests(unittest.TestCase):
         app = root / diff.APP / 'Contents'
         (app / 'MacOS').mkdir(parents=True)
         (app / '_CodeSignature').mkdir()
-        (app / 'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='com.pesh.Yap', CFBundleShortVersionString=version, CFBundleVersion='46')))
+        (app / 'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='com.pesh.pflow', CFBundleShortVersionString=version, CFBundleVersion='46')))
         (app / 'MacOS/pFlow').write_bytes(MACHO + b'fictional code' + signature)
         (app / '_CodeSignature/CodeResources').write_bytes(b'fictional hashes ' + signature)
         (app / 'Resources').mkdir()
@@ -52,7 +52,7 @@ class UpdateTestDiffTests(unittest.TestCase):
 
     def test_another_plist_key_is_caught(self):
         info = self.test / diff.APP / 'Contents/Info.plist'
-        values = plistlib.loads(info.read_bytes()); values['CFBundleIdentifier'] = 'com.pesh.Yap.debug'
+        values = plistlib.loads(info.read_bytes()); values['CFBundleIdentifier'] = 'com.pesh.pflow.debug'
         info.write_bytes(plistlib.dumps(values))
         self.assertIn('CFBundleIdentifier', ' '.join(self.run_compare()[2]))
 
@@ -97,7 +97,7 @@ class UpdateTestDiffTests(unittest.TestCase):
         info = self.test / diff.APP / 'Contents/Info.plist'
         for version in ('0.3.19', '0.4', 'fictional'):
             with self.subTest(version=version):
-                info.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='com.pesh.Yap', CFBundleShortVersionString=version, CFBundleVersion='46')))
+                info.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='com.pesh.pflow', CFBundleShortVersionString=version, CFBundleVersion='46')))
                 self.assertIn('must read an older version', ' '.join(self.run_compare()[2]))
 
 

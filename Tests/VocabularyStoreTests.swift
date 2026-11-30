@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 @MainActor
 final class VocabularyStoreTests {
@@ -36,18 +36,18 @@ final class VocabularyStoreTests {
     }
 
     private func isolatedDefaults() -> UserDefaults {
-        let made = ScratchDefaults("yap.vocab.test")
+        let made = ScratchDefaults("pflow.vocab.test")
         scratch.append(made)
         return made.defaults
     }
 
     @Test func addsNewestFirstTrimsAndDedupes() {
         let store = VocabularyStore(defaults: isolatedDefaults())
-        store.add("Frigade")
+        store.add("Mora")
         store.add("  Anthropic  ")
-        store.add("frigade") // case-insensitive duplicate, ignored
+        store.add("mora") // case-insensitive duplicate, ignored
         store.add("   ")      // blank, ignored
-        #expect(store.terms == ["Anthropic", "Frigade"])
+        #expect(store.terms == ["Anthropic", "Mora"])
     }
 
     @Test func removesAndPersistsAcrossReload() {

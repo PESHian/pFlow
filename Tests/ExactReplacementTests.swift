@@ -1,8 +1,16 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 struct ExactReplacementTests {
+    @Test func parakeetKeepsOrdinaryWordsButFixesCaseAndInventedNames() {
+        let text = "Candle wicks. WIX login. Senten."
+        let rules: [DictionaryReplacement] = [.init(heard: "wicks", replacement: "Wix"), .init(heard: "Senten", replacement: "Sinton")]
+        let kept = DictionaryCorrection.parakeetChoices(in: text, rules: rules)
+        #expect(DictionaryCorrection.applyReplacements(in: text, rules: rules, choices: kept) == "Candle wicks. Wix login. Sinton.")
+        #expect(DictionaryCorrection.applyReplacements(in: text, rules: rules) == "Candle Wix. Wix login. Sinton.")
+    }
+
     @Test func writeCaseWinsWithoutChangingOrdinaryWords() {
         for heard in ["wick", "wicks"] {
             let rules = [DictionaryReplacement(heard: heard, replacement: "Wix")]
@@ -133,7 +141,7 @@ struct ExactReplacementTests {
     }
 
     @Test func explicitSourceIsProtectedFromAutomaticFirstLetterCorrection() {
-        #expect(DictionaryCorrection.correctFirstLetterMisses(in: "brigade and genten", terms: ["Frigade", "Senten"], excluding: ["brigade"])
-            == "brigade and Senten")
+        #expect(DictionaryCorrection.correctFirstLetterMisses(in: "nora and genten", terms: ["Mora", "Senten"], excluding: ["nora"])
+            == "nora and Senten")
     }
 }
