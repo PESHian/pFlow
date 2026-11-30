@@ -66,7 +66,6 @@ internal sealed class ParakeetWorker : IDisposable
         var response = await Response(timeout.Token);
         if (response.GetProperty("status").GetString() != "result") throw new IOException("The faster speech engine could not finish.");
         string text = response.GetProperty("text").GetString()?.Trim() ?? "";
-        if (text.Length == 0) throw new IOException("The faster speech engine found no words.");
         return (TextProcessing.JoinRecognitionLines(text), response.GetProperty("recognitionMs").GetDouble());
     }
     internal static float[] ReadWave(string path)
