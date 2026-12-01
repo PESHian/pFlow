@@ -420,6 +420,12 @@ internal sealed partial class Program : Application
             // Words that did not go in are shown in the card to copy; the card says why, so no balloon then.
             if (result.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, capsule.Handle);
             else { prompt.Dismiss(); if (result.Notice != null) Notify(result.Notice); }
+            if (result.TemplateNeedsDownload && store.TakeTemplateDownloadNotice()) _ = Dispatcher.BeginInvoke(() => {
+                OpenSettings();
+                MessageBox.Show(textModel.Supported
+                    ? "Report templates need the text model to sort your words into sections. In Settings, under Report templates, choose Download (2.5 GB). Your words stay on this PC. Plain dictation still works while it downloads."
+                    : LocalTextModel.UnsupportedReason, "Report templates need a download", MessageBoxButton.OK, MessageBoxImage.Information);
+            });
         } catch (OperationCanceledException) { InsertionLog.Record("take canceled"); outcome = "canceled"; Set(Phase.Canceled); }
         catch (Exception error) { InsertionLog.Record("take failed: " + InsertionLog.Reason(error)); outcome = "failed"; Failure(error); }
         finally {

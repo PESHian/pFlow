@@ -306,7 +306,12 @@ internal sealed partial class SettingsWindow : Window
     }
     UIElement Templates()
     {
-        var p = Panel(); p.Children.Add(Text("General notes is an example you can use or change. Choose a template below, or use plain dictation without a format."));
+        var p = Panel();
+        if (!textModel.FilesPresent) {
+            p.Children.Add(Text(textModel.Supported ? "General notes needs a one-time text model download (2.5 GB). Plain dictation still works while it downloads." : LocalTextModel.UnsupportedReason));
+            if (textModel.Supported) p.Children.Add(Button("Get the text model in Settings", ShowHome));
+        } else if (!store.Preferences.UseLocalAI) p.Children.Add(Text("Turn on the local text model in Settings to use General notes."));
+        p.Children.Add(Text("General notes is an example you can use or change. Choose a template below, or use plain dictation without a format."));
         p.Children.Add(Text("For one take, start with 'Template' and a word of the name. Say 'Template General notes. Call Sam about the roof.' for General notes. You can also start with 'Use General notes.' Choose plain dictation below to turn off the saved format."));
         var choices = new StackPanel(); p.Children.Add(choices);
         var current = Text(""); p.Children.Add(current);
