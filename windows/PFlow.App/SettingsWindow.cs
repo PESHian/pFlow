@@ -231,7 +231,7 @@ internal sealed partial class SettingsWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(language, "Speech language");
         language.SelectionChanged += (_, _) => { if (language.SelectedValue is string value) { store.Preferences.Language = value; store.SavePreferences(); } };
         p.Children.Add(language);
-        // One speech model, in every package: named here, nothing to choose or download.
+        // Both listeners ship in the installer; the saved choice applies to the next take.
         var listeners = new[] { new { Id = SpeechListeners.Whisper, Name = "Whisper small" }, new { Id = SpeechListeners.Parakeet, Name = "Parakeet v3 (default)" } };
         p.Children.Add(Text("Speech listener"));
         var listener = new ComboBox { ItemsSource = listeners, DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = SpeechListeners.Resolve(store.Preferences.SpeechListener), Margin = new Thickness(0, 0, 0, 10) };

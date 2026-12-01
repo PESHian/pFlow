@@ -120,16 +120,23 @@ internal sealed partial class Program : Application
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(RefreshTrayIcon);
             tray.DoubleClick += (_, _) => Dispatcher.Invoke(OpenSettings);
             if (args.Contains("--settings")) OpenSettings();
-            if (store.TakeListenerNotice()) {
+            if (TakeNotice(store.TakeListenerNotice)) {
                 OpenSettings();
                 var notice = new Window { Title = "A new listener is here", Width = 440, SizeToContent = SizeToContent.Height,
-                    WindowStartupLocation = WindowStartupLocation.CenterScreen, ResizeMode = ResizeMode.NoResize };
+                    Owner = settings, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
+                notice.Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(ThisCopy.Component("SettingsStyles.xaml")));
+                PeshTheme.Apply(notice, store.Preferences);
+                notice.SetResourceReference(Window.BackgroundProperty, "PeshBackground"); notice.SetResourceReference(Window.ForegroundProperty, "PeshText");
                 var panel = new System.Windows.Controls.StackPanel { Margin = new Thickness(20) };
                 panel.Children.Add(new System.Windows.Controls.TextBlock { Text = "It can pick words by their meaning. Switch to it, or keep your current listener. You can change this in Settings any time.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 16) });
                 foreach (var label in new[] { "Switch to the new listener", "Keep my current listener" }) {
-                    var button = new System.Windows.Controls.Button { Content = label, Margin = new Thickness(0, 4, 0, 4), Padding = new Thickness(12, 8, 12, 8) };
+                    var button = new System.Windows.Controls.Button { Content = label, IsDefault = label == "Switch to the new listener", IsCancel = label == "Keep my current listener", Margin = new Thickness(0, 4, 0, 4), Padding = new Thickness(12, 8, 12, 8) };
                     button.Click += (_, _) => {
-                        if (label == "Switch to the new listener") { store.Preferences.SpeechListener = SpeechListeners.Parakeet; store.SavePreferences(); settings?.Close(); OpenSettings(); }
+                        if (label == "Switch to the new listener") {
+                            try { store.SwitchToParakeet(); }
+                            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { MessageBox.Show("Your listener choice could not be saved. Your current listener is still selected.", "pFlow"); return; }
+                            notice.Close(); settings?.Close(); OpenSettings(); return;
+                        }
                         notice.Close();
                     };
                     panel.Children.Add(button);
@@ -139,6 +146,11 @@ internal sealed partial class Program : Application
             // Once per start: where pFlow is and how to dictate. Goes away on its own.
             prompt.ShowNotice(StartNotice.Body(KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))), StartNotice.Settings, TimeSpan.FromSeconds(12));
         } catch (Exception error) { MessageBox.Show(error.Message, "pFlow could not start"); Quit(); }
+    }
+    bool TakeNotice(Func<bool> take)
+    {
+        try { return take(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { InsertionLog.Record("notice not saved: " + error.GetType().Name); return false; }
     }
     void RefreshTrayIcon()
     {
@@ -420,7 +432,7 @@ internal sealed partial class Program : Application
             // Words that did not go in are shown in the card to copy; the card says why, so no balloon then.
             if (result.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, capsule.Handle);
             else { prompt.Dismiss(); if (result.Notice != null) Notify(result.Notice); }
-            if (result.TemplateNeedsDownload && store.TakeTemplateDownloadNotice()) _ = Dispatcher.BeginInvoke(() => {
+            if (result.TemplateNeedsDownload && TakeNotice(store.TakeTemplateDownloadNotice)) _ = Dispatcher.BeginInvoke(() => {
                 OpenSettings();
                 MessageBox.Show(textModel.Supported
                     ? "Report templates need the text model to sort your words into sections. In Settings, under Report templates, choose Download (2.5 GB). Your words stay on this PC. Plain dictation still works while it downloads."
