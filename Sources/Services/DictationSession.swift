@@ -59,6 +59,7 @@ final class DictationSession: DictationSessioning {
 
     private let capture: AudioCapturing
     private let whisperModel: URL
+    private let parakeetEngine: (StreamingTranscriber) -> ParakeetTranscriber
     private let appleEngine: () -> StreamingTranscriber
     /// The fast recognizer for live words only (DualTranscriber); nil keeps one recognizer.
     private let appleLiveEngine: (() -> StreamingTranscriber)?
@@ -98,7 +99,9 @@ final class DictationSession: DictationSessioning {
          whisperModel: URL = WhisperModelStore.modelURL,
          appleEngine: @escaping () -> StreamingTranscriber = { TranscriptionService() },
          appleLiveEngine: (() -> StreamingTranscriber)? = { TranscriptionService(fastResults: true) },
-         relay: AudioBufferRelay = AudioBufferRelay()) {
+         relay: AudioBufferRelay = AudioBufferRelay(),
+         parakeetEngine: @escaping (StreamingTranscriber) -> ParakeetTranscriber = { ParakeetTranscriber(fallback: $0) }) {
+        self.parakeetEngine = parakeetEngine
         self.relay = relay
         self.locale = locale
         self.capture = capture
@@ -187,7 +190,7 @@ final class DictationSession: DictationSessioning {
             guard live, let fast = appleLiveEngine else { return appleEngine() }
             return DualTranscriber(live: fast(), final: appleEngine())
         }
-        let engine: StreamingTranscriber = choice == .parakeet ? ParakeetTranscriber(fallback: apple()) : choice == .apple ? apple()
+        let engine: StreamingTranscriber = choice == .parakeet ? parakeetEngine(apple()) : choice == .apple ? apple()
             : WhisperTranscriber(modelURL: model, liveWorker: live ? { WhisperLiveProcess(model: model) } : nil)
         engine.onTranscript = { text in feed.post(text) }
         engine.onLiveStopped = { [weak self] in

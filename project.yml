@@ -106,6 +106,7 @@ targets:
       - path: Sources/Services/InputMethodWire.swift
       - path: Sources/Services/InputMethodCore.swift
       - path: Sources/Services/TroubleshootingLog.swift
+      - path: Sources/Support/ReasonLines.swift
     settings:
       base:
         INFOPLIST_FILE: InputMethod/Info.plist

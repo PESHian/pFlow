@@ -10,6 +10,7 @@ final class FakeSession: DictationSessioning {
     var onLiveStopped: (() -> Void)?
     var onMicrophoneLost: (() -> Void)?
     private(set) var live: Bool?
+    var finishedEngine: TranscriptionEngine = .apple
     var textToReturn = "hello world"
     var stopError: Error?
     private(set) var take: String?
@@ -187,6 +188,22 @@ func makeCoordinator(
 
 @MainActor
 struct RecordingCoordinatorTests {
+    @Test func finishedParakeetTakePreservesOrdinaryWordsAndSkipsMeaningModel() async {
+        for engine in [TranscriptionEngine.parakeet, .apple] {
+            let session = FakeSession()
+            session.finishedEngine = engine
+            session.textToReturn = "Candle wicks. WIX login. Senten."
+            let cleaner = FakeCleaner(), injector = FakeInjector()
+            let coordinator = makeCoordinator(session: session, injector: injector, cleaner: cleaner,
+                replacements: [.init(heard: "wicks", replacement: "Wix"), .init(heard: "Senten", replacement: "Sinton")])
+            await coordinator.toggle()
+            await coordinator.finish()
+            #expect(cleaner.dictionaryCalls == (engine == .parakeet ? 0 : 1))
+            #expect(injector.delivered == [engine == .parakeet
+                ? "Candle wicks. Wix login. Sinton." : "Candle Wix. Wix login. Sinton."])
+        }
+    }
+
     @Test func dictionaryMeaningAndCaseWithCleanupOnAndOff() async {
         for cleanup in [false, true] {
             for available in [false, true] {

@@ -22,6 +22,18 @@ struct TroubleshootingLogTests {
         #expect(!lines.contains { $0.contains("a line while the log is off") })
     }
 
+    @Test func inputMethodUsesTheSameOffSwitch() {
+        let folder = scratch()
+        defer { TroubleshootingLog.testing = nil; try? FileManager.default.removeItem(at: folder) }
+        TroubleshootingLog.testing = (false, folder)
+        ReasonLines().notice("input method off fixture")
+        #expect(TroubleshootingLog.lines(in: folder).isEmpty)
+        TroubleshootingLog.testing = (true, folder)
+        ReasonLines().notice("input method on fixture")
+        #expect(TroubleshootingLog.lines(in: folder).count == 1)
+        #expect(TroubleshootingLog.lines(in: folder)[0].hasSuffix("pFlow Dictation  input method on fixture"))
+    }
+
     @Test func bothProgramsLinesComeOutOldestFirst() {
         let folder = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }

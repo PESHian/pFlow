@@ -154,7 +154,7 @@ enum InstalledCopies {
 
     /// Run once at launch, after other instances were asked to quit. A scratch
     /// copy does nothing at all.
-    @MainActor static func retireOlderCopies(login: LaunchAtLoginService) {
+    @MainActor static func retireOlderCopies(login: LaunchAtLoginService, defaults: UserDefaults = .standard) {
         guard let bundleID = Bundle.main.bundleIdentifier, actsForInstall(running) else { return }
         let found = older(than: running, among: installed(bundleID: bundleID) + installed(bundleID: LegacyIdentity.oldID(for: bundleID)))
         guard !found.isEmpty else { return }
@@ -168,12 +168,22 @@ enum InstalledCopies {
         NSWorkspace.shared.recycle(found.map(\.url)) { _, error in
             guard error != nil else { return }
             Task { @MainActor in
+                guard takeRetirementFailureNotice(found.map(\.url), defaults: defaults) else { return }
                 let alert = NSAlert()
                 alert.messageText = "An older pFlow could not be moved to the Trash."
                 alert.informativeText = "Quit the old copy and move it to the Trash in Finder. Your data stays safe."
                 alert.runModal()
             }
         }
+    }
+
+    static func takeRetirementFailureNotice(_ urls: [URL], defaults: UserDefaults) -> Bool {
+        let key = "pflow.retirementFailureNotices.v1"
+        let seen = Set(defaults.stringArray(forKey: key) ?? [])
+        let paths = Set(urls.map(\.path))
+        guard !paths.isSubset(of: seen) else { return false }
+        defaults.set(Array(seen.union(paths)), forKey: key)
+        return true
     }
 
     /// Launch-at-login follows the bundle ID, so after a "Replace" it may still

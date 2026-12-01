@@ -93,6 +93,16 @@ struct InstalledCopiesTests {
         #expect(InstalledCopies.instancePlan(running: late, others: [early]) == .init(stepAside: true))
     }
 
+    @Test func failedRetirementHelpIsOncePerOldCopy() {
+        let scratch = ScratchDefaults("pflow.retirement.failure")
+        let first = URL(fileURLWithPath: "/Applications/old/pFlow.app")
+        let second = URL(fileURLWithPath: "/Applications/other/pFlow.app")
+        #expect(InstalledCopies.takeRetirementFailureNotice([first], defaults: scratch.defaults))
+        #expect(!InstalledCopies.takeRetirementFailureNotice([first], defaults: scratch.defaults))
+        #expect(InstalledCopies.takeRetirementFailureNotice([first, second], defaults: scratch.defaults))
+        #expect(!InstalledCopies.takeRetirementFailureNotice([second], defaults: scratch.defaults))
+    }
+
     @Test func loginItemIsNeverUnregisteredAndSettingsAlwaysSeeTheTruth() {
         struct Failed: Error {}
         var registered = 0, refreshed = 0
