@@ -51,9 +51,9 @@ enum InstalledCopies {
                 if samePath { resolveEqualVersion(running, other, plan: &plan) }
                 continue
             }
-            // Update helpers and test bundles run from caches. An installed
-            // app must let its update helper finish checking the new launch.
-            if isScratch(other.url) && !samePath { continue }
+            // Let the updater finish checking this launch. Other old copies,
+            // including one just moved to the Trash, must still be retired.
+            if MacUpdateInstaller.isUpdateHelper(other.url) { continue }
             switch compare(other.version, running.version) {
             case .orderedAscending?: plan.quit.append(other)
             case .orderedSame?: resolveEqualVersion(running, other, plan: &plan)
