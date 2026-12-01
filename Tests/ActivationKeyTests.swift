@@ -1,7 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// The activation key: which keys can be chosen, how it is saved, what the
 /// event tap takes, and how Settings → Shortcut → Press a key learns one.

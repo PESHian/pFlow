@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 @MainActor
 struct TemplateTests {
@@ -194,9 +194,9 @@ struct TemplateTests {
 
 @MainActor
 struct TemplateCoordinatorTests {
-    @Test func naturalPoliceReportRequestFormatsOnlyTheNarration() async {
+    @Test func templateAndItsNameFormatsOnlyTheNarration() async {
         let session = FakeSession()
-        session.textToReturn = "This is a police report. So use the police report template. Officer Pesh arrived. No staff were injured."
+        session.textToReturn = "Template police report. Officer Pesh arrived. No staff were injured."
         let template = DictationTemplate.policeReport
         let formatter = FakeFormatter()
         let injector = FakeInjector()
@@ -210,7 +210,7 @@ struct TemplateCoordinatorTests {
     }
     @Test func spokenPrefixChoosesAReportAndDoesNotPasteTheCommand() async {
         let session = FakeSession()
-        session.textToReturn = "Write this as a supplement. Officer Pesh arrived."
+        session.textToReturn = "Template supplement. Officer Pesh arrived."
         let formatter = FakeFormatter()
         let injector = FakeInjector()
         let template = DictationTemplate.supplement
@@ -224,7 +224,7 @@ struct TemplateCoordinatorTests {
 
     @Test func commandAloneSelectsNextFormatWithoutPastingOrLosingIdleState() async {
         let session = FakeSession()
-        session.textToReturn = "Write this as a follow up."
+        session.textToReturn = "Template follow up."
         let injector = FakeInjector()
         let template = DictationTemplate.followUp
         var selected: DictationTemplate?
@@ -270,3 +270,80 @@ struct TemplateCoordinatorTests {
         #expect(formatter.receivedTemplates.count == 1)
     }
 }
+
+/// "Template notes" by voice (owner 2026-11-03): the capsule names the template while it formats,
+/// a take that is only the command turns it on and says so, and the log says what happened (no words).
+@MainActor
+struct TemplateByVoiceCoordinatorTests {
+    @Test func templateNotesFormatsTheRestAndTheCapsuleNamesIt() async {
+        let session = FakeSession()
+        session.textToReturn = "Template notes. Call Sam about the roof."
+        let formatter = FakeFormatter()
+        let injector = FakeInjector()
+        let hud = FakeHUD()
+        let coordinator = makeCoordinator(session: session, injector: injector, hud: hud, formatter: formatter,
+                                          availableTemplates: { [.general] })
+        await coordinator.toggle()
+        await coordinator.finish()
+        #expect(formatter.receivedTemplates.map(\.name) == ["General notes"])
+        #expect(formatter.receivedTexts == ["Call Sam about the roof."])
+        #expect(injector.delivered == [formatter.output!])
+        #expect(hud.templateNames == ["General notes"])
+        #expect(hud.phases.contains(.cleaning))
+        #expect(ReasonLog.recent.contains("spoken template command found"))
+        #expect(ReasonLog.recent.contains("template take: chosen by voice"))
+        #expect(ReasonLog.recent.contains("template formatting done"))
+    }
+
+    @Test func onlyTheCommandTurnsTheTemplateOnAndTheCapsuleSaysSoBriefly() async {
+        let session = FakeSession()
+        session.textToReturn = "Template: Notes."
+        let injector = FakeInjector()
+        let hud = FakeHUD()
+        var selected: DictationTemplate?
+        let coordinator = makeCoordinator(session: session, injector: injector, hud: hud,
+                                          availableTemplates: { [.general] }, selectTemplate: { selected = $0 })
+        await coordinator.toggle()
+        await coordinator.finish()
+        #expect(selected?.name == "General notes")
+        #expect(injector.delivered.isEmpty)
+        #expect(hud.templateNames == ["General notes"])
+        #expect(hud.phases.last == .templateOn)
+        #expect(hud.hideDelays.last == RecordingCoordinator.templateOnSeconds)
+        #expect(coordinator.state == .idle)
+    }
+
+    @Test func theRoundButtonsTemplateIsNamedTooAndAFailedFormatIsLogged() async {
+        let session = FakeSession()
+        session.textToReturn = "Call Sam about the roof."
+        let formatter = FakeFormatter()
+        formatter.output = nil
+        let injector = FakeInjector()
+        let hud = FakeHUD()
+        let coordinator = makeCoordinator(session: session, injector: injector, hud: hud, formatter: formatter,
+                                          activeTemplate: { .general }, availableTemplates: { [.general] })
+        await coordinator.toggle()
+        await coordinator.finish()
+        #expect(hud.templateNames == ["General notes"])
+        #expect(injector.delivered == ["Call Sam about the roof."])
+        #expect(ReasonLog.recent.contains("no spoken template command"))
+        #expect(ReasonLog.recent.contains("template take: the selected template"))
+        #expect(ReasonLog.recent.contains("template formatting failed: the plain text goes in"))
+    }
+
+    @Test func anOrdinaryTakeNeverNamesATemplate() async {
+        let session = FakeSession()
+        session.textToReturn = "Templates are useful for reports."
+        let formatter = FakeFormatter()
+        let injector = FakeInjector()
+        let hud = FakeHUD()
+        let coordinator = makeCoordinator(session: session, injector: injector, hud: hud, formatter: formatter,
+                                          availableTemplates: { [.general] })
+        await coordinator.toggle()
+        await coordinator.finish()
+        #expect(formatter.receivedTemplates.isEmpty)
+        #expect(hud.templateNames.isEmpty)
+        #expect(injector.delivered == ["Templates are useful for reports."])
+    }
+}
+

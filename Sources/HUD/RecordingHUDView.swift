@@ -6,9 +6,43 @@ struct RecordingHUDView: View {
     var body: some View {
         if model.livePreview {
             LivePreviewCard(model: model, title: title, isRecordingPhase: isRecordingPhase) { status }
+        } else if let name = model.templateName, model.phase == .cleaning || model.phase == .templateOn {
+            templateChip(name)
         } else {
             compact
         }
+    }
+
+    /// The capsule while a template formats the take, or just after a take turned one on: the same
+    /// dark pill, as tall, wide enough for the template's name, so the person sees which one it is.
+    private func templateChip(_ name: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: model.phase == .templateOn ? "checkmark.circle" : "doc.text")
+                .font(.system(size: 10, weight: .semibold))
+            Text(name)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .foregroundStyle(.white.opacity(0.9))
+        .padding(.horizontal, 10)
+        .frame(width: Self.templateChipWidth(name), height: Self.capsuleSize.height)
+        .contentShape(Capsule())
+        .background { CapsuleBackground(palette: model.palette) }
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .help(title)
+    }
+
+    static let templateChipMaxWidth: CGFloat = 220
+
+    /// The chip's width for a name: icon, gap and the name between the rounded ends; a long
+    /// name stops at `templateChipMaxWidth` and ends in "…". Never narrower than the capsule.
+    static func templateChipWidth(_ name: String) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let words = ceil((name as NSString).size(withAttributes: [.font: font]).width)
+        return min(templateChipMaxWidth, max(capsuleSize.width, 10 + 12 + 5 + words + 10 + 2))
     }
 
     /// The recording capsule, the same control for every Live text choice:
@@ -80,7 +114,8 @@ struct RecordingHUDView: View {
     /// tooltip and VoiceOver label. Nil while pFlow listens or works.
     static func afterTake(_ phase: HUDPhase) -> (words: String, icon: String)? {
         switch phase {
-        case .listening, .confirmCancel, .transcribing, .cleaning, .restarting: return nil
+        case .listening, .confirmCancel, .confirmStop, .transcribing, .cleaning, .restarting: return nil
+        case .templateOn: return ("Template on", "checkmark.circle")
         case .pasteUnconfirmed: return ("Check your text", "info.circle")
         case .copied: return ("On the clipboard", "doc.on.clipboard")
         case .savedToHistory, .typingStopped: return ("Not put in", "exclamationmark.circle")
@@ -128,10 +163,16 @@ struct RecordingHUDView: View {
 
     // Working states with no waveform, so a spinner shows they're still running.
     private var isProcessingPhase: Bool {
-        model.phase == .transcribing || model.phase == .cleaning
+        model.phase == .transcribing || model.phase == .cleaning || model.phase == .confirmStop
     }
 
-    private var title: String { Self.title(model.phase, historySaved: model.historySaved) }
+    private var title: String {
+        if let name = model.templateName {
+            if model.phase == .cleaning { return "Formatting as \(name)…" }
+            if model.phase == .templateOn { return "\(name) is on for your next dictations" }
+        }
+        return Self.title(model.phase, historySaved: model.historySaved)
+    }
 
     /// Where the words are kept, in the card's words: History, or only until pFlow quits when the
     /// History file could not be opened this launch.
@@ -144,6 +185,7 @@ struct RecordingHUDView: View {
         switch phase {
         case .listening: return "Listening"
         case .confirmCancel: return "Press esc again to cancel"
+        case .confirmStop: return "Press esc again to stop waiting"
         case .transcribing: return "Transcribing…"
         case .cleaning: return "Cleaning up…"
         case .failed: return "Dictation could not finish."
@@ -158,6 +200,7 @@ struct RecordingHUDView: View {
         case .typingStopped:
             return "Typing stopped, so the finished text was not put in. Copy it here; it is also \(historySaved ? "in History" : "kept until pFlow quits")."
         case .typedTextLeft: return "Cancelled. Words pFlow already typed are still in the app."
+        case .templateOn: return "Template on for your next dictations"
         }
     }
 }
@@ -346,7 +389,7 @@ private struct LivePreviewCard<Status: View>: View {
     }
 
     private var isProcessingPhase: Bool {
-        model.phase == .transcribing || model.phase == .cleaning
+        model.phase == .transcribing || model.phase == .cleaning || model.phase == .confirmStop
     }
 
     // A fixed box of whole lines, filled from the bottom: the newest words stay

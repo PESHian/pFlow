@@ -14,6 +14,30 @@ struct ReportSection: Codable, Equatable, Identifiable {
     var bullets = false
     var summarize = false
     var includeFullDictation: Bool?
+    /// pFlow writes this section itself (a `SectionFill`); nil: Apple Intelligence, or the full
+    /// dictation. Text, so a kind a later pFlow adds cannot make the templates unreadable.
+    var fill: String?
+
+    var filled: SectionFill? { includeFullDictation == true ? nil : fill.flatMap(SectionFill.init(rawValue:)) }
+
+    /// Where the section's text comes from: one choice, so a section never has two.
+    enum Source: Hashable { case sorted, everything, filled(SectionFill) }
+
+    var source: Source {
+        get { includeFullDictation == true ? .everything : filled.map { .filled($0) } ?? .sorted }
+        set {
+            // An older pFlow does not know `fill` and asks Apple Intelligence for the section: it gets these.
+            // They go again when the section goes back to being sorted, unless the person wrote their own.
+            let before = fill.flatMap(SectionFill.init(rawValue:))
+            // Unset stays unset for older copies; one that was set says plainly that it is off.
+            includeFullDictation = newValue == .everything ? true : includeFullDictation == nil ? nil : false
+            if let before, instructions == before.olderCopyInstructions { instructions = "" }
+            if case .filled(let kind) = newValue {
+                fill = kind.rawValue
+                if instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { instructions = kind.olderCopyInstructions }
+            } else { fill = nil }
+        }
+    }
 }
 
 struct DictationTemplate: Codable, Equatable, Identifiable {
@@ -26,6 +50,21 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
     var missingText = "Not provided."
     var sections: [ReportSection]
     var voiceTriggers: [String]?
+    /// What the person says after "Template" at the start of a take to pick this one ("Template notes").
+    /// Nil or empty: the name. Older copies ignore it.
+    var spokenName: String?
+
+    /// The words that pick this template after "Template": the person's own, or the name.
+    var sayName: String {
+        let own = spokenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !own.isEmpty { return own }
+        // General notes from 0.3.21 was saved before spoken names: it answers to "Template notes" too.
+        if name.caseInsensitiveCompare(Self.generalName) == .orderedSame { return Self.generalSpokenName }
+        return name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static let generalName = "General notes"
+    static let generalSpokenName = "notes"
 
     /// The one example pFlow offers: on a new install, and once on an update
     /// to someone who has no template by that name.
@@ -34,7 +73,7 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
         // voice phrases, a title, overall instructions, heading style, bold
         // headings, text for missing parts, and sections that summarize, list
         // or keep the full dictation.
-        DictationTemplate(name: "General notes", title: "Notes",
+        DictationTemplate(name: generalName, title: "Notes",
             instructions: "Organize what the speaker said. Keep their words, names, numbers and dates. Do not add facts or advice.",
             headingStyle: .uppercase,
             boldHeadings: true,
@@ -45,9 +84,9 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
                 ReportSection(title: "Details", instructions: "Everything the speaker said, in order.", includeFullDictation: true),
                 ReportSection(title: "Next steps", instructions: "Only actions or to-dos the speaker stated, with who and when if they said it.", bullets: true)
             ],
-            // Phrases nobody starts an ordinary sentence with: "Write quick notes
-            // for the meeting..." or "Use the notes from Tuesday..." stay plain dictation.
-            voiceTriggers: ["notes layout", "general notes template"])
+            // Only for pFlow 0.3.21 and older reading this copy: "Template" and a word of the name picks it now.
+            voiceTriggers: ["notes layout", "general notes template"],
+            spokenName: generalSpokenName)
     }
 
     /// The report examples pFlow 0.3.20 and older put in for everyone. Never
@@ -99,12 +138,20 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
         return false
     }
 
+    /// Under a heading Apple Intelligence could not fill. The template's own text for an empty
+    /// section would tell a reader the speaker never said it.
+    static let notSortedText = "Not sorted."
+    /// Holds the words when no section of the template keeps them and some could not be sorted.
+    static let fullDictationHeading = "Full dictation"
+
     /// Titles/order/formatting come from the user's template, never the model.
     func render(_ bodies: [String], source: String? = nil) -> String {
         renderStyled(bodies, source: source).string
     }
 
-    func renderStyled(_ bodies: [String], source: String? = nil) -> NSAttributedString {
+    /// `unsorted`: the sections Apple Intelligence could not fill, by index. `keepWords`: it found
+    /// nothing for any section, so the words go in whole.
+    func renderStyled(_ bodies: [String], source: String? = nil, unsorted: Set<Int> = [], keepWords: Bool = false) -> NSAttributedString {
         let output = NSMutableAttributedString(string: "")
         func append(_ heading: String, body: String? = nil) {
             if output.length > 0 { output.append(NSAttributedString(string: "\n\n")) }
@@ -116,17 +163,25 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
             }
             if let body { output.append(NSAttributedString(string: "\n" + body)) }
         }
+        func styled(_ heading: String) -> String {
+            switch headingStyle {
+            case .plain: return heading
+            case .uppercase: return heading.uppercased()
+            case .markdown: return "## " + heading
+            }
+        }
         if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { append(title) }
         for (index, section) in sections.enumerated() {
             let body = section.includeFullDictation == true && source != nil
                 ? source! : (index < bodies.count ? bodies[index].trimmingCharacters(in: .whitespacesAndNewlines) : "")
-            let heading: String
-            switch headingStyle {
-            case .plain: heading = section.title
-            case .uppercase: heading = section.title.uppercased()
-            case .markdown: heading = "## " + section.title
-            }
-            append(heading, body: body.isEmpty ? missingText : body)
+            append(styled(section.title), body: unsorted.contains(index) ? Self.notSortedText : body.isEmpty ? missingText : body)
+        }
+        // Nothing the person said may go missing: not when a section could not be sorted, not when
+        // Apple Intelligence found nothing for any section, and not when pFlow fills every section itself.
+        let keepsWords = sections.contains { $0.includeFullDictation == true }
+        let sortsWords = sections.contains { $0.includeFullDictation != true && $0.filled == nil }
+        if let source, !keepsWords, !unsorted.isEmpty || !sortsWords || keepWords {
+            append(styled(Self.fullDictationHeading), body: source)
         }
         return NSAttributedString(attributedString: output)
     }
@@ -175,6 +230,14 @@ final class TemplateStore {
         } else {
             templates = [.general]
             changed = true
+        }
+        // Test copies 62 and 63 saved filled sections with no instructions for an older pFlow to use.
+        for t in templates.indices {
+            for i in templates[t].sections.indices where templates[t].sections[i].filled != nil
+                && templates[t].sections[i].instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                templates[t].sections[i].instructions = templates[t].sections[i].filled!.olderCopyInstructions
+                changed = true
+            }
         }
         activeID = defaults.string(forKey: "pflow.template.active").flatMap(UUID.init(uuidString:))
         // Saved before General notes can be selected, so its ID lasts.

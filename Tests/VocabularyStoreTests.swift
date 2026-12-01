@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 @MainActor
 final class VocabularyStoreTests {
@@ -21,33 +21,33 @@ final class VocabularyStoreTests {
         #expect(reloaded.replacements.first?.heard == "sent in")
         #expect(reloaded.replacements.first?.replacement == "Sinton")
         #expect(reloaded.terms == ["Pesh"])
-        #expect(reloaded.recognitionTerms == ["Pesh"])
+        #expect(reloaded.recognitionTerms == ["Pesh", "Sinton"])
         #expect(reloaded.preservationTerms == ["Pesh", "Sinton"])
         reloaded.removeReplacement(id)
         #expect(VocabularyStore(defaults: defaults).replacements.isEmpty)
     }
 
-    @Test func exactOnlyDictionaryProtectsNamesWithoutBiasingRecognition() {
+    @Test func exactDictionaryHintsRecognitionAndStillProtectsCleanup() {
         let store = VocabularyStore(defaults: isolatedDefaults())
         store.addReplacement(heard: "Senten", replacement: "Sinton")
-        #expect(store.recognitionTerms.isEmpty)
+        #expect(store.recognitionTerms == ["Sinton"])
         #expect(!TranscriptCleanupService.isFaithful(input: "The staff arrived.", output: "The Sinton arrived.", vocabulary: store.preservationTerms))
         #expect(DictionaryCorrection.applyReplacements(in: "The staff spoke to Senten.", rules: store.replacements) == "The staff spoke to Sinton.")
     }
 
     private func isolatedDefaults() -> UserDefaults {
-        let made = ScratchDefaults("yap.vocab.test")
+        let made = ScratchDefaults("pflow.vocab.test")
         scratch.append(made)
         return made.defaults
     }
 
     @Test func addsNewestFirstTrimsAndDedupes() {
         let store = VocabularyStore(defaults: isolatedDefaults())
-        store.add("Frigade")
+        store.add("Mora")
         store.add("  Anthropic  ")
-        store.add("frigade") // case-insensitive duplicate, ignored
+        store.add("mora") // case-insensitive duplicate, ignored
         store.add("   ")      // blank, ignored
-        #expect(store.terms == ["Anthropic", "Frigade"])
+        #expect(store.terms == ["Anthropic", "Mora"])
     }
 
     @Test func removesAndPersistsAcrossReload() {

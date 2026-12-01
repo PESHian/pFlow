@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// A field typed into with keys (Chrome, Electron, Word): append only, and
 /// pFlow's own words are selected at the end for the checked paste.

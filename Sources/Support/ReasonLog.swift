@@ -30,14 +30,12 @@ enum ReasonLog {
     private static func write(_ text: String) {
         let on = TroubleshootingLog.isOn
         #if DEBUG
-        // Test Macs always keep the system log; the harness reads `recent`.
-        logger.notice("\(text, privacy: .public)")
         recent.append(text)
         if recent.count > 200 { recent.removeFirst(recent.count - 200) }
-        #else
-        if on { logger.notice("\(text, privacy: .public)") }
         #endif
-        if on { TroubleshootingLog.append(text, by: .app) }
+        guard on else { return }
+        logger.notice("\(text, privacy: .public)")
+        TroubleshootingLog.append(text, by: .app)
     }
 }
 

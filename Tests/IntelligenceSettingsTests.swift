@@ -1,7 +1,7 @@
 import Foundation
 import FoundationModels
 import Testing
-@testable import Yap
+@testable import PFlow
 
 @MainActor
 struct IntelligenceSettingsTests {

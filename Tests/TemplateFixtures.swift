@@ -1,4 +1,4 @@
-@testable import Yap
+@testable import PFlow
 
 /// The report examples pFlow 0.3.20 and older put in, as saved templates of a
 /// person updating.

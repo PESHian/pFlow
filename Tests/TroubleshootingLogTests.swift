@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Settings → Troubleshooting log: nothing kept while off, every line from
 /// both programs while on, oldest first, and gone when turned off.
@@ -20,6 +20,18 @@ struct TroubleshootingLogTests {
         let lines = TroubleshootingLog.lines(in: folder)
         #expect(lines.contains { $0.hasSuffix("pFlow  troubleshooting test: a line while the log is on") })
         #expect(!lines.contains { $0.contains("a line while the log is off") })
+    }
+
+    @Test func inputMethodUsesTheSameOffSwitch() {
+        let folder = scratch()
+        defer { TroubleshootingLog.testing = nil; try? FileManager.default.removeItem(at: folder) }
+        TroubleshootingLog.testing = (false, folder)
+        ReasonLines().notice("input method off fixture")
+        #expect(TroubleshootingLog.lines(in: folder).isEmpty)
+        TroubleshootingLog.testing = (true, folder)
+        ReasonLines().notice("input method on fixture")
+        #expect(TroubleshootingLog.lines(in: folder).count == 1)
+        #expect(TroubleshootingLog.lines(in: folder)[0].hasSuffix("pFlow Dictation  input method on fixture"))
     }
 
     @Test func bothProgramsLinesComeOutOldestFirst() {

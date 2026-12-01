@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Check for updates on builds that cannot install themselves: the latest
 /// public release on GitHub, its exact Mac DMG, GitHub's checksum, and the

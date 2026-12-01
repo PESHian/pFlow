@@ -68,4 +68,12 @@ final class IntelligenceSettings {
         guard SystemLanguageModel.default.isAvailable else { return nil }
         return LanguageModelSession(instructions: instructions)
     }
+
+    /// For reworking the person's own words into a plain text answer. Apple's usual filter refuses
+    /// ordinary work reports for what they describe (a police report that mentions drugs, say);
+    /// this is Apple's mode for transforming text the person supplied. On this Mac only.
+    func reworkSession(instructions: String, using requested: IntelligenceMode) -> LanguageModelSession? {
+        guard requested == .onDevice, SystemLanguageModel.default.isAvailable else { return nil }
+        return LanguageModelSession(model: SystemLanguageModel(guardrails: .permissiveContentTransformations), instructions: instructions)
+    }
 }

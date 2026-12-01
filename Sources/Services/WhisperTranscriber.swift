@@ -35,10 +35,13 @@ final class WhisperTranscriber: StreamingTranscriber {
         self.liveWorker = liveWorker
     }
 
+    private var recognitionPrompt = ""
+
     func begin(locale: Locale, contextualStrings: [String]) async throws {
         guard WhisperModelStore.hasModel(at: modelURL) else { throw WhisperError.modelNeeded }
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else { throw WhisperError.engineMissing }
         self.locale = locale
+        recognitionPrompt = VocabularyStore.whisperPrompt(contextualStrings)
         let directory = temporaryDirectory.appending(path: "pflow-whisper-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                attributes: [.posixPermissions: 0o700])
@@ -117,11 +120,12 @@ final class WhisperTranscriber: StreamingTranscriber {
             try Task.checkCancellation()
             let audio = directory.appending(path: "audio.wav")
             let language = Self.language(for: locale)
-            if let worker, let text = try await Self.finishWithHelper(worker, audio: audio, language: language) {
+            if let worker, let text = try await Self.finishWithHelper(worker, audio: audio, language: language, prompt: recognitionPrompt) {
                 return text
             }
+            worker?.stop()
             return try await Self.transcribe(audio: audio, model: modelURL,
-                executable: executableURL, output: directory.appending(path: "result"), locale: locale)
+                executable: executableURL, output: directory.appending(path: "result"), locale: locale, prompt: recognitionPrompt)
         } catch {
             let kept = shown.trimmingCharacters(in: .whitespacesAndNewlines)
             if kept.isEmpty || error is CancellationError { throw error }
@@ -131,12 +135,12 @@ final class WhisperTranscriber: StreamingTranscriber {
 
     /// The helper's finished text, or nil when it could not make it (whisper-cli
     /// then runs). Cancelling ends the helper and throws.
-    private static func finishWithHelper(_ worker: WhisperLiveWorking, audio: URL, language: String) async throws -> String? {
+    private static func finishWithHelper(_ worker: WhisperLiveWorking, audio: URL, language: String, prompt: String) async throws -> String? {
         let text: String? = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
                 DispatchQueue.global(qos: .userInitiated).async {
                     continuation.resume(returning: try? worker.finishTake(recording: audio, language: language,
-                                                                          threads: finalThreads))
+                                                                          threads: finalThreads, prompt: prompt))
                 }
             }
         } onCancel: {
@@ -166,10 +170,10 @@ final class WhisperTranscriber: StreamingTranscriber {
         directory = nil
     }
 
-    static func transcribe(audio: URL, model: URL, executable: URL, output: URL, locale: Locale) async throws -> String {
+    static func transcribe(audio: URL, model: URL, executable: URL, output: URL, locale: Locale, prompt: String = "") async throws -> String {
         let runner = WhisperProcess()
         try await runner.run(executable: executable, arguments: arguments(audio: audio, model: model, output: output,
-                                                                      language: language(for: locale)))
+                                                                      language: language(for: locale), prompt: prompt))
         try Task.checkCancellation()
         return finishedText(try String(contentsOf: output.appendingPathExtension("txt"), encoding: .utf8))
     }
@@ -179,9 +183,10 @@ final class WhisperTranscriber: StreamingTranscriber {
     /// resuming at the last finished sentence, so words at a window's edge, or
     /// after a window it ended early, were lost on takes over about a minute.
     /// The text file never contains the timestamps.
-    static func arguments(audio: URL, model: URL, output: URL, language: String) -> [String] {
-        ["-m", model.path, "-f", audio.path, "-l", language,
+    static func arguments(audio: URL, model: URL, output: URL, language: String, prompt: String = "") -> [String] {
+        let base = ["-m", model.path, "-f", audio.path, "-l", language,
          "-t", "\(finalThreads)", "-otxt", "-of", output.path, "-np"]
+        return prompt.isEmpty ? base : base + ["--prompt", prompt]
     }
 
     /// Threads for the whole-recording pass, whichever process runs it.

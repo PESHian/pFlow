@@ -2,32 +2,152 @@ import Foundation
 
 /// Deterministic first pass over a transcript using the user's dictionary.
 enum DictionaryCorrection {
+    struct Candidate: Codable, Sendable {
+        let id: Int
+        let start: Int
+        let heard: String
+        let write: String
+        let forms: [String]
+        let context: String
+    }
+    private final class ResourceMarker {}
+    private static let englishWords: Set<String> = {
+        guard let url = Bundle(for: ResourceMarker.self).url(forResource: "DictionaryEnglishWords", withExtension: "txt"),
+              let words = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return Set(words.split(separator: "\n").map(String.init))
+    }()
+    static func isOrdinary(_ phrase: String) -> Bool {
+        let words = phrase.lowercased().split(whereSeparator: { !$0.isLetter })
+        return !words.isEmpty && words.allSatisfy { englishWords.contains(String($0)) }
+    }
+    private static func ordinaryForms(_ heard: String) -> [String] {
+        let lower = heard.lowercased()
+        guard !lower.contains(" ") else { return [lower] }
+        let variants = [lower, lower + "s", lower + "es",
+            lower.hasSuffix("s") ? String(lower.dropLast()) : lower,
+            lower.hasSuffix("es") ? String(lower.dropLast(2)) : lower,
+            lower.hasSuffix("y") ? String(lower.dropLast()) + "ies" : lower,
+            lower.hasSuffix("ies") ? String(lower.dropLast(3)) + "y" : lower]
+        return Array(Set(variants.filter { englishWords.contains($0) })).sorted()
+    }
+    static func candidates(in text: String, rules: [DictionaryReplacement]) -> [Candidate] {
+        replacementEdits(in: text, rules: rules).enumerated().compactMap { index, edit in
+            let ns = text as NSString
+            let matched = ns.substring(with: edit.0)
+            let begin = max(0, edit.0.location - 160)
+            let end = min(ns.length, NSMaxRange(edit.0) + 160)
+            let context = ns.substring(with: NSRange(location: begin, length: end - begin))
+            if matched.caseInsensitiveCompare(edit.1) != .orderedSame, isOrdinary(matched) {
+                return Candidate(id: index, start: edit.0.location, heard: matched, write: edit.1, forms: [matched], context: context)
+            }
+            // Only a distinctive Write name may be read back as an ordinary word.
+            // Ordinary Write words such as US/us have no case or reverse alias.
+            guard matched.caseInsensitiveCompare(edit.1) == .orderedSame, !isOrdinary(edit.1),
+                  let rule = rules.first(where: { $0.replacement.caseInsensitiveCompare(matched) == .orderedSame && isOrdinary($0.heard) }) else { return nil }
+            return Candidate(id: index, start: edit.0.location, heard: rule.heard, write: edit.1, forms: ordinaryForms(rule.heard), context: context)
+        }
+    }
+    @MainActor
+    private final class JudgmentRace {
+        var continuation: CheckedContinuation<[Int: String], Never>?
+        var job: Task<Void, Never>?
+        var timer: Task<Void, Never>?
+        func finish(_ value: [Int: String]) {
+            guard let continuation else { return }
+            self.continuation = nil
+            job?.cancel()
+            timer?.cancel()
+            job = nil
+            timer = nil
+            continuation.resume(returning: value)
+        }
+    }
+
+    static func parakeetChoices(in text: String, rules: [DictionaryReplacement]) -> [Int: String] {
+        let ns = text as NSString
+        return Dictionary(uniqueKeysWithValues: replacementEdits(in: text, rules: rules).enumerated().compactMap { index, edit in
+            let heard = ns.substring(with: edit.0)
+            return isOrdinary(heard) && heard.caseInsensitiveCompare(edit.1) != .orderedSame ? (index, heard) : nil
+        })
+    }
+
+    static func logCounts(in text: String, rules: [DictionaryReplacement], choices: [Int: String]) {
+        let ns = text as NSString
+        let edits = replacementEdits(in: text, rules: rules)
+        let cases = edits.filter { ns.substring(with: $0.0) != $0.1 && ns.substring(with: $0.0).caseInsensitiveCompare($0.1) == .orderedSame }.count
+        let swaps = edits.enumerated().filter { ns.substring(with: $0.element.0) != (choices[$0.offset] ?? $0.element.1) }.count
+        if TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary counts: matched=\(edits.count) case=\(cases) swaps=\(swaps)", by: .app) }
+    }
+
+    /// A late model never holds up insertion or changes the decision afterward.
+    @MainActor
+    static func choices(in text: String, rules: [DictionaryReplacement], limit: Duration = .seconds(1),
+                      stop: @escaping @MainActor () -> Bool = { false },
+                      judge: @escaping @MainActor (String, [Candidate]) async -> [Int: String]) async -> [Int: String] {
+        let candidates = candidates(in: text, rules: rules)
+        guard !candidates.isEmpty, candidates.count <= 24, !Task.isCancelled else {
+            if TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary meaning not asked: no eligible candidates or cancelled", by: .app) }
+            return [:]
+        }
+        if TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary meaning asked: \(candidates.count)", by: .app) }
+        let valid = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0.forms) })
+        let race = JudgmentRace()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                race.continuation = continuation
+                race.job = Task { @MainActor in
+                    let result = await judge(text, candidates)
+                    if race.continuation != nil, TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary meaning answered: \(result.count)", by: .app) }
+                    race.finish(result.allSatisfy { valid[$0.key]?.contains($0.value) == true } ? result : [:])
+                }
+                race.timer = Task { @MainActor in
+                    let deadline = ContinuousClock.now + limit
+                    do {
+                        while ContinuousClock.now < deadline && !stop() {
+                            try await Task.sleep(for: .milliseconds(20))
+                        }
+                        if race.continuation != nil, TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary meaning timed out or stopped", by: .app) }
+                        race.finish([:])
+                    } catch { }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in race.finish([:]) }
+        }
+    }
+
     /// One pass over the original text: longest phrase wins, inserted values
     /// are literal and never trigger another rule. Match Unicode word boundaries.
-    static func applyReplacements(in text: String, rules: [DictionaryReplacement]) -> String {
+    static func applyReplacements(in text: String, rules: [DictionaryReplacement], choices: [Int: String] = [:]) -> String {
         let ns = text as NSString
         var result = ""
         var cursor = 0
-        for (range, replacement) in replacementEdits(in: text, rules: rules) {
+        for (index, edit) in replacementEdits(in: text, rules: rules).enumerated() {
+            let (range, replacement) = edit
             result += ns.substring(with: NSRange(location: cursor, length: range.location - cursor))
-            result += replacement
+            result += choices[index] ?? replacement
             cursor = NSMaxRange(range)
         }
         return result + ns.substring(from: cursor)
     }
 
-    static func applyReplacements(in text: NSAttributedString, rules: [DictionaryReplacement]) -> NSAttributedString {
+    static func applyReplacements(in text: NSAttributedString, rules: [DictionaryReplacement], choices: [Int: String] = [:]) -> NSAttributedString {
         let result = NSMutableAttributedString(attributedString: text)
-        for (range, replacement) in replacementEdits(in: text.string, rules: rules).reversed() {
-            result.replaceCharacters(in: range, with: replacement)
+        for (index, edit) in replacementEdits(in: text.string, rules: rules).enumerated().reversed() {
+            let (range, replacement) = edit
+            result.replaceCharacters(in: range, with: choices[index] ?? replacement)
         }
         return result
     }
 
     private static func replacementEdits(in text: String, rules: [DictionaryReplacement]) -> [(NSRange, String)] {
-        let ordered = rules.filter { !$0.heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let valid = rules.filter { !$0.heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !$0.replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .sorted { $0.heard.count > $1.heard.count }
+        // Explicit Heard rules take priority over case aliases. All matches use
+        // the original text, so replacement strings never cascade into another rule.
+        let aliases = valid.filter { !isOrdinary($0.replacement) }
+            .map { DictionaryReplacement(heard: $0.replacement, replacement: $0.replacement) }
+        let ordered = (valid + aliases).sorted { $0.heard.count > $1.heard.count }
         guard !ordered.isEmpty else { return [] }
         let patterns = ordered.map { rule in
             rule.heard.split(whereSeparator: \.isWhitespace)
@@ -45,7 +165,7 @@ enum DictionaryCorrection {
         }
     }
     /// Replaces any word that differs from a learned term only in its first
-    /// letter, e.g. "brigade" -> "Frigade". A swapped first consonant is the
+    /// letter, e.g. "nora" -> "Mora". A swapped first consonant is the
     /// most common way dictation mangles a name, and requiring everything after
     /// the first letter to match keeps this from touching unrelated words. Runs
     /// on device with no model, so it costs nothing.

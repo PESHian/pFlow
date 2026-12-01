@@ -11,6 +11,6 @@ NS_ASSUME_NONNULL_BEGIN
 /// Swift, corrupt the concurrency runtime, and the app dies on a later
 /// main-thread access (a button tap) rather than at the throw. Wrapping the
 /// risky call keeps the failure local and recoverable.
-NSError *_Nullable YapRunCatchingExceptions(NS_NOESCAPE void (^block)(void));
+NSError *_Nullable PFlowRunCatchingExceptions(NS_NOESCAPE void (^block)(void));
 
 NS_ASSUME_NONNULL_END

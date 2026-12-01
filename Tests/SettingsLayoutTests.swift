@@ -2,7 +2,7 @@ import AppKit
 import SwiftData
 import SwiftUI
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Every page and every Settings section fits the main window at its minimum
 /// width, light and dark, at the normal and the largest text size. A vertical
@@ -193,6 +193,39 @@ struct SettingsLayoutTests {
         }
     }
 
+    @Test func templatesAndAboutYouPagesFitTheWindow() throws {
+        let scratch = ScratchDefaults("pflow.layout.templates")
+        let store = TemplateStore(defaults: scratch.defaults)
+        let about = AboutYouStore(defaults: scratch.defaults)
+        // Fictional, and long enough to wrap.
+        let you = AboutYou(name: "Senior Officer Samantha Rivera-Montgomery", jobTitle: "Patrol officer, field training", idNumber: "Badge 4471",
+                           organization: "Maple Hollow County Sheriff's Department", team: "North district, night shift",
+                           people: "Sgt. Lee Park, Dr. Amy Chen, Tess Ngata, Deputy Chief Marisol Okonkwo-Bramwell",
+                           places: "Elm Street, St. Mary's Hospital, Pine Valley, the Riverside Courthouse annex", workWords: "Narcan, CAD, Code 3, PRN",
+                           howReportsRead: "Past tense. Short sentences. Names as LAST, First. A judge reads these, so no opinions.")
+        about.save(you)
+        let event = DictationTemplate(name: "Event report", sections: [
+            ReportSection(title: "Reporting officer", fill: SectionFill.aboutYouAndToday.rawValue),
+            ReportSection(title: "Summary", instructions: "What happened.", summarize: true),
+            ReportSection(title: "Narrative", includeFullDictation: true)])
+        let pages: [(String, AnyView)] = [
+            ("templates", AnyView(TemplatesPage(store: store, aboutYou: about, onBack: {}))),
+            ("about-you", AnyView(AboutYouEditor(draft: you, onSave: { _ in }, onCancel: {}))),
+            ("template-editor", AnyView(TemplateEditor(draft: event, aboutYouIsEmpty: true, onSave: { _ in }, onCancel: {}))),
+        ]
+        for (page, view) in pages {
+            for width in Self.widths {
+                for (look, name) in Self.looks {
+                    for (size, text) in Self.textSizes {
+                        let fit = try fit(view, width: width, look: name, text: text,
+                                          shot: size == "normal" ? "\(page)-\(Int(width))-\(look)" : nil)
+                        #expect(!fit.clipped, "\(page) at \(Int(width)) \(look) \(size): \(fit.detail)")
+                    }
+                }
+            }
+        }
+    }
+
     /// The largest text size really draws larger text, so the fit checks
     /// above exercise it: the same section is taller at the largest size.
     @Test func largestTextSizeDrawsLargerText() throws {
@@ -214,8 +247,7 @@ struct SettingsLayoutTests {
         #expect(window.collectionBehavior.contains(.fullScreenNone))
         #expect(!window.collectionBehavior.contains(.fullScreenPrimary))
         #expect(!window.styleMask.contains(.fullScreen))
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "Sources")
+        let sources = TestSources.root.appending(path: "Sources")
         let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         for case let file as URL in files where file.pathExtension == "swift" {
             let text = try String(contentsOf: file, encoding: .utf8)

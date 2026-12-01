@@ -1,7 +1,7 @@
 @preconcurrency import AVFoundation
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 // The whole-recording pass must keep every word of a long take. With `-nt`
 // whisper.cpp jumped 30 s after each window, so a 198 s narration kept 378 of
@@ -12,6 +12,13 @@ import Testing
 private let longTakeModel = ProcessInfo.processInfo.environment["PFLOW_WHISPER_MODEL"]
 
 @Suite struct WhisperFinishedTextTests {
+    @Test func dictionaryHintsReachTheWhisperPromptArgument() {
+        let arguments = WhisperTranscriber.arguments(audio: URL(fileURLWithPath: "/tmp/fictional/audio.wav"),
+            model: URL(fileURLWithPath: "/tmp/fictional/model.bin"), output: URL(fileURLWithPath: "/tmp/fictional/result"),
+            language: "en", prompt: VocabularyStore.whisperPrompt(["Pesh", "Wix"]))
+        #expect(arguments.suffix(2) == ["--prompt", "Pesh, Wix"])
+    }
+
     @Test func wholeRecordingPassKeepsTimestampsSoLongTakesKeepTheirWords() {
         let arguments = WhisperTranscriber.arguments(audio: URL(fileURLWithPath: "/tmp/fictional/audio.wav"),
                                                      model: URL(fileURLWithPath: "/tmp/fictional/model.bin"),
@@ -50,8 +57,7 @@ private let longTakeModel = ProcessInfo.processInfo.environment["PFLOW_WHISPER_M
     @Test(.enabled(if: longTakeModel != nil, "needs PFLOW_WHISPER_MODEL"))
     func longTakeKeepsItsWordsOnBothFinishedTextPaths() async throws {
         let model = URL(fileURLWithPath: try #require(longTakeModel))
-        let reference = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appending(path: "../fixtures/speed/long.txt").standardizedFileURL
+        let reference = TestSources.root.appending(path: "fixtures/speed/long.txt")
         let text = try String(contentsOf: reference, encoding: .utf8)
         let scratch = FileManager.default.temporaryDirectory.appending(path: "pflow-long-take-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,

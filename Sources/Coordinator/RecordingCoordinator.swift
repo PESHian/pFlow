@@ -9,8 +9,30 @@ final class RecordingCoordinator {
         case idle, recording, transcribing, inserting
     }
 
-    private(set) var state: State = .idle
+    private(set) var state: State = .idle {
+        didSet {
+            guard state == .idle, oldValue != .idle else { return }
+            // The take ended with nothing for the person to read, or on a card they should read first.
+            let quiet = !endedOnNote
+            Task { @MainActor [weak self] in self?.lastTakeDone(quiet: quiet) }
+        }
+    }
+    /// The last take is done (true: it went in with nothing to read). The key monitor starts a take
+    /// pressed while it was finishing, if that key is still held (review 2026-11-11).
+    var onIdle: ((Bool) -> Void)?
     var updateInProgress = false
+    /// Toggle pressed while the last take was still being finished: a take starts once it is done.
+    private var pendingStart = false
+    /// This take ended on a card or a note for the person to read.
+    private var endedOnNote = false
+    /// Apple Intelligence is cleaning up or sorting this take: Escape twice stops the wait.
+    private var waitingOnModel = false
+    /// Escape twice while Apple Intelligence works on this take: what it has done stays, every word is kept.
+    private var stopWaitingRequested = false
+    /// When this take began, for a report section filled with today's date.
+    private(set) var takeStartedAt: Date?
+    /// The most a plain take's cleanup may keep the person waiting; past it the words go in as they were.
+    static let cleanupLimit: Duration = .seconds(60)
     private(set) var lastOutcome: InjectionOutcome?
 
     private let session: DictationSessioning
@@ -63,6 +85,10 @@ final class RecordingCoordinator {
 
     func begin() {
         guard state == .idle, !updateInProgress else { return }
+        pendingStart = false
+        endedOnNote = false
+        stopWaitingRequested = false
+        takeStartedAt = Date()
         injector.captureTarget()
         guard !injector.targetIsSecure else {
             hud.show(device: nil, livePreview: false)
@@ -269,6 +295,10 @@ final class RecordingCoordinator {
         hud.setLiveNote(Self.microphoneStoppedNote)
     }
 
+    /// How long the capsule names a template chosen by a take that was only the command.
+    static let templateOnSeconds = 1.6
+    static let templateOnTypedLeftNote = "Template on for your next dictations. The words pFlow typed for it are still in the app."
+
     static let microphoneStoppedNote = "Microphone stopped: let go to keep your words"
 
     private func liveStopped() {
@@ -348,6 +378,7 @@ final class RecordingCoordinator {
 
     // Two-step cancel: first press arms it, a second press within the window discards. Prevents a stray Escape (dismissing a menu, say) from destroying a dictation in progress.
     func handleEscape() {
+        if state == .transcribing, waitingOnModel { armStopWaiting(); return }
         guard state == .recording else { return }
 
         if cancelArmed {
@@ -366,6 +397,46 @@ final class RecordingCoordinator {
         }
     }
 
+    /// Escape while Apple Intelligence works on a take: the first press asks, a second one stops the
+    /// wait. A report keeps what is sorted and every word; a cleanup gives back the words as they were.
+    private func armStopWaiting() {
+        if cancelArmed {
+            disarmCancel()
+            stopWaitingRequested = true
+            formatter?.stopWaiting()
+            hud.setPhase(.cleaning)
+            ReasonLog.note("escape twice while Apple Intelligence works: it stops, every word is kept")
+            return
+        }
+        cancelArmed = true
+        hud.setPhase(.confirmStop)
+        cancelArmTask = Task { [weak self] in
+            try? await Task.sleep(for: self?.cancelArmWindow ?? .milliseconds(2500))
+            guard !Task.isCancelled, let self, self.cancelArmed else { return }
+            self.cancelArmed = false
+            if self.state == .transcribing, self.waitingOnModel { self.hud.setPhase(.cleaning) }
+        }
+    }
+
+    private func lastTakeDone(quiet: Bool) {
+        guard state == .idle else { return }
+        onIdle?(quiet)
+        guard pendingStart else { return }
+        pendingStart = false
+        guard quiet else { return }
+        ReasonLog.note("the toggle pressed while the last take finished starts a take now")
+        begin()
+    }
+
+    /// Apple Intelligence is done with this take, or was stopped: the capsule says so again.
+    private func endWaitingOnModel() {
+        waitingOnModel = false
+        if cancelArmed {
+            disarmCancel()
+            hud.setPhase(.cleaning)
+        }
+    }
+
     private func disarmCancel() {
         cancelArmTask?.cancel()
         cancelArmTask = nil
@@ -379,7 +450,8 @@ final class RecordingCoordinator {
         case .recording:
             await stopRecording()
         case .transcribing, .inserting:
-            break
+            // Pressed while the last take is finished: a take starts once it is done (pressed again: none).
+            if startFailed == nil { pendingStart.toggle() }
         }
     }
 
@@ -413,10 +485,29 @@ final class RecordingCoordinator {
             let spokenWordCount = raw.split(whereSeparator: \.isWhitespace).count
             var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            if let command = SpokenTemplateCommand.parse(text, templates: recordingTemplates) {
+            let spoken = SpokenTemplateCommand.lookup(text, templates: recordingTemplates)
+            ReasonLog.note(spoken.finding.logLine)
+            var chosenByVoice = false
+            if let command = spoken.command {
                 recordingTemplate = command.template
+                chosenByVoice = true
                 text = command.text
-                if text.isEmpty { selectTemplate(command.template) }
+                if text.isEmpty {
+                    // Only the command: that template stays on for the takes after this one.
+                    // The capsule names it for a moment, so the person knows it worked.
+                    selectTemplate(command.template)
+                    if leaveLiveTyping() {
+                        hud.setLivePreview(false)
+                        hud.setTemplateName(command.template.name)
+                        hud.setPhase(.templateOn)
+                        hud.hide(after: Self.templateOnSeconds)
+                    } else {
+                        // The template is on; the words pFlow typed for the command could not come out.
+                        explain(.templateOn, Self.templateOnTypedLeftNote, text: nil)
+                    }
+                    state = .idle
+                    return
+                }
             }
 
             guard !text.isEmpty else {
@@ -446,24 +537,54 @@ final class RecordingCoordinator {
             // may substitute their exact spellings after model processing.
             var formattedText: NSAttributedString?
             if let template = recordingTemplate, let formatter {
+                ReasonLog.note(chosenByVoice ? "template take: chosen by voice" : "template take: the selected template")
+                // The capsule names the template while Apple Intelligence formats the take.
+                hud.setTemplateName(template.name)
                 hud.setPhase(.cleaning)
-                if let report = await formatter.formatStyled(text, using: template, vocabulary: terms) {
+                waitingOnModel = true
+                let report = await formatter.formatStyled(text, using: template, vocabulary: terms)
+                endWaitingOnModel()
+                if let report {
                     formattedText = report
                     text = report.string
+                    ReasonLog.note("template formatting done")
+                } else {
+                    ReasonLog.note("template formatting failed: the plain text goes in")
                 }
             } else if cleanupEnabled(), cleaner.isAvailable {
                 hud.setPhase(.cleaning)
-                text = await cleaner.process(text, cleanup: true, vocabulary: terms)
+                waitingOnModel = true
+                let raw = text, cleaner = self.cleaner
+                text = (try? await untilDeadline(ContinuousClock.now + Self.cleanupLimit, stop: { [weak self] in self?.stopWaitingRequested ?? true }) {
+                    await cleaner.process(raw, cleanup: true, vocabulary: terms)
+                }) ?? raw
+                endWaitingOnModel()
             }
+
+            var dictionaryChoices: [Int: String] = [:]
+            if session.finishedEngine == .parakeet {
+                dictionaryChoices = DictionaryCorrection.parakeetChoices(in: text, rules: rules)
+                if TroubleshootingLog.isOn { TroubleshootingLog.append("dictionary meaning skipped for Parakeet: \(dictionaryChoices.count)", by: .app) }
+            } else if cleaner.isAvailable {
+                let cleaner = self.cleaner
+                dictionaryChoices = await DictionaryCorrection.choices(in: text, rules: rules,
+                    stop: { [weak self] in self?.stopWaitingRequested ?? true }) { source, candidates in
+                    await cleaner.dictionaryChoices(source, candidates: candidates)
+                }
+            } else if TroubleshootingLog.isOn {
+                TroubleshootingLog.append("dictionary meaning not asked: unavailable", by: .app)
+            }
+
+            DictionaryCorrection.logCounts(in: text, rules: rules, choices: dictionaryChoices)
 
             // Explicit user spellings win over model cleanup and work offline
             // even when Apple Intelligence is disabled or unavailable.
             if let styled = formattedText {
-                let corrected = DictionaryCorrection.applyReplacements(in: styled, rules: rules)
+                let corrected = DictionaryCorrection.applyReplacements(in: styled, rules: rules, choices: dictionaryChoices)
                 formattedText = corrected
                 text = corrected.string
             } else {
-                text = DictionaryCorrection.applyReplacements(in: text, rules: rules)
+                text = DictionaryCorrection.applyReplacements(in: text, rules: rules, choices: dictionaryChoices)
             }
             state = .inserting
             let outcome: InjectionOutcome
@@ -494,6 +615,8 @@ final class RecordingCoordinator {
             }
             lastOutcome = outcome
             ReasonLog.note("insertion result:", outcome)
+            // A next take in this field goes right after these words only when they were seen to land.
+            if outcome == .pasted { injector.noteLanded(text) } else { injector.forgetLanded() }
 
             history.save(text: text, duration: duration, device: recordingDevice,
                          spokenWordCount: spokenWordCount, applicationName: applicationName,
@@ -509,6 +632,7 @@ final class RecordingCoordinator {
                 hud.setPhase(.typingStopped)
                 hud.setReason(block.reason)
                 if block == .typingStopped(.permission) { hud.setNeedsAccessibility(true) }
+                endedOnNote = true
                 hud.offerCopy(text)
                 state = .idle
                 noteAccessibilityIfMissing()
@@ -528,6 +652,7 @@ final class RecordingCoordinator {
                 hud.setPhase(.savedToHistory)
                 hud.setReason(block.reason)
                 if block == .accessibilityOff { hud.setNeedsAccessibility(true) }
+                endedOnNote = true
                 hud.offerCopy(text)
             case .leftOnClipboard, .blockedBySecureInput:
                 // The words wait on the clipboard: the card says so (the
@@ -536,6 +661,7 @@ final class RecordingCoordinator {
                 hud.setPartial(text)
                 hud.setPhase(.copied)
                 hud.setReason(Self.onClipboardNote)
+                endedOnNote = true
                 hud.offerCopy(text)
             }
             noteAccessibilityIfMissing()
@@ -597,6 +723,7 @@ final class RecordingCoordinator {
     /// next take); with nothing to copy it goes after a few seconds. The
     /// capsule itself only ever shows an icon.
     private func explain(_ phase: HUDPhase, _ reason: String, text: String?) {
+        endedOnNote = true
         hud.setLivePreview(true)
         hud.setPhase(phase)
         hud.setReason(reason)

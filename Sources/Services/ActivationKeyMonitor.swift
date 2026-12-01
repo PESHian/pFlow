@@ -25,6 +25,8 @@ final class ActivationKeyMonitor {
     }
     var onActivation: ((RightCommandActivation.Effect) -> Void)?
     var recordingIsBusy: () -> Bool = { false }
+    /// The key went down while the last take was being finished and has not come up.
+    private(set) var heldWhileBusy = false
     private var activation = RightCommandActivation()
     private var tapTask: Task<Void, Never>?
     private var releaseTask: Task<Void, Never>?
@@ -68,9 +70,16 @@ final class ActivationKeyMonitor {
         if let posted = event.cgEvent, Self.isPFlows(posted) { return }
         if activation.isDown {
             NSLog("pFlow: activation key recording cancelled by a shortcut or click")
+            // Held through a shortcut or a click while the last take finishes: a shortcut, not a dictation.
+            heldWhileBusy = false
             emit(activation.interrupt())
         }
     }
+
+    #if DEBUG
+    /// Tests: another key or a click while the activation key is down.
+    func otherKeyOrClickForTesting(_ event: NSEvent) { combination(event) }
+    #endif
 
     /// A flagsChanged event, while the key is a modifier.
     func modifierChanged(_ event: NSEvent) {
@@ -96,8 +105,31 @@ final class ActivationKeyMonitor {
         #endif
         guard !paused else { return }
         activation.reconcileIdle(isBusy: recordingIsBusy())
-        guard activation.state != .idle || !recordingIsBusy() else { return }
+        if recordingIsBusy(), [.idle, .processing, .inserting].contains(activation.state) {
+            // The last take is still being finished (review 2026-11-11: this press was dropped without a
+            // sign): held, it starts a take the moment that one is done (`lastTakeDone`).
+            activation.pressWhileBusy(at: now)
+            heldWhileBusy = activation.isDown
+            // A release that goes missing must not leave it held: no take may start after the person let go.
+            watchRelease()
+            return
+        }
         emit(activation.press(at: now))
+        watchRelease()
+    }
+
+    /// The last take is done. A press made while it was finishing and still held starts a take now;
+    /// with `startHeld` false (that take ended on a card the person should read first) it is let go.
+    func lastTakeDone(startHeld: Bool) {
+        guard heldWhileBusy else { return }
+        heldWhileBusy = false
+        guard startHeld, !paused, activation.isDown else { return }
+        emit(activation.startHeld())
+        watchRelease()
+    }
+
+    /// Ends the hold when its release went missing (see below).
+    private func watchRelease() {
         releaseTask?.cancel()
         releaseTask = Task { [weak self] in
             // A key that is not a modifier counts as let go only after its state
@@ -131,6 +163,7 @@ final class ActivationKeyMonitor {
         Self.traceNote("released state \(activation.state)")
         #endif
         releaseTask?.cancel()
+        heldWhileBusy = false
         emit(activation.release(at: now))
     }
 
