@@ -19,6 +19,31 @@ try {
         if (result.Text != expected || whisper.Calls != 1 || pieces != 0 || model.Calls != (primary ? 0 : 1))
             throw new Exception($"Pipeline routing failed: primary={primary}, text={result.Text}, calls={model.Calls}");
     }
+    foreach (bool ready in new[] { false, true }) foreach (bool enabled in new[] { false, true }) {
+        var store = new StateStore(Path.Combine(root, "template-" + ready + enabled));
+        store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false; store.Preferences.UseLocalAI = enabled;
+        var model = new LocalTextModel { Ready = ready };
+        var pipeline = new DictationPipeline(store, new Whisper(), model);
+        var result = await pipeline.Shape("Template notes. Call Sam about the roof.", root, (_, _) => {}, default);
+        if (result.Text.Contains("Template", StringComparison.OrdinalIgnoreCase)
+            || result.TemplateNeedsDownload != !ready || model.ReportCalls != (ready && enabled ? 1 : 0)
+            || result.ReportUnavailable != !(ready && enabled)) throw new Exception("Template readiness or command routing failed");
+        if (!ready && (!store.TakeTemplateDownloadNotice() || new StateStore(store.DirectoryPath).TakeTemplateDownloadNotice())) throw new Exception("Template download notice must be once");
+        var empty = await pipeline.Shape("Template notes.", root, (_, _) => {}, default);
+        if (empty.Text.Contains("Template", StringComparison.OrdinalIgnoreCase)) throw new Exception("Command-only take leaked command");
+    }
+    {
+        var store = new StateStore(Path.Combine(root, "failed-report"));
+        store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
+        var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel { FailReport = true });
+        var result = await pipeline.Shape("Template notes. Call Sam about the roof.", root, (_, _) => {}, default);
+        if (result.Text != "Call Sam about the roof." || !result.ReportUnavailable) throw new Exception("Failed report lost the take");
+        using var canceled = new CancellationTokenSource(); canceled.Cancel();
+        try { await pipeline.Shape("Template notes. Call Sam.", root, (_, _) => {}, canceled.Token); throw new Exception("Canceled report completed"); }
+        catch (OperationCanceledException) { }
+    }
+    Console.WriteLine("pipeline: report failure keeps words and cancellation stays canceled PASS");
+    Console.WriteLine("pipeline: spoken template stripped with model missing/off/ready; download notice once PASS");
     Console.WriteLine("pipeline: Parakeet and actual-fallback routing PASS");
 } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
 
@@ -35,12 +60,18 @@ namespace PFlow.Windows {
         }
     }
     internal sealed class LocalTextModel {
-        internal bool FilesPresent => true;
+        internal bool Ready { get; init; } = true;
+        internal bool FilesPresent => Ready;
+        internal int ReportCalls;
+        internal bool FailReport { get; init; }
         internal int Calls;
         internal Task<IReadOnlyDictionary<int, string>> DictionaryChoices(string source, IReadOnlyList<DictionarySpelling.Candidate> candidates, string folder, CancellationToken cancel) {
             Calls++; return Task.FromResult<IReadOnlyDictionary<int, string>>(new Dictionary<int, string>());
         }
-        internal Task<(string Text, string Rtf)?> Report(string text, DictationTemplate template, string folder, CancellationToken cancel) => throw new Exception("No report expected");
+        internal Task<(string Text, string Rtf)?> Report(string text, DictationTemplate template, string folder, CancellationToken cancel) {
+            cancel.ThrowIfCancellationRequested();
+            ReportCalls++; if (FailReport) throw new IOException("Fictional failed worker"); return Task.FromResult<(string Text, string Rtf)?>(($"Notes: {text}", "fictional RTF"));
+        }
     }
     internal static class RichText { internal static (string Text, string Rtf) Render(string text, DictationTemplate template) => throw new Exception("No rendering expected"); }
     internal static class InsertionLog { internal static void Record(string line) {} }
