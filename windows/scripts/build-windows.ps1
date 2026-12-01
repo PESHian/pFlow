@@ -55,6 +55,8 @@ if ($arch -eq 'x64' -and !(Test-Path "$engine\pflow-whisper-avx.exe")) { throw "
 if ($arch -ne 'x86' -and !(Test-Path "$root\text-engine\$rid\llama-completion.exe")) { & "$PSScriptRoot\prepare-text-engine.ps1" -Architecture $arch }
 dotnet run --project "$root\PFlow.Tests" -c Release
 if ($LASTEXITCODE) { throw 'Core checks failed.' }
+dotnet run --project "$root\PFlow.PipelineTests" -c Release
+if ($LASTEXITCODE) { throw 'Recognition and dictionary pipeline checks failed.' }
 if (Test-Path "$root\dist\$rid") { Get-ChildItem "$root\dist\$rid" -Filter 'pFlow*.*' -File | Where-Object { $_.Name -match '^pFlow(Dev)?\.(exe|dll|deps\.json|runtimeconfig\.json)$' } | Remove-Item -Force }
 if ($Release) { dotnet publish "$root\PFlow.App" -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -p:PFlowRelease=true -o "$root\dist\$rid" }
 else { dotnet publish "$root\PFlow.App" -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -o "$root\dist\$rid" }
