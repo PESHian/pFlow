@@ -93,6 +93,13 @@ struct InstalledCopiesTests {
         #expect(InstalledCopies.instancePlan(running: late, others: [early]) == .init(stepAside: true))
     }
 
+    @Test func anInstalledCopyLeavesUpdateHelpersAndTestBundlesAlone() {
+        let me = copy("/Applications/pFlow.app", "0.3.25", pid: 2)
+        let helper = copy("/Users/someone/Library/Caches/pFlowUpdates/job/helper.app", "0.3.24")
+        let test = copy("/Users/someone/Library/Caches/pFlowTests/pFlow.app", "0.3.26")
+        #expect(InstalledCopies.instancePlan(running: me, others: [helper, test]) == .init())
+    }
+
     @Test func failedRetirementHelpIsOncePerOldCopy() {
         let scratch = ScratchDefaults("pflow.retirement.failure")
         let first = URL(fileURLWithPath: "/Applications/old/pFlow.app")
