@@ -80,7 +80,8 @@ public sealed class Preferences
     public string WaveBlend { get; set; } = "3DFF85";
     public string Waveform { get; set; } = "wave";
     public string Language { get; set; } = "en";
-    public string SpeechListener { get; set; } = SpeechListeners.Whisper;
+    public string SpeechListener { get; set; } = SpeechListeners.Parakeet;
+    public bool ListenerNoticeSeen { get; set; }
     // speechModel (0.1.25's speech model choice) is gone: every take runs on Whisper small. A saved file
     // that still has it is read without it and loses it at the next save (SpeechModels.RetiredFiles).
     /// Live text choice, read once when a take starts. Same saved values as the Mac app.
@@ -157,7 +158,13 @@ public sealed class StateStore
     public StateStore(string directory)
     {
         DirectoryPath = directory; Directory.CreateDirectory(directory);
-        Preferences = Read<Preferences>("settings.json") ?? new(); bool migrate = Preferences.TemplateCatalogVersion < 2; Preferences.Validate();
+        bool updating = File.Exists(Path.Combine(directory, "settings.json"));
+        Preferences = Read<Preferences>("settings.json") ?? new();
+        if (updating) {
+            using var saved = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "settings.json")));
+            if (!saved.RootElement.TryGetProperty("speechListener", out _)) Preferences.SpeechListener = SpeechListeners.Whisper;
+        } else Preferences.ListenerNoticeSeen = true;
+        bool migrate = Preferences.TemplateCatalogVersion < 2; Preferences.Validate();
         History = Read<List<Transcript>>("history.json") ?? [];
         if (migrate) {
             string settings = Path.Combine(directory, "settings.json"), backup = Path.Combine(directory, "settings-before-custom-templates.json");
@@ -177,6 +184,13 @@ public sealed class StateStore
         var path = Path.Combine(DirectoryPath, name); var temp = path + ".new";
         File.WriteAllText(temp, JsonSerializer.Serialize(value, Json));
         File.Move(temp, path, true);
+    }
+    public bool TakeListenerNotice()
+    {
+        if (Preferences.ListenerNoticeSeen) return false;
+        Preferences.ListenerNoticeSeen = true;
+        try { SavePreferences(); } catch { Preferences.ListenerNoticeSeen = false; throw; }
+        return true;
     }
     public void SavePreferences() { Preferences.Validate(); Write("settings.json", Preferences); }
     public void Add(Transcript transcript) { History.Insert(0, transcript); Write("history.json", History); }

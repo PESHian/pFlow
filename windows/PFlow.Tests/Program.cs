@@ -2,6 +2,8 @@ using PFlow.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+ListenerDefaultChecks.Run();
+if (args.Contains("--listener-default-only")) return;
 if (args.Contains("--parakeet-only")) { SpeechChecks.Run(); await LiveTextChecks.Run(); return; }
 await DictionarySpellingChecks.Run();
 if (args.Contains("--dictionary-only")) return;
@@ -453,3 +455,26 @@ try {
     Check("corrupt settings never overwritten", preserved && File.ReadAllText(Path.Combine(directory, "settings.json")) == "broken fixture");
 } finally { Directory.Delete(directory, true); }
 Console.WriteLine($"{passed} checks passed.");
+
+static class ListenerDefaultChecks
+{
+    public static void Run()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "pflow-listener-" + Guid.NewGuid());
+        try {
+            var fresh = new StateStore(Path.Combine(root, "fresh"));
+            Check(fresh.Preferences.SpeechListener == SpeechListeners.Parakeet && !fresh.TakeListenerNotice(), "fresh default/no notice");
+            fresh.SavePreferences(); Check(!new StateStore(fresh.DirectoryPath).TakeListenerNotice(), "fresh restart");
+            foreach (string saved in new[] { "{}", "{\"speechListener\":\"whisper\"}", "{\"speechListener\":\"parakeet\"}" }) {
+                string path = Path.Combine(root, Guid.NewGuid().ToString()); Directory.CreateDirectory(path); File.WriteAllText(Path.Combine(path, "settings.json"), saved);
+                var update = new StateStore(path); string expected = saved.Contains("parakeet") ? SpeechListeners.Parakeet : SpeechListeners.Whisper;
+                Check(update.Preferences.SpeechListener == expected && update.TakeListenerNotice(), "update preserves choice/notice");
+                Check(!new StateStore(path).TakeListenerNotice(), "notice once after keep/close");
+                update.Preferences.SpeechListener = SpeechListeners.Parakeet; update.SavePreferences();
+                var switched = new StateStore(path); Check(switched.Preferences.SpeechListener == SpeechListeners.Parakeet && !switched.TakeListenerNotice(), "switch sticks/no repeat");
+            }
+            Console.WriteLine("Listener default/update/notice-once PASS");
+        } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+    static void Check(bool value, string name) { if (!value) throw new Exception(name); }
+}
