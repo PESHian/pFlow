@@ -15,8 +15,8 @@ internal sealed partial class DictationPipeline
     internal const string CopyFailed = "Inserted, but it could not be copied to the clipboard. Copy it from History.";
     /// `Prompt` carries the words for pFlow's "couldn't type this" card, with the
     /// reason line, whenever the words did not go into the app (one rule: InsertionPrompt.Offer).
-    internal readonly record struct Result(string Status, string? Notice, (string Text, string Reason)? Prompt = null);
-    internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, bool ReportUnavailable);
+    internal readonly record struct Result(string Status, string? Notice, (string Text, string Reason)? Prompt = null, bool TemplateNeedsDownload = false);
+    internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, bool ReportUnavailable, bool TemplateNeedsDownload = false);
     internal async Task<Prepared> Prepare(string audio, double seconds, string folder, Action<Phase, string?> state, CancellationToken cancel, Func<CancellationToken, Task<string?>>? pieces = null)
     {
         state(Phase.Processing, "Transcribing");
@@ -45,24 +45,27 @@ internal sealed partial class DictationPipeline
         bool localReady = preferences.UseLocalAI && textModel.FilesPresent;
         string text = await DictionarySpelling.Resolve(raw, preferences.DictionaryReplacements,
             localReady ? (source, candidates, token) => textModel.DictionaryChoices(source, candidates, folder, token) : null, cancel, parakeet: parakeet, log: InsertionLog.Record);
-        var spoken = localReady ? TemplateCommand.Parse(text, preferences.Templates) : null;
-        if (spoken != null && !string.IsNullOrWhiteSpace(spoken.Text)) text = spoken.Text;
+        var spoken = TemplateCommand.Parse(text, preferences.Templates);
+        if (spoken != null) text = spoken.Text;
         if (preferences.Cleanup) text = TextProcessing.RemoveFillers(text, preferences.DictionaryTerms, preferences.Language);
         if (preferences.Paragraphs) text = TextProcessing.Paragraphs(text);
         var template = spoken?.Template ?? preferences.Templates.FirstOrDefault(x => x.Id == preferences.ActiveTemplateId);
+        bool needsDownload = template?.NeedsAI == true && !textModel.FilesPresent;
+        if (string.IsNullOrWhiteSpace(text)) return new Prepared("", null, 0, false, needsDownload);
         bool unavailable = template?.NeedsAI == true;
         string? rtf = null;
         if (template != null && localReady && template.NeedsAI) {
             state(Phase.Processing, "Formatting");
             using var formatting = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-            formatting.CancelAfter(TimeSpan.FromSeconds(30));
+            formatting.CancelAfter(TimeSpan.FromMinutes(3));
             try {
                 var report = await Measure("reportMs", () => textModel.Report(text, template, folder, formatting.Token));
                 if (report != null) { text = report.Value.Text; rtf = report.Value.Rtf; unavailable = false; }
             } catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { }
+            catch (Exception error) when (error is not OperationCanceledException) { InsertionLog.Record("report formatting failed: " + error.GetType().Name); }
         }
         else if (template != null && !template.NeedsAI) { var formatted = RichText.Render(text, template); text = formatted.Text; rtf = formatted.Rtf; }
         cancel.ThrowIfCancellationRequested();
-        return new Prepared(text, rtf, TextProcessing.WordCount(raw), unavailable);
+        return new Prepared(text, rtf, TextProcessing.WordCount(raw), unavailable, needsDownload);
     }
 }

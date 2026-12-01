@@ -82,6 +82,7 @@ public sealed class Preferences
     public string Language { get; set; } = "en";
     public string SpeechListener { get; set; } = SpeechListeners.Parakeet;
     public bool ListenerNoticeSeen { get; set; }
+    public bool TemplateDownloadNoticeSeen { get; set; }
     // speechModel (0.1.25's speech model choice) is gone: every take runs on Whisper small. A saved file
     // that still has it is read without it and loses it at the next save (SpeechModels.RetiredFiles).
     /// Live text choice, read once when a take starts. Same saved values as the Mac app.
@@ -184,6 +185,13 @@ public sealed class StateStore
         var path = Path.Combine(DirectoryPath, name); var temp = path + ".new";
         File.WriteAllText(temp, JsonSerializer.Serialize(value, Json));
         File.Move(temp, path, true);
+    }
+    public bool TakeTemplateDownloadNotice()
+    {
+        if (Preferences.TemplateDownloadNoticeSeen) return false;
+        Preferences.TemplateDownloadNoticeSeen = true;
+        try { SavePreferences(); } catch { Preferences.TemplateDownloadNoticeSeen = false; throw; }
+        return true;
     }
     public bool TakeListenerNotice()
     {
