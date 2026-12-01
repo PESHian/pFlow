@@ -120,6 +120,22 @@ internal sealed partial class Program : Application
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(RefreshTrayIcon);
             tray.DoubleClick += (_, _) => Dispatcher.Invoke(OpenSettings);
             if (args.Contains("--settings")) OpenSettings();
+            if (store.TakeListenerNotice()) {
+                OpenSettings();
+                var notice = new Window { Title = "A new listener is here", Width = 440, SizeToContent = SizeToContent.Height,
+                    WindowStartupLocation = WindowStartupLocation.CenterScreen, ResizeMode = ResizeMode.NoResize };
+                var panel = new System.Windows.Controls.StackPanel { Margin = new Thickness(20) };
+                panel.Children.Add(new System.Windows.Controls.TextBlock { Text = "It can pick words by their meaning. Switch to it, or keep your current listener. You can change this in Settings any time.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 16) });
+                foreach (var label in new[] { "Switch to the new listener", "Keep my current listener" }) {
+                    var button = new System.Windows.Controls.Button { Content = label, Margin = new Thickness(0, 4, 0, 4), Padding = new Thickness(12, 8, 12, 8) };
+                    button.Click += (_, _) => {
+                        if (label == "Switch to the new listener") { store.Preferences.SpeechListener = SpeechListeners.Parakeet; store.SavePreferences(); settings?.Close(); OpenSettings(); }
+                        notice.Close();
+                    };
+                    panel.Children.Add(button);
+                }
+                notice.Content = panel; notice.ShowDialog();
+            }
             // Once per start: where pFlow is and how to dictate. Goes away on its own.
             prompt.ShowNotice(StartNotice.Body(KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))), StartNotice.Settings, TimeSpan.FromSeconds(12));
         } catch (Exception error) { MessageBox.Show(error.Message, "pFlow could not start"); Quit(); }
