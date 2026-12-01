@@ -88,8 +88,8 @@ Known in 0.3.21: saying a template's name to switch to it may not work. Choose t
 
 Known issues, being fixed:
 
-- Report templates such as General notes need the text model download in Settings and may not finish yet on Windows.
-- The preview while talking can stop partway in some web apps, such as NotebookLM.
+- General notes works after the text model is downloaded and turned on in Settings (64-bit Windows).
+- The preview while talking can stop partway in some web apps, such as NotebookLM. In LibreOffice, it can show in pFlow’s window instead of the document.
 
 ## Build from source
 
