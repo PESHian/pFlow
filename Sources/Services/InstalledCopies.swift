@@ -3,16 +3,16 @@ import ServiceManagement
 
 /// Older installed copies of pFlow, found at launch. Finder's "Replace" can
 /// leave an older copy in ~/Applications or elsewhere, and Launch Services
-/// may keep opening that one. The running app quits other instances, offers
-/// one plain prompt to move older copies to the Trash, and points
-/// launch-at-login at itself. Nothing is deleted without a click.
+/// may keep opening that one. The running app quits other instances,
+/// moves older copies to the Trash, and points
+/// launch-at-login at itself. Settings and models are never removed.
 enum InstalledCopies {
     struct Copy: Equatable {
         let url: URL
         let version: String
+        var launchDate: Date = .distantPast
+        var processID: Int32 = 0
     }
-
-    static let declinedKey = "pflow.olderCopies.declined"
 
     /// Which of `installed` are older copies of the running app: a lower
     /// version at another path that is a real install, not a build, backup,
@@ -48,18 +48,26 @@ enum InstalledCopies {
         for other in others {
             let samePath = other.url.standardizedFileURL.resolvingSymlinksInPath().path == me
             if !actsForInstall(running) {
-                if samePath { plan.quit.append(other) }
+                if samePath { resolveEqualVersion(running, other, plan: &plan) }
                 continue
             }
             switch compare(other.version, running.version) {
             case .orderedAscending?: plan.quit.append(other)
-            case .orderedSame?: plan.quit.append(other)
+            case .orderedSame?: resolveEqualVersion(running, other, plan: &plan)
             case .orderedDescending?: plan.stepAside = true
             case nil: continue
             }
         }
         if plan.stepAside { plan.quit = [] }
         return plan
+    }
+
+    /// Both processes make the same decision, including simultaneous launches.
+    private static func resolveEqualVersion(_ running: Copy, _ other: Copy, plan: inout InstancePlan) {
+        let later = running.launchDate != other.launchDate
+            ? running.launchDate > other.launchDate
+            : running.processID > other.processID
+        if later { plan.quit.append(other) } else { plan.stepAside = true }
     }
 
     /// Paths that hold builds, backups or trash rather than installs.
@@ -117,18 +125,27 @@ enum InstalledCopies {
         let copies = others.map { app in
             app.bundleURL.flatMap(copy(at:)) ?? Copy(url: app.bundleURL ?? URL(fileURLWithPath: "/"), version: "")
         }
-        let plan = instancePlan(running: running, others: copies)
+        var current = running
+        current.launchDate = NSRunningApplication.current.launchDate ?? .distantPast
+        current.processID = me
+        let timedCopies = zip(others, copies).map { app, copy in
+            var timed = copy
+            timed.launchDate = app.launchDate ?? .distantPast
+            timed.processID = app.processIdentifier
+            return timed
+        }
+        let plan = instancePlan(running: current, others: timedCopies)
         if plan.stepAside {
             NSLog("pFlow: a newer copy is already running; this one quits")
             return true
         }
-        for (app, copy) in zip(others, copies) where plan.quit.contains(copy) { app.terminate() }
+        for (app, copy) in zip(others, timedCopies) where plan.quit.contains(copy) { app.terminate() }
         return false
     }
 
     /// Run once at launch, after other instances were asked to quit. A scratch
     /// copy does nothing at all.
-    @MainActor static func retireOlderCopies(login: LaunchAtLoginService, defaults: UserDefaults = .standard) {
+    @MainActor static func retireOlderCopies(login: LaunchAtLoginService) {
         guard let bundleID = Bundle.main.bundleIdentifier, actsForInstall(running) else { return }
         let found = older(than: running, among: installed(bundleID: bundleID) + installed(bundleID: LegacyIdentity.oldID(for: bundleID)))
         guard !found.isEmpty else { return }
@@ -137,24 +154,16 @@ enum InstalledCopies {
                                      register: { try SMAppService.mainApp.register() },
                                      refresh: { login.refresh() })
 
-        let declined = Set(defaults.stringArray(forKey: declinedKey) ?? [])
-        let toAsk = found.filter { !declined.contains($0.url.path) }
-        guard !toAsk.isEmpty else { return }
-
-        let alert = NSAlert()
-        alert.messageText = toAsk.count == 1 ? "An older copy of pFlow is still installed" : "Older copies of pFlow are still installed"
-        alert.informativeText = toAsk.map { "pFlow \($0.version) in \(shortPath($0.url))" }.joined(separator: "\n")
-            + "\n\nThis copy (pFlow \(running.version)) is the one running now. Moving the older \(toAsk.count == 1 ? "copy" : "copies") to the Trash keeps your Mac from opening \(toAsk.count == 1 ? "it" : "them") by mistake. Nothing is deleted; you can put \(toAsk.count == 1 ? "it" : "them") back from the Trash."
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "Move to Trash")
-        alert.addButton(withTitle: "Not Now")
-        NSApp.activate()
-        if alert.runModal() == .alertFirstButtonReturn {
-            NSWorkspace.shared.recycle(toAsk.map(\.url)) { _, error in
-                if let error { NSLog("pFlow: could not move older copies to the Trash: \(error.localizedDescription)") }
+        // The owner chose to retire all older installs. Recycle only bundles
+        // found by their app IDs; settings and speech models stay untouched.
+        NSWorkspace.shared.recycle(found.map(\.url)) { _, error in
+            guard error != nil else { return }
+            Task { @MainActor in
+                let alert = NSAlert()
+                alert.messageText = "An older pFlow could not be moved to the Trash."
+                alert.informativeText = "Quit the old copy and move it to the Trash in Finder. Your data stays safe."
+                alert.runModal()
             }
-        } else {
-            defaults.set(Array(declined.union(toAsk.map(\.url.path))), forKey: declinedKey)
         }
     }
 
@@ -176,9 +185,4 @@ enum InstalledCopies {
         }
     }
 
-    private static func shortPath(_ url: URL) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let folder = url.deletingLastPathComponent().path
-        return folder.hasPrefix(home) ? "~" + folder.dropFirst(home.count) : folder
-    }
 }

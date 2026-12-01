@@ -95,7 +95,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let app = AppState.shared
         app.bootstrap()
-        InstalledCopies.retireOlderCopies(login: app.launchAtLogin)
+        if InstalledCopies.actsForInstall(InstalledCopies.running), let id = Bundle.main.bundleIdentifier {
+            let hadOldInstall = LegacyIdentity.hasPreviousInstall(currentID: id)
+                || !InstalledCopies.installed(bundleID: LegacyIdentity.oldID(for: id)).isEmpty
+            InstalledCopies.retireOlderCopies(login: app.launchAtLogin)
+            if hadOldInstall && !UserDefaults.standard.bool(forKey: LaunchAtLoginService.noticeKey) {
+                app.openMain(page: .settings)
+            }
+            app.launchAtLogin.carryOverOldInstall(hadOldInstall)
+        }
         if TranscriptionEngine.takeNotice() {
             app.openMain(page: .settings)
             let notice = NSAlert()
@@ -111,6 +119,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !app.permissions.allGranted {
             app.openOnboarding()
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // Login Items can change the service while our Settings stays open.
+        AppState.shared.launchAtLogin.refresh()
     }
 
     /// PFlow has no default window, so opening it from the Dock or Finder would

@@ -12,6 +12,10 @@ enum LegacyIdentity {
         releaseID + (current.hasSuffix(".debug") ? ".debug" : "")
     }
 
+    static func hasPreviousInstall(currentID: String, defaults: UserDefaults = .standard) -> Bool {
+        !(defaults.persistentDomain(forName: oldID(for: currentID)) ?? [:]).isEmpty
+    }
+
     /// Copy missing values only. A failed copy never marks completion; retries preserve both sides.
     /// Existing pFlow/FluidAudio model folders and the shared SwiftData default.store stay in place.
     static func carryOver(defaults: UserDefaults, old: [String: Any], library: URL,
