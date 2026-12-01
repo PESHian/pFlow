@@ -468,11 +468,20 @@ static class ListenerDefaultChecks
             foreach (string saved in new[] { "{}", "{\"speechListener\":\"whisper\"}", "{\"speechListener\":\"parakeet\"}" }) {
                 string path = Path.Combine(root, Guid.NewGuid().ToString()); Directory.CreateDirectory(path); File.WriteAllText(Path.Combine(path, "settings.json"), saved);
                 var update = new StateStore(path); string expected = saved.Contains("parakeet") ? SpeechListeners.Parakeet : SpeechListeners.Whisper;
-                Check(update.Preferences.SpeechListener == expected && update.TakeListenerNotice(), "update preserves choice/notice");
+                Check(update.Preferences.SpeechListener == expected && update.TakeListenerNotice() == (expected != SpeechListeners.Parakeet), "update preserves choice/notice");
                 Check(!new StateStore(path).TakeListenerNotice(), "notice once after keep/close");
-                update.Preferences.SpeechListener = SpeechListeners.Parakeet; update.SavePreferences();
+                update.SwitchToParakeet();
                 var switched = new StateStore(path); Check(switched.Preferences.SpeechListener == SpeechListeners.Parakeet && !switched.TakeListenerNotice(), "switch sticks/no repeat");
             }
+            string blockedPath = Path.Combine(root, "blocked"); Directory.CreateDirectory(blockedPath);
+            File.WriteAllText(Path.Combine(blockedPath, "settings.json"), "{\"speechListener\":\"whisper\",\"templateCatalogVersion\":2}");
+            var blocked = new StateStore(blockedPath); Directory.CreateDirectory(Path.Combine(blockedPath, "settings.json.new"));
+            try { blocked.TakeListenerNotice(); throw new Exception("Notice save should fail"); } catch (UnauthorizedAccessException) { }
+            Check(!blocked.Preferences.ListenerNoticeSeen, "failed notice write retries");
+            try { blocked.SwitchToParakeet(); throw new Exception("Switch save should fail"); } catch (UnauthorizedAccessException) { }
+            Check(blocked.Preferences.SpeechListener == SpeechListeners.Whisper, "failed switch keeps current listener");
+            Directory.Delete(Path.Combine(blockedPath, "settings.json.new"));
+            Check(blocked.TakeListenerNotice(), "notice succeeds after write restored");
             Console.WriteLine("Listener default/update/notice-once PASS");
         } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
