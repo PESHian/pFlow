@@ -78,6 +78,16 @@ internal static partial class Program
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetOpenClipboardWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+    /// Which program last set the clipboard (W11: tells the VM's clipboard agent from this process, where pFlow's code runs).
+    static string ClipboardOwner()
+    {
+        IntPtr owner = GetClipboardOwner();
+        if (owner == IntPtr.Zero) return "nobody";
+        Native.GetWindowThreadProcessId(owner, out uint process);
+        if (process == Environment.ProcessId) return "this process (pFlow's code or the harness)";
+        try { using var p = Process.GetProcessById((int)process); return p.ProcessName; } catch (ArgumentException) { return "a closed program"; }
+    }
     /// Which program holds the clipboard open (a busy clipboard is worth a line in the log).
     static string ClipboardHolder()
     {
@@ -181,8 +191,20 @@ internal static partial class Program
                                                   ("short-3.wav", LiveTextModes.TypeInApp), ("medium-2.wav", LiveTextModes.TypeInApp), ("short-4.wav", LiveTextModes.TypeInApp) }) {
                 string take = "writer-" + mode + "-" + Path.GetFileNameWithoutExtension(audio);
                 await Front(writer.Window, take);
-                SetClipboard(marker);
-                var r = await TypeTake(take, audio, rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "soffice.bin", mode);
+                // W11: every clipboard change from the marker on and the clipboard at each step of pFlow's paste (numbers, program
+                // names, and which of the harness's own fictional texts the clipboard held: never its content).
+                string Which(string text) => text == marker ? "the marker" : text == control ? "the history control" : text.Length == 0 ? "no text" : "other text";
+                var clipSteps = new List<string>();
+                TypeResult r;
+                using (var changes = new ClipboardChanges()) {
+                    SetClipboard(marker);
+                    uint startSequence = Native.GetClipboardSequenceNumber(); string before = Which(ClipboardText());
+                    InsertionTarget.ClipboardStep = (step, installed) => clipSteps.Add($"{step} {DateTime.Now:HH:mm:ss.fff} seq {Native.GetClipboardSequenceNumber()} (words on at {installed}) owner {ClipboardOwner()}, open by {ClipboardHolder()}");
+                    r = await TypeTake(take, audio, rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "soffice.bin", mode);
+                    await Task.Delay(300);
+                    InsertionTarget.ClipboardStep = null;
+                    Console.WriteLine($"CLIP {take}: capture {r.CaptureMs:F0} ms; held before the take: {before} (seq {startSequence}); after: {Which(ClipboardText())}; steps: {string.Join(" | ", clipSteps)}; changes from the marker on: {string.Join(" | ", changes.Changes)}");
+                }
                 takes++;
                 if (takes == 1) foreach (string line in r.Section.Split('\n').Where(l => Regex.IsMatch(l, "capture\\.detail|typing\\.field|insert|result"))) Console.WriteLine("WRITER diag> " + line.TrimEnd());
                 string saved = await SavedText(writer.Window, file, take);
@@ -190,6 +212,7 @@ internal static partial class Program
                 bool same = Flat(saved) == Flat(expected);
                 int copies = r.Final.Length >= 12 ? Occurrences(Flat(saved), Flat(r.Final)) : -1;
                 string clip = ClipboardText();
+                if (clip != marker) Console.WriteLine($"WRITER {take}: the clipboard was last set by {ClipboardOwner()}");
                 Console.WriteLine($"WRITER {take}: status=[{r.Status}] live writes={r.Writes} field=[{r.FieldWhy}] file exact={same} copies={copies} clipboard restored={clip == marker} final={r.Report.FinalMs:F0}ms");
                 Console.WriteLine("WRITER final text: " + r.Final.Trim());
                 if (same && copies == 1 && r.Status == "Inserted") exact++;

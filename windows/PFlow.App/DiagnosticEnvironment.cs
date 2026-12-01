@@ -3,12 +3,12 @@ using System.Runtime.Intrinsics.X86;
 
 namespace PFlow.Windows;
 
-/// The facts about this PC and this copy of pFlow that a diagnostic report starts with, and the
-/// per-take facts about the app being dictated into. Names, numbers and yes/no only: never the user
-/// name, the computer name, a path, a window title or any text.
+/// The facts about this PC and this copy of pFlow that "Save log…" starts with (W5: 0.1.28's diagnostic report, folded
+/// into the troubleshooting log), and the per-take facts about the app being dictated into. Names, numbers and yes/no
+/// only: never the user name, the computer name, a path, a window title or any text.
 internal static class DiagnosticEnvironment
 {
-    internal static IEnumerable<DiagField> Collect(Whisper whisper, StateStore store, string activationKey)
+    internal static IEnumerable<DiagField> Header(Whisper whisper, StateStore store, string activationKey)
     {
         var fields = new List<DiagField>();
         void Add(string key, Func<object?> value)
@@ -17,6 +17,7 @@ internal static class DiagnosticEnvironment
             catch (Exception error) { fields.Add(new(key, "unreadable (" + error.GetType().Name + ")")); }
         }
         Add("pflow.version", () => UpdateWindow.CurrentVersion);
+        Add("pflow.build", () => ThisCopy.Identity.IsRelease ? "release" : "pFlow Dev (test build)");
         Add("pflow.architecture", () => RuntimeInformation.ProcessArchitecture);
         Add("pflow.installedIn", () => InstallFolder(AppContext.BaseDirectory));
         Add("pflow.integrity", () => IntegrityName(LiveTextField.Integrity(0)));
@@ -55,6 +56,7 @@ internal static class DiagnosticEnvironment
         Add("settings.copyToClipboard", () => store.Preferences.CopyDictationToClipboard);
         return fields;
     }
+
 
     /// Facts about the app a take dictates into, read at take start (after the recorder runs).
     internal static DiagField[] Take(InsertionTarget target) =>
@@ -150,6 +152,7 @@ internal static class DiagnosticEnvironment
     }
 
     /// A keyboard layout handle as its language and layout ids, marked when its language types through a
+    /// A keyboard layout handle as its language and layout ids, marked when its language types through a
     /// composing input method (Japanese, Chinese, Korean).
     internal static string Layout(IntPtr layout)
     {
@@ -160,61 +163,13 @@ internal static class DiagnosticEnvironment
 
     internal static string ForegroundLayout(IntPtr window) => Layout(GetKeyboardLayout(Native.GetWindowThreadProcessId(window, out _)));
 
-    /// Where reports go: the Downloads folder only when it is the ordinary local one (the user's own
-    /// profile folder on a fixed local disk, not moved, not under OneDrive, Dropbox, iCloud, Google Drive
-    /// or Box, not on a network share), so a saved report never uploads by itself; otherwise pFlow's own
-    /// %LOCALAPPDATA%\pFlow\Reports. Returns the folder and how Settings names it.
-    internal static (string Folder, string Label) ReportFolder()
+    /// The Downloads folder, where the save dialog opens; null when Windows does not say.
+    internal static string? Downloads()
     {
-        string? downloads = null;
-        try { if (SHGetKnownFolderPath(new Guid("374DE290-123F-4565-9164-39C4925E467B"), 0, IntPtr.Zero, out var raw) == 0) { downloads = Marshal.PtrToStringUni(raw); Marshal.FreeCoTaskMem(raw); } }
-        catch (Exception error) when (error is EntryPointNotFoundException or COMException) { }
-        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (downloads != null && LocalDownloads(downloads, profile)) return (downloads, "your Downloads folder");
-        return (System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "pFlow", "Reports"), "pFlow's Reports folder");
-    }
-
-    static readonly string[] CloudFolders = ["OneDrive", "Dropbox", "iCloudDrive", "iCloud Drive", "Google Drive", "GoogleDrive", "Box", "Box Sync", "My Drive"];
-    /// `downloads` is exactly <profile>\Downloads, on a fixed local drive, with no cloud folder on the way.
-    internal static bool LocalDownloads(string downloads, string profile)
-    {
-        if (downloads.StartsWith(@"\\", StringComparison.Ordinal) || profile.Length == 0) return false;
-        if (!string.Equals(System.IO.Path.TrimEndingDirectorySeparator(downloads), System.IO.Path.Combine(profile, "Downloads"), StringComparison.OrdinalIgnoreCase)) return false;
-        // A junction or link (a Downloads redirected into OneDrive, say) is judged by where it really leads.
-        string real = FinalPath(downloads) ?? downloads;
-        foreach (string path in new[] { downloads, real }) {
-            if (path.StartsWith(@"\\", StringComparison.Ordinal)) return false;
-            if (path.Split('\\').Any(part => CloudFolders.Any(cloud => part.StartsWith(cloud, StringComparison.OrdinalIgnoreCase)))) return false;
-            try { if (new DriveInfo(System.IO.Path.GetPathRoot(path)!).DriveType != DriveType.Fixed) return false; } catch (ArgumentException) { return false; }
-        }
-        return true;
-    }
-
-    /// The folder's final path with every junction and link on the way resolved, or null when it cannot be opened.
-    static string? FinalPath(string folder)
-    {
-        using var handle = CreateFile(folder, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
-        if (handle.IsInvalid) return null;
-        var path = new System.Text.StringBuilder(1024);
-        int length = GetFinalPathNameByHandle(handle, path, path.Capacity, 0);
-        if (length <= 0 || length >= path.Capacity) return null;
-        string result = path.ToString();
-        return result.StartsWith(@"\\?\UNC\", StringComparison.Ordinal) ? @"\\" + result[8..] : result.StartsWith(@"\\?\", StringComparison.Ordinal) ? result[4..] : result;
-    }
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern int GetFinalPathNameByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, System.Text.StringBuilder path, int length, uint flags);
-
-    /// Writes the report to the reports folder and shows it selected in File Explorer. Returns the file name.
-    internal static string Save(string report)
-    {
-        string folder = ReportFolder().Folder; Directory.CreateDirectory(folder);
-        string name = "pFlow diagnostic report " + DateTime.Now.ToString("yyyy-MM-dd HHmmss", System.Globalization.CultureInfo.InvariantCulture) + ".txt";
-        string path = System.IO.Path.Combine(folder, name);
-        File.WriteAllText(path, report, new System.Text.UTF8Encoding(false));
-        try { Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select," + path }, UseShellExecute = false }); } catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
-        return name;
+        try {
+            if (SHGetKnownFolderPath(new Guid("374DE290-123F-4565-9164-39C4925E467B"), 0, IntPtr.Zero, out var raw) != 0) return null;
+            try { return Marshal.PtrToStringUni(raw); } finally { Marshal.FreeCoTaskMem(raw); }
+        } catch (Exception error) when (error is EntryPointNotFoundException or COMException) { return null; }
     }
     [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
 
@@ -234,22 +189,36 @@ internal static class DiagnosticEnvironment
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
 }
 
-/// Settings → Troubleshooting → "Save a diagnostic report": the recorder's report with this PC's facts,
-/// saved in Downloads (or pFlow's Reports folder when Downloads is in OneDrive) and shown in File
-/// Explorer. Returns the line shown under the button.
-internal static class DiagnosticReport
+/// Settings > Troubleshooting > "Save log…" (W5, the Mac's Save log…), only while the log is on: a save dialog that
+/// opens in Downloads, then one file: this PC's facts (DiagnosticEnvironment.Header), the log lines and the recent takes
+/// (TroubleshootingLog.Report), shown selected in File Explorer. It replaces 0.1.28's "Save a diagnostic report".
+internal static class TroubleshootingSave
 {
-    internal const string ButtonLabel = "Save a diagnostic report";
-    /// The one line above the button: what it is for and where the file goes.
-    internal static string Explanation => "Helps fix problems. Contains no dictated words. Saved in " + DiagnosticEnvironment.ReportFolder().Label + ".";
-    internal static string Save(Whisper whisper, StateStore store, string activationKey)
+    internal const string Title = "Troubleshooting log", SaveTitle = "Save the log", SaveDetail = "Saves it as a file you can send to whoever is helping you.", ButtonLabel = "Save log…";
+    /// The line under the switch (the Mac's wording).
+    internal static string Note(bool on) => on
+        ? "pFlow notes each step it takes, never your words. Turning it off deletes the log."
+        : "Off. If pFlow misbehaves, turn it on: it notes each step it takes, never your words.";
+    /// Test hook: false keeps File Explorer closed after a save.
+    internal static bool ShowInExplorer { get; set; } = true;
+
+    /// Asks where (Downloads first), then writes. The line shown under the button, or null when the person canceled.
+    internal static string? Ask(Window owner, TroubleshootingLog log, Whisper whisper, StateStore store, string activationKey)
     {
-        try {
-            string report = Diagnostics.Recorder.Report(DiagnosticEnvironment.Collect(whisper, store, activationKey));
-            string name = DiagnosticEnvironment.Save(report);
-            return "Saved in " + DiagnosticEnvironment.ReportFolder().Label + ": " + name;
-        } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
-            return "Could not save the report: " + PrivateLog.Scrub(error.Message);
-        }
+        var dialog = new SaveFileDialog { Title = "Save the troubleshooting log", FileName = TroubleshootingLog.SuggestedName(DateTime.Now), DefaultExt = ".txt", AddExtension = true,
+            Filter = "Text file (*.txt)|*.txt", OverwritePrompt = true };
+        if (DiagnosticEnvironment.Downloads() is string downloads && Directory.Exists(downloads)) dialog.InitialDirectory = downloads;
+        return dialog.ShowDialog(owner) == true ? Write(dialog.FileName, log, whisper, store, activationKey) : null;
+    }
+
+    /// Writes the file where the person chose and shows it in File Explorer. The line shown under the button.
+    internal static string Write(string path, TroubleshootingLog log, Whisper whisper, StateStore store, string activationKey)
+    {
+        try { File.WriteAllText(path, log.Report(DiagnosticEnvironment.Header(whisper, store, activationKey)), new System.Text.UTF8Encoding(false)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return "Could not save the log: " + PrivateLog.Scrub(error.Message); }
+        if (ShowInExplorer)
+            try { Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select," + path }, UseShellExecute = false }); }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+        return "Saved: " + Path.GetFileName(path);
     }
 }

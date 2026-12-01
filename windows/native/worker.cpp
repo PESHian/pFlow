@@ -1,3 +1,7 @@
+#ifdef PFLOW_VULKAN
+#include <vulkan/vulkan.h>
+#include "ggml-vulkan.h"
+#endif
 // MIT. Private stdin/stdout worker; no listener, transcript files, or console output.
 // Protocol PFW2 version 4: whole recordings (PFQ1, with progress frames while
 // the pass runs) and live windows (PFS1, canceled by PFC1). The hello carries
@@ -11,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -25,10 +30,12 @@
 #include <thread>
 #include <vector>
 #include <fcntl.h>
+#ifdef _WIN32
 #include <io.h>
+#endif
 
-constexpr uint32_t kHello = 0x32574650, kWhole = 0x31514650, kLive = 0x31534650, kCancel = 0x31434650; // PFW2 PFQ1 PFS1 PFC1
-constexpr uint32_t kVersion = 4, kLiveResult = 4, kLiveError = 5, kProgress = 6;
+constexpr uint32_t kHello = 0x32574650, kWhole = 0x31514650, kPiece = 0x32514650, kLive = 0x31534650, kCancel = 0x31434650; // PFW2 PFQ1 PFS1 PFC1
+constexpr uint32_t kVersion = 5, kLiveResult = 4, kLiveError = 5, kProgress = 6;
 constexpr uint32_t kMaxLiveSamples = 30 * 16000, kMaxSegments = 512;
 // The finished-text audio context: all samples fit, with at least two seconds of padding; long
 // clips keep the full 30 s window. W025 measured the Mac's full context against this on the
@@ -94,6 +101,14 @@ static void read_requests() {
             }
             Job job; job.kind = magic;
             if (magic == kWhole) { job.audio = text(32768); job.language = text(64); job.prompt = text(8192); }
+            else if (magic == kPiece) {
+                if (number() != kVersion) std::_Exit(2);
+                job.language = text(64); job.prompt = text(8192);
+                auto count = number();
+                if (count == 0 || count > kMaxLiveSamples) std::_Exit(2);
+                job.samples.resize(count); need(job.samples.data(), count * sizeof(float));
+                for (float sample : job.samples) if (!std::isfinite(sample) || sample < -1 || sample > 1) std::_Exit(2);
+            }
             else if (magic == kLive) {
                 if (number() != kVersion) std::_Exit(2);
                 job.session = number(); job.sequence = number(); job.language = text(64);
@@ -196,17 +211,34 @@ static void progress_frame(std::chrono::milliseconds interval) {
 }
 static bool progress_beat(void *) { progress_frame(std::chrono::seconds(1)); return false; }
 
+// Same 30 ms RMS frames and five-frame threshold as LiveAudioGate.HasSpeech.
+static bool has_speech(const std::vector<float> & samples) {
+    int heard = 0;
+    for (size_t at = 0; at < samples.size(); at += 480) {
+        size_t end = std::min(at + 480, samples.size()); float energy = 0;
+        for (size_t i = at; i < end; i++) energy += samples[i] * samples[i];
+        if (std::sqrt(energy / (end - at)) >= 0.01f && ++heard >= 5) return true;
+    }
+    return false;
+}
+
 static void transcribe_file(whisper_context * ctx, int threads, const Job & job) {
     auto & audio = job.audio; auto & language = job.language; auto & prompt = job.prompt;
     if (language.empty() || language == "auto" || whisper_lang_id(language.c_str()) < 0) {
         put(3); put(std::string("Choose a supported speech language in Settings.")); fflush(stdout); return;
     }
-    std::vector<float> samples; std::vector<std::vector<float>> stereo;
+    std::vector<float> samples = job.samples; std::vector<std::vector<float>> stereo;
+    if (job.kind != kPiece) {
     std::ifstream recording(std::filesystem::u8path(audio), std::ios::binary | std::ios::ate);
     std::vector<char> bytes;
     if (recording) { auto size = recording.tellg(); if (size > 0 && size <= 512 * 1024 * 1024) { bytes.resize(static_cast<size_t>(size)); recording.seekg(0); if (!recording.read(bytes.data(), size)) bytes.clear(); } }
     if (bytes.empty() || !read_audio_data(bytes.data(), bytes.size(), samples, stereo, false) || samples.empty()) {
         put(3); put(std::string("The recording could not be read.")); fflush(stdout); return;
+    }
+    }
+    // A room-noise-only piece or tail must not reach the decoder.
+    if (job.kind == kPiece && !has_speech(samples)) {
+        put(2); put(std::string()); metric(0); metric(0); metric(0); put(0); fflush(stdout); return;
     }
     // Greedy, best of 1, as 0.1.24 shipped. The Mac app decodes with beam search 5 / best of 5 and
     // the full audio context; W025 measured both on the fictional speed fixtures (ledger): the same
@@ -219,7 +251,7 @@ static void transcribe_file(whisper_context * ctx, int threads, const Job & job)
     params.language = language.c_str(); params.detect_language = false;
     params.print_special = params.print_progress = params.print_realtime = params.print_timestamps = false;
     params.initial_prompt = prompt.c_str();
-    params.audio_ctx = PFLOW_FINAL_AUDIO_CTX(samples.size());
+    params.audio_ctx = job.kind == kPiece ? 0 : PFLOW_FINAL_AUDIO_CTX(samples.size());
     params.abort_callback = progress_beat;
     auto start = Clock::now(); last_progress = start;
     whisper_state * state = final_state_for(ctx, params.audio_ctx);
@@ -238,7 +270,13 @@ using Context = std::unique_ptr<whisper_context, decltype(&whisper_free)>;
 // while: progress frames go out (one as reading begins, then every 250 ms), so the app can tell a slow
 // load from a stuck worker. The C# lease pins the checked file. Paths retain Unicode on MinGW and MSVC.
 static Context load_model(const std::string & path, const char ** failure) {
-    auto options = whisper_context_default_params(); options.use_gpu = false; options.flash_attn = true;
+    auto options = whisper_context_default_params(); options.use_gpu =
+#ifdef PFLOW_VULKAN
+        true;
+#else
+        false;
+#endif
+    options.flash_attn = true;
     std::ifstream model_file(std::filesystem::u8path(path), std::ios::binary);
     if (!model_file) { *failure = "Speech model could not open."; return Context(nullptr, whisper_free); }
     whisper_model_loader loader{}; loader.context = &model_file;
@@ -250,8 +288,35 @@ static Context load_model(const std::string & path, const char ** failure) {
     return ctx;
 }
 
-int main() {
+int main(int argc, char ** argv) {
+#ifdef PFLOW_VULKAN
+    // Device identity is public hardware metadata. No recording or model is opened here.
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO}; app.apiVersion = VK_API_VERSION_1_2;
+    VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; info.pApplicationInfo = &app;
+    VkInstance instance{};
+    if (vkCreateInstance(&info, nullptr, &instance) != VK_SUCCESS) return 4;
+    uint32_t count = 0; vkEnumeratePhysicalDevices(instance, &count, nullptr);
+    std::vector<VkPhysicalDevice> devices(count);
+    if (!count || vkEnumeratePhysicalDevices(instance, &count, devices.data()) != VK_SUCCESS) { vkDestroyInstance(instance, nullptr); return 4; }
+    bool hardware = false;
+    if (argc == 2 && std::string(argv[1]) == "--device-info") {
+        for (auto device : devices) {
+            VkPhysicalDeviceProperties properties{}; vkGetPhysicalDeviceProperties(device, &properties);
+            if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+            hardware = true;
+            printf("%s|%u|%u|%u\n", properties.deviceName, properties.vendorID, properties.deviceID, properties.driverVersion);
+        }
+        if (hardware && ggml_backend_vk_get_device_count() > 0) {
+            char description[256]{}; ggml_backend_vk_get_device_description(0, description, sizeof(description));
+            printf("selected=%s\n", description);
+        } else hardware = false;
+        vkDestroyInstance(instance, nullptr); return hardware ? 0 : 4;
+    }
+    vkDestroyInstance(instance, nullptr);
+#endif
+    #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY); _setmode(_fileno(stdout), _O_BINARY);
+    #endif
     whisper_log_set(quiet, nullptr);
     try {
         if (number() != kHello) return 2; // PFW2, protocol version 4.

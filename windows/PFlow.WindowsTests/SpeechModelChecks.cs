@@ -70,9 +70,10 @@ internal static partial class Program
                     settings.Show(); settings.UpdateLayout(); Drain();
                     string tag = $"{theme} {width:F0}: ";
                     var texts = Descendants<TextBlock>(settings).Select(t => t.Text).ToList();
-                    Check(tag + "Troubleshooting has one button, \"Save a diagnostic report\", with its one-line explanation and no status until it is used",
-                        texts.Contains("TROUBLESHOOTING") && texts.Contains(DiagnosticReport.Explanation)
-                        && Descendants<Button>(settings).Count(b => b.Content as string == DiagnosticReport.ButtonLabel) == 1 && !texts.Any(t => t.StartsWith("Saved in ", StringComparison.Ordinal)));
+                    Check(tag + "Troubleshooting has one switch, \"Troubleshooting log\", off, with its note, and no \"Save log…\" until it is on (W5)",
+                        texts.Contains("TROUBLESHOOTING") && texts.Contains(TroubleshootingSave.Note(false))
+                        && Descendants<CheckBox>(settings).Count(c => c.Content as string == TroubleshootingSave.Title && c.IsChecked == false) == 1
+                        && !Descendants<Button>(settings).Any(b => b.Content as string == TroubleshootingSave.ButtonLabel && b.IsVisible) && !texts.Contains("Save a diagnostic report"));
                     Check(tag + "Settings says \"Speech model: Whisper small (included)\" and shows nothing to choose or download for speech",
                         texts.Contains(SpeechModels.SettingsLine) && !Descendants<RadioButton>(settings).Any(r => r.GroupName == "SpeechModel")
                         && !texts.Any(t => t.Contains("large-v3-turbo") || t.Contains("Whisper medium")) && Descendants<DownloadControl>(settings).Count() == 1);
@@ -84,6 +85,15 @@ internal static partial class Program
                             page.ScrollToVerticalOffset(page.VerticalOffset + heading.TranslatePoint(new Point(0, 0), page).Y - 12); settings.UpdateLayout(); Drain();
                             Shoot(settings, Path.Combine(shots, $"{name}-{theme}-{width:F0}.png"), theme == "light");
                         }
+                        // W5: the Troubleshooting section with the log on (Save log shows), then off again.
+                        var log = Descendants<CheckBox>(settings).Single(c => c.Content as string == TroubleshootingSave.Title);
+                        log.IsChecked = true; settings.UpdateLayout(); Drain();
+                        var section = Descendants<TextBlock>(settings).First(t => t.Text == "TROUBLESHOOTING");
+                        page.ScrollToVerticalOffset(page.VerticalOffset + section.TranslatePoint(new Point(0, 0), page).Y - 12); settings.UpdateLayout(); Drain();
+                        Shoot(settings, Path.Combine(shots, $"troubleshooting-on-{theme}-{width:F0}.png"), theme == "light");
+                        Check(tag + "with the log on, \"Save log…\" shows under its own heading", Descendants<Button>(settings).Any(b => b.Content as string == TroubleshootingSave.ButtonLabel && b.IsVisible)
+                            && Descendants<TextBlock>(settings).Any(t => t.Text == TroubleshootingSave.Note(true) && t.IsVisible));
+                        log.IsChecked = false; settings.UpdateLayout(); Drain();
                     }
                 } finally { settings.Close(); }
             }

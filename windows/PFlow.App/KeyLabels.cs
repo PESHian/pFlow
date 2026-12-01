@@ -10,9 +10,10 @@ internal static class KeyLabels
         if (scan != 0 && Native.GetKeyNameText((int)(scan << 16) | (key.Extended ? 1 << 24 : 0),text,text.Capacity) > 0) return text.ToString();
         return key.Name;
     }
-    public static IReadOnlyList<ActivationKey> Options(string selected)
+    /// The presets this PC can use (ActivationKeys.Offered), and the saved key when it is not one of them.
+    public static IReadOnlyList<ActivationKey> Options(string selected, bool altGr)
     {
-        var key = ActivationKeys.Resolve(selected);
-        return ActivationKeys.Choices.Concat(ActivationKeys.Choices.Any(x => x.Id == key.Id) ? [] : new[] { key }).Select(x => x with { Name = Name(x) }).ToArray();
+        var key = ActivationKeys.Resolve(selected); var offered = ActivationKeys.Offered(altGr);
+        return offered.Concat(offered.Any(x => x.Id == key.Id) ? [] : new[] { key }).Select(x => x with { Name = Name(x) }).ToArray();
     }
 }

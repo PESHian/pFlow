@@ -3,13 +3,13 @@ using System.Security.Cryptography;
 
 namespace PFlow.Windows;
 
-internal readonly record struct SpeechMetrics(bool Reused, double InitializationMs, double RecognitionMs, double EncodeMs, double DecodeMs, int AudioContext);
+internal readonly record struct SpeechMetrics(bool Reused, double InitializationMs, double RecognitionMs, double EncodeMs, double DecodeMs, int AudioContext, double WorkerCpuMs = -1);
 
 /// The worker process was lost or went quiet (start, model load or a pass without progress).
 /// Not a worker-reported error: a fresh worker may well succeed, so the caller retries once.
 internal sealed class SpeechWorkerLost(string message, Exception? inner = null) : IOException(message, inner);
 // Anonymous pipes belong to this app and its child. There is no HTTP server or socket.
-internal sealed class SpeechWorker : IDisposable
+internal sealed class SpeechWorker : IDisposable, IFinalWorker
 {
     readonly FileStream modelLease;
     readonly FileStream? liveModelLease;
@@ -100,9 +100,14 @@ internal sealed class SpeechWorker : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessInformation(IntPtr process, int kind, ref PowerThrottlingState information, int size);
     static FileStream Lease(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
     /// Size and SHA-256 of a model file, chunk by chunk; each chunk resets the stall limit.
+    static readonly VerifiedModelStamp verified = new();
+    internal static int ModelHashes { get; private set; }
     static async Task Verify(FileStream file, long bytes, string sha, string name, string remedy, CancellationTokenSource stall, CancellationToken token)
     {
         if (file.Length != bytes) throw new InvalidDataException(name + " has the wrong size. " + remedy);
+        DateTime written = File.GetLastWriteTimeUtc(file.Name);
+        if (verified.Matches(file.Name, file.Length, written, sha)) return;
+        ModelHashes++;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var chunk = new byte[1024 * 1024]; int count;
         while ((count = await file.ReadAsync(chunk, token)) > 0) {
@@ -110,6 +115,7 @@ internal sealed class SpeechWorker : IDisposable
             if (StartThrottle != null) await StartThrottle();
         }
         if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(sha, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(name + " checksum did not match. " + remedy);
+        verified.Remember(file.Name, file.Length, written, sha);
     }
     static void WriteText(BinaryWriter writer, string value, int maximum)
     {
@@ -145,13 +151,17 @@ internal sealed class SpeechWorker : IDisposable
     internal const string Stalled = "The speech engine stopped answering. Try again.";
     /// Progress frames received during finished-text passes.
     internal int Heartbeats { get; private set; }
-    internal async Task<(string Text, SpeechMetrics Metrics)> Transcribe(string audio, string language, string prompt, CancellationToken cancel)
+    Task<(string Text, SpeechMetrics Metrics)> IFinalWorker.Run(string audio, string language, string prompt, CancellationToken cancel, float[]? samples)
+        => Transcribe(audio, language, prompt, cancel, samples);
+    internal async Task<(string Text, SpeechMetrics Metrics)> Transcribe(string audio, string language, string prompt, CancellationToken cancel, float[]? samples = null)
     {
+        process.Refresh(); double cpuBefore = process.TotalProcessorTime.TotalMilliseconds;
         using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancel); stall.CancelAfter(StallLimit);
         var token = stall.Token;
         using var kill = token.Register(Abort);
         try {
-            await Send(writer => { writer.Write(0x31514650u); WriteText(writer, audio, 32768); WriteText(writer, language, 64); WriteText(writer, prompt, 8192); }, token);
+            if (samples != null) await Write(LiveWorkerProtocol.EncodePiece(language, prompt, samples), token);
+            else await Send(writer => { writer.Write(0x31514650u); WriteText(writer, audio, 32768); WriteText(writer, language, 64); WriteText(writer, prompt, 8192); }, token);
             uint kind;
             while ((kind = await Number(token)) == LiveWorkerProtocol.Progress) { Heartbeats++; stall.CancelAfter(StallLimit); }
             if (kind == 3) throw new IOException(await Text(token));
@@ -159,7 +169,8 @@ internal sealed class SpeechWorker : IDisposable
             string text = await Text(token);
             double recognition = await Metric(token), encode = await Metric(token), decode = await Metric(token);
             int context = checked((int)await Number(token)); token.ThrowIfCancellationRequested();
-            return (text, new(false, 0, recognition, encode, decode, context));
+            process.Refresh();
+            return (text, new(false, 0, recognition, encode, decode, context, process.TotalProcessorTime.TotalMilliseconds - cpuBefore));
         } catch (Exception error) when (error is OperationCanceledException or IOException && token.IsCancellationRequested && !cancel.IsCancellationRequested) {
             throw new SpeechWorkerLost(Stalled, error);
         } catch (Exception error) when (error is EndOfStreamException or IOException && error is not SpeechWorkerLost && !cancel.IsCancellationRequested && process.HasExited) {

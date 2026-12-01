@@ -8,17 +8,19 @@ internal sealed partial class Program
 {
     UpdateWindow? updateWindow;
     bool updateApplying;
-    internal bool CanUpdate => !quitting && !updateApplying && !operations.Busy && phase != Phase.Inserting && ClipboardLease.Pending.Count == 0;
+    internal bool CanUpdate => !quitting && !updateApplying && !operations.Busy && phase != Phase.Inserting && !ClipboardLease.Waiting;
     void OpenUpdates()
     {
         if (updateWindow != null) { updateWindow.Activate(); return; }
         updateWindow = new UpdateWindow(store.Preferences, () => CanUpdate, InstallUpdate); updateWindow.Closed += (_, _) => updateWindow = null; updateWindow.Show();
     }
-    async Task InstallUpdate(UpdateOffer offer, IProgress<double> progress, CancellationToken cancel)
+    internal async Task InstallUpdate(UpdateOffer offer, IProgress<double> progress, CancellationToken cancel)
     {
         if (!CanUpdate) throw new InvalidOperationException("Finish dictation and text insertion before updating.");
-        string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "pFlow");
-        if (!string.Equals(Path.GetFullPath(Environment.ProcessPath!), Path.Combine(installed, "pFlow.exe"), StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Install pFlow with Install.cmd once before using in-app updates.");
+        // W6: pFlow Dev never installs an update, so it can never write into the installed pFlow's folder.
+        if (!ThisCopy.Identity.InstallsUpdates || ThisCopy.Identity.InstallRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)) is not { } installed)
+            throw new InvalidOperationException(AppIdentity.DevUpdate);
+        if (!string.Equals(Path.GetFullPath(Environment.ProcessPath!), Path.Combine(installed, ThisCopy.Identity.Executable), StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Install pFlow with Install.cmd once before using in-app updates.");
         string job = Path.Combine(store.DirectoryPath, "Updates", Guid.NewGuid().ToString("N"));
         await InstallUpdateInJob(offer, progress, cancel, installed, job);
     }
@@ -49,7 +51,7 @@ internal sealed partial class Program
             cancel.ThrowIfCancellationRequested();
             Quit(); // Existing shutdown drains the worker and leaves clipboard restoration intact.
         } catch (Exception error) {
-            if (error is not OperationCanceledException) SaveUpdateError(job, stage, error);
+            if (error is not OperationCanceledException) RecordUpdateError(job, stage, error);
             try { if (Directory.Exists(job)) File.WriteAllText(Path.Combine(job, "cancel"), "cancel"); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             if (helper == null || helper.HasExited) { try { Directory.Delete(job, true); } catch (IOException) { } }
             if (error is OperationCanceledException) throw;
@@ -66,18 +68,19 @@ internal sealed partial class Program
         foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(job, "update-install.ps1"), "-Plan", planFile }) info.ArgumentList.Add(arg);
         return info;
     }
-    internal static void SaveUpdateError(string job, UpdateStage stage, Exception error)
+    /// Why an update failed, as step lines in the troubleshooting log (W5): only while the log is on, never a file
+    /// of its own (0.1.28's last-error.txt is gone), never a path (InsertionLog scrubs every line). The installer
+    /// helper's own first lines say why it could not get ready.
+    internal static void RecordUpdateError(string job, UpdateStage stage, Exception error)
     {
+        if (InsertionLog.Log is not { On: true }) return;
+        InsertionLog.Record("update failed at " + stage + ": " + PrivateLog.Reason(error) + (error.InnerException is { } inner ? " (" + PrivateLog.Reason(inner) + ")" : ""));
         try {
-            string details = $"{DateTimeOffset.UtcNow:O}\nStage: {stage}\n{error}\n";
             string helperError = Path.Combine(job, "error.txt");
-            if (File.Exists(helperError)) {
-                using var reader = new StreamReader(helperError); char[] buffer = new char[12288];
-                int count = reader.ReadBlock(buffer, 0, buffer.Length); details += new string(buffer, 0, count);
-            }
-            // One bounded local file survives cleanup; no dictation or clipboard data is logged.
-            File.WriteAllText(Path.Combine(Path.GetDirectoryName(job)!, "last-error.txt"), details[..Math.Min(details.Length, 16384)]);
-        } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (File.Exists(helperError))
+                foreach (string line in File.ReadLines(helperError).Select(line => line.Trim()).Where(line => line.Length > 0).Take(4))
+                    InsertionLog.Record("update installer: " + line[..Math.Min(line.Length, 200)]);
+        } catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { }
     }
 }
 
@@ -107,12 +110,12 @@ internal sealed class UpdateWindow : Window
         this.canInstall = canInstall; this.install = install;
         this.check = check ?? (async token => { using var client = new UpdateClient(); return await client.Check(Target, CurrentVersion, token); });
         Title = "pFlow updates"; Width = 400; Height = 260; ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(new Uri("/pFlow;component/SettingsStyles.xaml", UriKind.Relative)));
+        Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(ThisCopy.Component("SettingsStyles.xaml")));
         var body = new StackPanel { Margin = new Thickness(24) }; body.Children.Add(new TextBlock { Text = "pFlow " + CurrentVersion, FontSize = 22, FontWeight = FontWeights.SemiBold });
         message.Text = "Check GitHub for a newer release. Checks run only when you ask."; body.Children.Add(message); body.Children.Add(progress); body.Children.Add(action); Content = body;
         PeshTheme.Apply(this, preferences);
         SetResourceReference(BackgroundProperty, "PeshBackground"); SetResourceReference(ForegroundProperty, "PeshText");
-        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/pFlow;component/Assets/Pesh.ico"));
+        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(ThisCopy.Resource("Assets/Pesh.ico"));
         action.Click += async (_, _) => await Run();
         timer = new(TimeSpan.FromMilliseconds(250), System.Windows.Threading.DispatcherPriority.Background, (_, _) => action.IsEnabled = !working && (offer == null || canInstall()), Dispatcher);
         Closed += (_, _) => { timer.Stop(); cancel.Cancel(); };

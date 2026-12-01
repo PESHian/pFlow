@@ -81,10 +81,13 @@ internal static partial class Program
             editor.Text = "";
             Check("newer user edit is not overwritten", !Apply(final, final.Length, () => window.Dispatcher.Invoke(() => editor.AppendText(" User edit."))) && editor.Text == final + " User edit.");
             editor.Text = "";
-            bool blocked = false;
-            try { Apply(final, final.Length, () => throw new InvalidOperationException("Fictional focus changed.")); }
-            catch (InvalidOperationException e) when (e.Message == "Fictional focus changed.") { blocked = true; }
-            Check("focus guard blocks caret movement", blocked && editor.CaretIndex == 0);
+            // The guard trips after SetValue put the words in (S1, W9): the caret stays put and the write is not confirmed,
+            // so the caller reads the field for the outcome; the guard's exception no longer ends the take (no card for
+            // words the field already holds).
+            bool escaped = false, confirmed = true;
+            try { confirmed = Apply(final, final.Length, () => throw new InvalidOperationException("Fictional focus changed.")); }
+            catch (InvalidOperationException e) when (e.Message == "Fictional focus changed.") { escaped = true; }
+            Check("focus guard blocks caret movement; the words set stay and the field is read for the outcome", !escaped && !confirmed && editor.CaretIndex == 0 && editor.Text == final);
             Check("all caret safeguards leave clipboard unchanged", Native.GetClipboardSequenceNumber() == clipboard);
         } finally { window.Close(); }
     }

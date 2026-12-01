@@ -31,7 +31,19 @@ public sealed class DictationTemplate
     public List<ReportSection> Sections { get; set; } = [];
     public List<string>? VoiceTriggers { get; set; }
     public bool NeedsAI => Sections.Any(s => s.IncludeFullDictation != true);
-    // Migration/reference fixtures only. New users start with an empty template catalog.
+    public static DictationTemplate GeneralNotes() => new() {
+        Name = "General notes", Title = "Notes",
+        Instructions = "Organize what the speaker said. Keep their words, names, numbers and dates. Do not add facts or advice.",
+        HeadingStyle = "uppercase", BoldHeadings = true, MissingText = "None mentioned.",
+        VoiceTriggers = ["notes layout", "general notes template"],
+        Sections = [
+            new() { Title = "Summary", Instructions = "One or two short sentences on what this is about.", Summarize = true },
+            new() { Title = "Key points", Instructions = "The main points, one per line, in the speaker's words.", Bullets = true },
+            new() { Title = "Details", Instructions = "Everything the speaker said, in order.", IncludeFullDictation = true },
+            new() { Title = "Next steps", Instructions = "Only actions or to-dos the speaker stated, with who and when if they said it.", Bullets = true }
+        ]
+    };
+    // Migration/reference fixtures only.
     public static List<DictationTemplate> LegacyExamples() => new[] { "Police report", "Supplement", "Follow-up report" }.Select((name, index) => new DictationTemplate {
         Name = name, Title = index == 0 ? "Incident report" : index == 1 ? "Supplemental report" : name,
         Instructions = "Write a factual report. Preserve the speaker's perspective. Do not infer facts or include advice.",
@@ -50,6 +62,10 @@ public sealed class Preferences
 {
     public bool Enabled { get; set; } = true;
     public string ActivationKey { get; set; } = ActivationKeys.DefaultId;
+    /// The saved key pFlow moved to Right Windows on this PC (FitActivationKey), until Settings has said so once;
+    /// written to the file only while that note is pending.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? MovedActivationKey { get; set; }
     public bool CopyDictationToClipboard { get; set; }
     public bool Sounds { get; set; } = true;
     public bool Paragraphs { get; set; } = true;
@@ -64,21 +80,39 @@ public sealed class Preferences
     public string WaveBlend { get; set; } = "3DFF85";
     public string Waveform { get; set; } = "wave";
     public string Language { get; set; } = "en";
+    public string SpeechListener { get; set; } = SpeechListeners.Whisper;
     // speechModel (0.1.25's speech model choice) is gone: every take runs on Whisper small. A saved file
     // that still has it is read without it and loses it at the next save (SpeechModels.RetiredFiles).
     /// Live text choice, read once when a take starts. Same saved values as the Mac app.
     public string LiveTextMode { get; set; } = LiveTextModes.Off;
+    /// W5: Settings > Troubleshooting log, off until the person turns it on. A settings file saved before 0.1.29
+    /// has no such field and reads as off (TroubleshootingLog).
+    public bool TroubleshootingLog { get; set; }
     public int CapsulePositionVersion { get; set; }
     public double CapsuleX { get; set; } = -1;
     public double CapsuleY { get; set; } = -1;
     public List<string> DictionaryTerms { get; set; } = [];
     public List<DictionaryEntry> DictionaryReplacements { get; set; } = [];
+    [JsonIgnore] public List<string> RecognitionTerms => DictionaryTerms.Concat(DictionaryReplacements.Select(x => x.Replacement))
+        .Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     public List<DictationTemplate> Templates { get; set; } = [];
     public int TemplateCatalogVersion { get; set; }
     public Guid? ActiveTemplateId { get; set; }
+    /// The saved key on this PC, by the one rule (ActivationKeys.Refusal): a Right Alt where a keyboard layout has AltGr
+    /// becomes Right Windows, remembered in MovedActivationKey for the one line Settings shows once. True when it changed.
+    public bool FitActivationKey(bool altGr)
+    {
+        string fitted = ActivationKeys.Resolve(ActivationKey, altGr).Id;
+        if (fitted == ActivationKey) return false;
+        MovedActivationKey = ActivationKey; ActivationKey = fitted; return true;
+    }
     public void Validate()
     {
+        // A saved key the rule now refuses (one 0.1.28 learned, like Caps Lock) becomes Right Windows; Settings says
+        // so once, naming it (ActivationKeys.MovedNote). A value that names no key changes without a note.
+        string saved = ActivationKey;
         ActivationKey = ActivationKeys.Resolve(ActivationKey).Id;
+        if (ActivationKey != saved && MovedActivationKey == null && ActivationKeys.MovedNote(saved) != null) MovedActivationKey = saved;
         if (Theme is not ("dark" or "light" or "system")) Theme = "dark";
         if (Palette is not ("pesh" or "aurora" or "solar" or "custom")) Palette = "pesh";
         if (Waveform is not ("wave" or "lines")) Waveform = "wave";
@@ -88,11 +122,12 @@ public sealed class Preferences
         if (!System.Text.RegularExpressions.Regex.IsMatch(WaveBlend ?? "", "^[0-9a-fA-F]{6}$")) WaveBlend = "3DFF85";
         if (!double.IsFinite(CapsuleX) || !double.IsFinite(CapsuleY)) { CapsuleX = CapsuleY = -1; CapsulePositionVersion = 0; }
         DictionaryTerms ??= []; DictionaryReplacements ??= []; Templates ??= [];
-        if (TemplateCatalogVersion < 1) {
+        if (TemplateCatalogVersion < 2) {
             var removed = Templates.Where(DictationTemplate.IsUnchangedExample).Select(template => template.Id).ToHashSet();
             Templates.RemoveAll(template => DictationTemplate.IsUnchangedExample(template));
             if (ActiveTemplateId.HasValue && removed.Contains(ActiveTemplateId.Value) && !Templates.Any(template => template?.Id == ActiveTemplateId)) ActiveTemplateId = null;
-            TemplateCatalogVersion = 1;
+            if (!Templates.Any(template => string.Equals(template?.Name, "General notes", StringComparison.OrdinalIgnoreCase))) Templates.Add(DictationTemplate.GeneralNotes());
+            TemplateCatalogVersion = 2;
         }
         LiveTextMode = LiveTextModes.Resolve(LiveTextMode);
         Language = string.IsNullOrWhiteSpace(Language) || Language.Equals("auto", StringComparison.OrdinalIgnoreCase) ? "en" : Language.Trim().ToLowerInvariant();
@@ -122,7 +157,7 @@ public sealed class StateStore
     public StateStore(string directory)
     {
         DirectoryPath = directory; Directory.CreateDirectory(directory);
-        Preferences = Read<Preferences>("settings.json") ?? new(); bool migrate = Preferences.TemplateCatalogVersion < 1; Preferences.Validate();
+        Preferences = Read<Preferences>("settings.json") ?? new(); bool migrate = Preferences.TemplateCatalogVersion < 2; Preferences.Validate();
         History = Read<List<Transcript>>("history.json") ?? [];
         if (migrate) {
             string settings = Path.Combine(directory, "settings.json"), backup = Path.Combine(directory, "settings-before-custom-templates.json");

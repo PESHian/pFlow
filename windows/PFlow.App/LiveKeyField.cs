@@ -25,23 +25,42 @@ internal sealed class LiveKeyField : ILiveTextField
     readonly int[] runtimeId;
     readonly IntPtr window, control;
     readonly bool elevated;
+    /// W3: the field held only an empty editor's placeholder when the take began (EditorPlaceholder): it is read and
+    /// selected as an empty field would be, so the placeholder neither stops typing nor gets a space next to it.
+    readonly EditorPlaceholder.Start? emptyEditor;
     public string LineBreak => " ";
     public string Method => "keys";
     public bool AppendOnly => true;
+    static InputWatch? currentTakeWatch;
+    InputWatch? takeWatch = currentTakeWatch;
+    internal static IDisposable BeginTakeTracking() => new TakeInputScope();
+    sealed class TakeInputScope : IDisposable
+    {
+        readonly InputWatch watch;
+        public TakeInputScope() { currentTakeWatch?.Stop(); currentTakeWatch = watch = InputWatch.Start(0); }
+        public void Dispose() { watch.Stop(); if (ReferenceEquals(currentTakeWatch, watch)) currentTakeWatch = null; }
+    }
+    public bool PersonActedDuringTake() => takeWatch?.ActedSoFar() ?? true;
+    public void EndTakeTracking() => takeWatch = null;
+    string? expectedView;
+    TextSpan expectedCaret;
+    string View(string value, TextSpan? caret) => LiveSuggestion.View(value, caret is TextSpan s ? new TextSpan(s.End, 0) : null, expectedView, expectedCaret);
     public bool ReadyToWrite => !new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }.Any(key => Native.GetAsyncKeyState(key) < 0);
 
     /// Internal for the native checks of Collapse; the app makes one only through Create.
-    internal LiveKeyField(AutomationElement element, IntPtr window, IntPtr control, bool elevated) { this.element = element; runtimeId = element.GetRuntimeId(); this.window = window; this.control = control; this.elevated = elevated; }
+    internal LiveKeyField(AutomationElement element, IntPtr window, IntPtr control, bool elevated, EditorPlaceholder.Start? emptyEditor = null)
+    { this.element = element; runtimeId = element.GetRuntimeId(); this.window = window; this.control = control; this.elevated = elevated; this.emptyEditor = emptyEditor; }
 
     /// The focused field when it is a readable, editable text field in a web page in Chrome or Edge (an
     /// edit control under the page's document, so never the address bar or other browser controls) with
     /// only a caret (no selection); otherwise null with the reason.
-    internal static LiveKeyField? Create(AutomationElement element, IntPtr window, uint process, string program, out string why)
+    internal static LiveKeyField? Create(AutomationElement element, IntPtr window, uint process, string program, EditorPlaceholder.Start? emptyEditor, out string why)
     {
         try {
             var current = element.Current; IntPtr control = LiveTextField.FocusedControl(window);
             why = current.FrameworkId != "Chrome" ? "not a Chromium field (" + current.FrameworkId + ")"
                 : !Browsers.Contains(program, StringComparer.OrdinalIgnoreCase) ? "Chromium app other than Chrome or Edge"
+                : control == IntPtr.Zero ? LiveStartRetry.Settling + " (no focused window control)"
                 : !Hosts.Contains(LiveTextField.ClassName(control)) ? "focus is not in a browser window"
                 : current.IsPassword ? "password field"
                 : current.ControlType != ControlType.Edit ? "not a text field (" + current.ControlType.ProgrammaticName.Replace("ControlType.", "") + ")"
@@ -49,10 +68,11 @@ internal sealed class LiveKeyField : ILiveTextField
                 : Composing(window, control) ? "an input method that composes text is active"
                 : !element.TryGetCurrentPattern(TextPattern.Pattern, out _) ? "no text pattern" : "ok";
             if (why != "ok") return null;
-            var field = new LiveKeyField(element, window, control, LiveTextField.TargetAboveUs(process));
-            if (field.Selection() is not { Length: 0 }) { why = "text is selected or the caret is unreadable"; return null; }
+            var field = new LiveKeyField(element, window, control, LiveTextField.TargetAboveUs(process), emptyEditor);
+            var caret = field.Selection();
+            if (caret is not { Length: 0 }) { field.EndTakeTracking(); why = caret == null ? LiveStartRetry.CaretUnreadable : "text is selected"; return null; }
             return field;
-        } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { why = "field went away (" + error.GetType().Name + ")"; return null; }
+        } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { why = LiveStartRetry.WentAway + " (" + error.GetType().Name + ")"; return null; }
     }
 
     /// A web page's fields sit under its document; the browser's own controls (address bar, find bar) do not.
@@ -64,6 +84,18 @@ internal sealed class LiveKeyField : ILiveTextField
         return false;
     }
 
+    public string LineStart(int position)
+    {
+        try {
+            var document = ((TextPattern)element.GetCurrentPattern(TextPattern.Pattern)).DocumentRange;
+            var point = document.Clone();
+            point.MoveEndpointByRange(TextPatternRangeEndpoint.End, point, TextPatternRangeEndpoint.Start);
+            if (point.Move(TextUnit.Character, position) != position) return "unknown";
+            var line = point.Clone(); line.ExpandToEnclosingUnit(TextUnit.Line);
+            return point.CompareEndpoints(TextPatternRangeEndpoint.Start, line, TextPatternRangeEndpoint.Start) == 0 ? "yes" : "no";
+        } catch { return "unknown"; }
+    }
+
     public LiveFieldState State()
     {
         IntPtr front = Native.GetForegroundWindow(); Native.GetWindowThreadProcessId(front, out uint app);
@@ -71,7 +103,25 @@ internal sealed class LiveKeyField : ILiveTextField
         bool secure = false;
         try { secure = element.Current.IsPassword; } catch (Exception error) when (error is ElementNotAvailableException or COMException) { same = false; }
         string? value = same ? Value() : null;
-        return new LiveFieldState(app, same ? LiveFieldState.Target : "other", secure, !elevated, value, same && value != null ? Selection() : null);
+        var state = new LiveFieldState(app, same ? LiveFieldState.Target : "other", secure, !elevated, value, same && value != null ? Selection() : null);
+        state = emptyEditor == null ? state : EditorPlaceholder.Seen(state, emptyEditor.Text);
+        if (state.Value != null) {
+            if (expectedView == null && state.Selection is TextSpan caret) { expectedView = state.Value; expectedCaret = caret; }
+            state = state with { Value = View(state.Value, state.Selection) };
+        }
+        return state;
+    }
+
+    /// The field's text and caret as pFlow sees them (with an empty editor's placeholder set aside, W3).
+    /// `anchor`: where the suggestion view starts while pFlow's own words are selected (LiveSuggestion.SelectAnchor);
+    /// otherwise the caret that is read.
+    (string? Value, TextSpan? Selection) Shown(TextSpan? anchor = null)
+    {
+        string? value = Value(); TextSpan? selection = value == null ? null : Selection();
+        if (value == null) return (value, selection);
+        if (emptyEditor == null) return (View(value, anchor ?? selection), selection);
+        var view = EditorPlaceholder.Seen(value, selection, emptyEditor.Text);
+        return (View(view.Value, anchor ?? view.Selection), view.Selection);
     }
 
     public bool CanWriteRanges()
@@ -86,41 +136,111 @@ internal sealed class LiveKeyField : ILiveTextField
     /// Adds `text` at the caret, which must be right after pFlow's own words (`range` is empty and there).
     /// Anything else (a revision) sends no key and returns false. True once the field reads back as
     /// expected with the caret after the new text.
+    public bool LastReplaceSentKeys { get; private set; }
     public bool Replace(TextSpan range, string text)
     {
+        LastReplaceSentKeys = false;
         if (aborted || range.Length != 0 || text.Length == 0 || text.IndexOfAny(['\r', '\n']) >= 0 || !ReadyToWrite) return false;
         var state = State();
         if (state.Element != LiveFieldState.Target || state.Value is not string value || state.Selection != new TextSpan(range.Start, 0) || range.Start > value.Length) return false;
         string expected = value[..range.Start] + text + value[range.Start..];
+        expectedView = expected; expectedCaret = new TextSpan(range.Start + text.Length, 0);
         if (!SendChecked(Native.UnicodeText(text))) return false;
         var caret = new TextSpan(range.Start + text.Length, 0);
-        return Until(() => Value() == expected && Selection() == caret, 800 + 15 * text.Length);
+        // W031: the wait also ends once the page shows the new characters behind a line break of its own
+        // (LiveInlineOwnership.Landed); whether that counts is the take's rule (LiveInlineOwnership.Confirm), not this wait's.
+        string head = value[..range.Start], tail = value[range.Start..];
+        return Until(() => Shown() is var shown && shown.Value != null && (ReadBack.Shows(shown.Value, expected) != null && shown.Selection == caret
+            || LiveInlineOwnership.Landed(head, tail, text, shown.Value, shown.Selection) != null), 800 + 15 * text.Length);
     }
 
     /// An empty range: no keys, the caret is already where the last write left it; this only checks.
     /// pFlow's own words at the end of a take: selected through UI Automation (no keys) only when the field
     /// and the window are still as the key checks require and the range's text is exactly what the field
     /// shows there; then read back. Any doubt ends the selection again (Collapse) and returns false.
-    public bool Select(TextSpan range)
+    public bool Select(TextSpan range) => Select(range, false);
+    public bool Select(TextSpan range, bool requireQuiet)
     {
-        if (range.Length == 0) return Until(() => Selection() == range, 300);
+        if (range.Length == 0) return Until(() => Shown().Selection == range, 300);
         // From here to the first key of the finished text, any key or click of the person's refuses the replace.
         watch?.Stop(); watch = InputWatch.Start();
-        string? why = aborted ? "typing already stopped" : Unsafe();
+        if (requireQuiet && PersonActedDuringTake()) return false;
+        string? why = Unsafe();
         if (why != null) { Diagnostics.Recorder.Event("typing.guard", new DiagField("stopped", why), new DiagField("stage", "select own words")); return false; }
         try {
             var pattern = (TextPattern)element.GetCurrentPattern(TextPattern.Pattern); var document = pattern.DocumentRange;
-            if (Value() is not string value || range.Start + range.Length > value.Length) return false;
-            var span = document.Clone();
-            span.MoveEndpointByRange(TextPatternRangeEndpoint.End, document, TextPatternRangeEndpoint.Start);
-            if (span.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, range.Start + range.Length) != range.Start + range.Length
-                || span.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, range.Start) != range.Start) return false;
-            if (span.GetText(-1).Replace('\u00A0', ' ') != value.Substring(range.Start, range.Length)) return false;
+            if (Value() is not string raw) return false;
+            // The caret pFlow left, read before it selects: a page's suggestion sits at that caret, behind the space pFlow
+            // typed after its words, so the view hides it from there, before and after the selection (LiveSuggestion.SelectAnchor).
+            var anchor = LiveSuggestion.SelectAnchor(range, Shown().Selection);
+            // The range is in what pFlow sees; in the field it starts after an empty editor's leading placeholder (W3).
+            string seen = emptyEditor == null ? raw : EditorPlaceholder.Seen(raw, null, emptyEditor.Text).Value;
+            string value = View(seen, anchor);
+            if (range.Start + range.Length > value.Length) return false;
+            var at = emptyEditor == null ? range : EditorPlaceholder.FieldRange(range, raw, emptyEditor.Text);
+            var span = OwnRange(pattern, document, raw, at, anchor.Start - range.End);
+            if (span == null) return false;
             span.Select();
-            if (Until(() => Selection() == range && Value() == value, 500)) return true;
+            // The browser shows a selection late on some pages (Edge, paragraphs in blocks: 290 to 524 ms measured).
+            if (Until(() => Shown(anchor) is var shown && shown.Selection == range && shown.Value == value, SelectMs)) {
+                if (seen == value) return true;
+                // A suggestion was showing. Selecting the words makes the page drop it, and UI Automation shows that later
+                // still (about 0.2 s measured). Every check after this one reads the field as it is, so it must read
+                // without the suggestion first. A rewritten take must lose the hidden text; otherwise it may be one of pFlow's words.
+                bool cleared = Until(() => Value() is string now && (emptyEditor == null ? now : EditorPlaceholder.Seen(now, null, emptyEditor.Text).Value) == value, SettleMs);
+                if (!LiveSuggestion.Settled(requireQuiet, cleared ? value : seen, value)) { Collapse(); return false; }
+                if (Shown(anchor) is var settled && settled.Selection == range && settled.Value == value) return true;
+            }
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException or ArgumentException) { }
         Collapse();
         return false;
+    }
+
+    const int SelectMs = 2000, SettleMs = 1000;
+
+    /// pFlow's own words as a UI Automation range, or null. Chromium counts characters in ways that disagree around line
+    /// breaks (measured 2026-11-11, Chrome and Edge alike, six page shapes): counting forward from the start of the field
+    /// lands one early right after a <br>; FindText lands one late after a paragraph break; counting back from the caret
+    /// through pFlow's own words, which hold no line break, was right every time. A candidate is used only when it reads
+    /// back as exactly pFlow's words with exactly the field's text before them (39ddfb5's check).
+    /// `gap`: the characters between the end of the words and the caret (the space pFlow typed behind them).
+    TextPatternRange? OwnRange(TextPattern pattern, TextPatternRange document, string raw, TextSpan at, int gap)
+    {
+        string words = raw.Substring(at.Start, at.Length), head = raw[..at.Start];
+        bool Own(TextPatternRange candidate)
+        {
+            if (candidate.GetText(-1).Replace('\u00A0', ' ') != words) return false;
+            var prefix = document.Clone();
+            prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, candidate, TextPatternRangeEndpoint.Start);
+            return prefix.GetText(-1).Replace('\u00A0', ' ') == head;
+        }
+        // 1. Back from the caret.
+        var selections = pattern.GetSelection();
+        if (gap >= 0 && selections.Length == 1 && selections[0].CompareEndpoints(TextPatternRangeEndpoint.Start, selections[0], TextPatternRangeEndpoint.End) == 0) {
+            var back = selections[0].Clone(); int count = at.Length + gap;
+            if (back.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -count) == -count
+                && (gap == 0 || back.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, -gap) == -gap) && Own(back)) return back;
+        }
+        // 2. The literal text.
+        string documentText = document.GetText(-1);
+        if (documentText.Replace('\u00A0', ' ') == raw) {
+            string needle = documentText.Substring(at.Start, at.Length);
+            var search = document.Clone();
+            for (int i = 0; i <= at.Start; i++) {
+                var found = search.FindText(needle, false, false);
+                if (found == null) break;
+                if (Own(found)) return found;
+                var prefix = document.Clone();
+                prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, found, TextPatternRangeEndpoint.Start);
+                if (prefix.GetText(-1).Length >= at.Start) break;
+                search.MoveEndpointByRange(TextPatternRangeEndpoint.Start, found, TextPatternRangeEndpoint.End);
+            }
+        }
+        // 3. Forward from the start of the field (0.1.28).
+        var span = document.Clone();
+        span.MoveEndpointByRange(TextPatternRangeEndpoint.End, document, TextPatternRangeEndpoint.Start);
+        return span.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, at.Start + at.Length) == at.Start + at.Length
+            && span.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, at.Start) == at.Start && Own(span) ? span : null;
     }
 
     /// Ends any selection in the field at its end, through UI Automation (no keys), only while the field still
@@ -186,6 +306,7 @@ internal sealed class LiveKeyField : ILiveTextField
             Diagnostics.Recorder.Event("typing.guard", new DiagField("stopped", why));
             return false;
         }
+        LastReplaceSentKeys = true; // Even a partial SendInput must remain uncertain.
         return Send(inputs);
     }
 

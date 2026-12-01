@@ -154,22 +154,3 @@ internal static partial class Program
         } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 }
-
-internal static partial class Program
-{
-    /// Reports go to Downloads only when it is really local: a Downloads that is a junction or link into a
-    /// cloud folder counts as cloud (W028, review minor).
-    static void NativeReports()
-    {
-        string root = Path.Combine(Path.GetTempPath(), "pflow-reports-fictional-" + Guid.NewGuid().ToString("N"));
-        try {
-            string plainProfile = Path.Combine(root, "plain"), linkedProfile = Path.Combine(root, "linked"), cloud = Path.Combine(root, "OneDrive - Fictional", "Downloads");
-            Directory.CreateDirectory(Path.Combine(plainProfile, "Downloads")); Directory.CreateDirectory(linkedProfile); Directory.CreateDirectory(cloud);
-            var link = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + Path.Combine(linkedProfile, "Downloads") + "\" \"" + cloud + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
-            link.WaitForExit(10000);
-            Check("fixture junction made", Directory.Exists(Path.Combine(linkedProfile, "Downloads")) && new DirectoryInfo(Path.Combine(linkedProfile, "Downloads")).LinkTarget != null);
-            Check("an ordinary local Downloads is used", DiagnosticEnvironment.LocalDownloads(Path.Combine(plainProfile, "Downloads"), plainProfile));
-            Check("a Downloads junction into OneDrive counts as cloud", !DiagnosticEnvironment.LocalDownloads(Path.Combine(linkedProfile, "Downloads"), linkedProfile));
-        } finally { try { if (Directory.Exists(root)) { foreach (var d in Directory.GetDirectories(root, "*", SearchOption.AllDirectories).Where(d => new DirectoryInfo(d).LinkTarget != null)) Directory.Delete(d); Directory.Delete(root, true); } } catch (IOException) { } }
-    }
-}

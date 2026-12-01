@@ -18,9 +18,23 @@ scripts = Path(__file__).resolve().parent
 version = ET.parse(scripts.parent / 'PFlow.App/PFlow.App.csproj').findtext('.//Version')
 assert version and re.fullmatch(r'\d+\.\d+\.\d+', version)
 stage = args.output / f'pFlow-Windows-Universal-{version}-testing'
-stage.mkdir(parents=True, exist_ok=False)
 machines = {'x64': 0x8664, 'x86': 0x14c, 'arm64': 0xaa64}
-system_dlls = set('kernel32.dll advapi32.dll user32.dll ws2_32.dll bcrypt.dll ntdll.dll msvcrt.dll ucrtbase.dll shell32.dll ole32.dll oleaut32.dll shlwapi.dll version.dll crypt32.dll psapi.dll'.split())
+system_dlls = set('kernel32.dll advapi32.dll user32.dll ws2_32.dll bcrypt.dll ntdll.dll msvcrt.dll ucrtbase.dll shell32.dll ole32.dll oleaut32.dll shlwapi.dll version.dll crypt32.dll psapi.dll dbghelp.dll setupapi.dll dxgi.dll'.split())
+
+
+def build_identity(payload):
+    """'release' or 'dev': the PFlowIdentity the build wrote into the payload's app assembly (PFlow.App.csproj
+    AssemblyMetadata; PFlow.Core AppIdentity). None when there is no app assembly or it carries no mark. The mark is
+    the attribute's stored arguments: 01 00, then each string as its length and its UTF-8 bytes, then 00 00."""
+    key = b'PFlowIdentity'
+    for name in ('pFlow.dll', 'pFlowDev.dll'):
+        assembly = payload / name
+        if assembly.is_file():
+            data = assembly.read_bytes()
+            for kind in ('release', 'dev'):
+                if b'\x01\x00' + bytes([len(key)]) + key + bytes([len(kind)]) + kind.encode() + b'\x00\x00' in data:
+                    return kind
+    return None
 
 
 def sha(path):
@@ -65,13 +79,24 @@ def pe(path):
     return struct.unpack_from('<H', data, start + 4)[0], imports
 
 
+# W6: only the release is ever packaged, checked before anything is written. pFlow Dev (any build without
+# build-windows.ps1 -Release) runs beside the installed pFlow under its own names and would install a copy that
+# never registers or updates itself.
+for architecture in ('x64', 'x86', 'arm64'):
+    payload = args.artifacts / 'payloads' / ('win-' + architecture)
+    kind, dev_files = build_identity(payload), any(payload.glob('pFlowDev*'))
+    if kind != 'release' or dev_files:
+        what = 'pFlow Dev, a test build' if kind == 'dev' or dev_files else 'not a marked release build'
+        raise SystemExit(f'payloads/win-{architecture} is {what}; build it with scripts/build-windows.ps1 -Release. Nothing was packaged.')
+stage.mkdir(parents=True, exist_ok=False)
+
 for architecture, machine in machines.items():
     source = args.artifacts / 'payloads' / ('win-' + architecture)
     dest = stage / 'payloads' / source.name
     shutil.copytree(source, dest)
     required = ['pFlow.exe', 'engine/whisper-cli.exe', 'engine/pflow-whisper.exe']
     if architecture == 'x64':
-        required.append('engine/pflow-whisper-avx2.exe')  # chosen at run time on processors with AVX2 (SpeechEngine.Choose)
+        required.extend(['engine/pflow-whisper-avx.exe', 'engine/pflow-whisper-avx2.exe', 'engine/pflow-whisper-vulkan.exe'])  # chosen at run time on processors with AVX2 (SpeechEngine.Choose)
     for name in required:
         assert pe(dest / name)[0] == machine, name
     for name in ('install-windows.ps1', 'WindowsArchitecture.ps1'):
@@ -90,7 +115,7 @@ for architecture, machine in machines.items():
         companion.unlink()
     if architecture == 'x86':
         assert not (dest / 'text-engine').exists()
-    for directory in ('engine', 'text-engine'):
+    for directory in ('engine', 'text-engine', 'parakeet-engine'):
         folder = dest / directory
         if not folder.exists():
             continue
@@ -98,10 +123,17 @@ for architecture, machine in machines.items():
         for path in folder.iterdir():
             if path.suffix.lower() not in ('.dll', '.exe'):
                 continue
+            if directory == 'parakeet-engine' and path.name.lower() not in ('pflow-parakeet.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll'):
+                continue
             actual, imports = pe(path)
             assert actual == machine, path.name
             for dependency in imports:
-                assert dependency in system_dlls or dependency.startswith(('api-ms-win-', 'ext-ms-win-')) or dependency in available, (path.name, dependency)
+                # Only the optional GPU process imports the driver loader. A missing loader falls back to CPU.
+                optional_vulkan = path.name == 'pflow-whisper-vulkan.exe' and dependency == 'vulkan-1.dll'
+                assert optional_vulkan or dependency in system_dlls or dependency.startswith(('api-ms-win-', 'ext-ms-win-')) or dependency in available, (path.name, dependency)
+    if architecture in ('x64', 'arm64'):
+        assert (dest / 'parakeet-engine/pflow-parakeet.exe').is_file()
+        assert (dest / 'parakeet-engine/sherpa-onnx-c-api.dll').is_file()
     for name in ('pFlow.dll', 'PFlow.Core.dll'):
         assert sha(dest / name) == sha(source / name), 'Do not change tested application assemblies'
 
@@ -113,6 +145,16 @@ assert sha(model) == '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fff
 live_model = stage / 'shared/models/ggml-base-q5_1.bin'
 assert live_model.stat().st_size == 59707625
 assert sha(live_model) == '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898'
+# The runtime and all four model files are pinned in the same catalog the app verifies.
+model_catalog = (scripts.parent / 'PFlow.Core/ParakeetModel.cs').read_text()
+for name, digest, size in re.findall(r'new\("[^"]+", "([^"]+)", "([a-f0-9]{64})", (\d+)\)', model_catalog):
+    asset = stage / 'shared/models/parakeet-v3-int8' / name
+    assert asset.stat().st_size == int(size) and sha(asset) == digest, name
+for arch, key in [('x64', 'X64'), ('arm64', 'Arm64')]:
+    catalog = (scripts.parent / 'PFlow.Core/ParakeetRuntime.cs').read_text().split('"' + key + '" => [')[1].split('],')[0]
+    for name, digest, size in re.findall(r'new\("[^"]+", "([^"]+)", "([a-f0-9]{64})", (\d+)\)', catalog):
+        asset = stage / ('payloads/win-' + arch) / 'parakeet-engine' / name
+        assert asset.stat().st_size == int(size) and sha(asset) == digest, name
 for name in ('Install.cmd', 'install-universal.ps1', 'WindowsArchitecture.ps1'):
     shutil.copyfile(scripts / name, stage / name)
 shutil.copyfile(scripts.parent / 'INSTALLATION.txt', stage / 'INSTALLATION.txt')

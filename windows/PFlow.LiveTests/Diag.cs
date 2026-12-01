@@ -8,24 +8,30 @@ using PFlow.Core;
 using PFlow.Windows;
 
 // W027: Type-mode takes as Program runs them, with the diagnostic recorder listening.
-// --diag-takes   one take into Notepad and one into a warm Edge field; the saved report is read back
-//                and scanned (no fixture words, no paths, no account name).
+// --diag-takes   with the troubleshooting log on (W5): one take into Notepad and one into a warm Edge field; the
+//                file "Save log…" writes is read back and scanned (no fixture words, no paths, no account name),
+//                then the switch goes off: the files and the recorder's takes are gone, again after ~3 s.
 // --chrome-live  live typing in Edge (cold and warm: contenteditable body, textarea, input; password)
 //                and Chrome (body): live writes, time to first write, final text exactly once.
-// --report-button  Settings → Troubleshooting: the real button pressed through UI Automation, light and dark at
-//                420 and 900 px: the file lands on the Desktop, Explorer opens on it, the line under the button names it.
+// --troubleshooting  Settings > Troubleshooting (W5), light and dark at 420 and 900 px: off by default with no
+//                "Save log…"; the switch toggled through UI Automation turns the log on (a step line lands, Save log
+//                shows) and off (the files go at once and after the second delete). Renders of both states.
 // --slow-live    the "too slow here" rule on a starved worker: Notepad takes with the speech worker held
 //                to fewer cores (PFLOW_SLOW_CORES, e.g. "6,2,1").
 internal static partial class Program
 {
-    static bool diagTakesOnly, chromeLiveOnly, slowLiveOnly, reportButtonOnly, chromeGuardOnly, chromeReplaceOnly;
+    static bool diagTakesOnly, chromeLiveOnly, slowLiveOnly, troubleshootingOnly, chromeGuardOnly, chromeReplaceOnly;
     static readonly string[] FixtureWords = ["Saturday", "market", "square", "stalls", "honey", "pottery", "Ellis", "fountain", "samples", "plum", "bakery", "cousin", "Ruth", "jars", "Morgan", "tomato", "storm", "folding", "shed"];
 
     sealed class TypeResult
     {
+        /// W11: how long the take's first capture took (ms).
+        public double CaptureMs = -1;
         public int Writes, Matched; public double FirstWriteMs = -1;
         public List<LiveStop> Stops = []; public string Status = "", Final = "", FieldWhy = "", Section = "";
         public string? Refused; public bool Typed, LateBegin; public TakeReport Report = new();
+        // W029: a W4b look started typing; the card showed words (or its plain line) by the one rule, first at; its note; the Copy card.
+        public bool LookBegin, Card; public double CardWordsMs = -1; public string CardNote = "";
     }
 
     /// One Type-mode take as Program runs it: BeginTake, capture, typing begins before any pFlow window
@@ -34,11 +40,14 @@ internal static partial class Program
     /// `mode` Off: the same take with no live words (Program starts no live typing then).
     static async Task<TypeResult> TypeTake(string name, string audio, Whisper whisper, StateStore store, LocalTextModel textModel, LivePreview preview, Capsule capsule, IntPtr owner, string directory, string? expectApp = null, string mode = LiveTextModes.TypeInApp)
     {
+        using var takeInput = LiveKeyField.BeginTakeTracking();
         var result = new TypeResult(); var recorder = Diagnostics.Recorder;
         // Program hides the card when a take ends; an Off take after a Type take starts with it hidden.
         if (mode == LiveTextModes.Off) preview.Clear();
         recorder.BeginTake(new DiagField("trigger", "hold"), new DiagField("key", store.Preferences.ActivationKey), new DiagField("liveText", mode));
+        var captureClock = Stopwatch.StartNew();
         var target = InsertionTarget.Capture();
+        result.CaptureMs = captureClock.Elapsed.TotalMilliseconds;
         // Never a window the check does not own: the take stops before anything is typed if focus is elsewhere.
         if (expectApp != null && !string.Equals(target.ApplicationName, expectApp, StringComparison.OrdinalIgnoreCase)) {
             recorder.EndTake(new DiagField("result", "wrong window"));
@@ -46,60 +55,110 @@ internal static partial class Program
         }
         InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + (target.CanInsert ? " insertable" : " not insertable: " + target.Refusal) + " live=" + LiveTextModes.TypeInApp);
         var slot = new LiveInlineSlot(); string session = name; bool typing = false;
+        // W029 W10: where Program would show this take's live words (the one rule, LiveWordsPlace).
+        var place = new LiveWordsPlace(); place.Begin(0); bool lookFor = false; int startLook = 0; var first = target; string lastText = "";
         if (mode == LiveTextModes.TypeInApp) {
             var field = target.LiveField(out string why); result.FieldWhy = why;
             if (field == null) recorder.Event("typing.field", new DiagField("result", "none"), new DiagField("why", why));
-            var refused = slot.Begin(session, field);
+            var refused = slot.Begin(session, field, out string detail);
             typing = refused == null; result.Refused = refused?.ToString();
-            if (refused != null) InsertionLog.Record("live typing not started: " + refused);
+            if (refused != null) {
+                lookFor = !NoLooks && !target.Placeholder && LiveStartRetry.Looks(field == null ? why : detail, target.RuntimeId);
+                InsertionLog.Record("live typing not started: " + refused + (lookFor ? "; looking again at 300 and 800 ms" : ""));
+                place.Refused(refused.Value, lookFor || target.Placeholder);
+            }
         }
         recorder.Event("capture.detail", DiagnosticEnvironment.Take(target));
         var clock = Stopwatch.StartNew(); int look = 0; int[] looks = [300, 1000, 2500, 5500];
+        void Shown(LiveRecognizer? live)
+        {
+            if (mode != LiveTextModes.TypeInApp) return;
+            long now = clock.ElapsedMilliseconds;
+            if (result.Report.FailedAtMs >= 0 && place.LiveStopNote == null) place.RecognitionStopped("Live words stopped");
+            if (result.Report.TooSlowAtMs >= 0 && place.LiveStopNote == null) place.RecognitionStopped(LiveTake.TooSlowNote);
+            bool cardUp = place.Shows(mode, true, typing, now);
+            if (cardUp) preview.Reveal(capsule.Handle); else preview.Conceal();
+            if (result.CardWordsMs < 0 && cardUp && (lastText.Trim().Length > 0 || place.LiveStopNote != null)) { result.CardWordsMs = now; result.CardNote = place.Note(true, typing) ?? target.TypingNote; }
+        }
         async Task During(TakeReport report, LiveRecognizer? live)
         {
             await Task.CompletedTask;
+            result.Report = report; Shown(live);
+            // W4b: two more looks at the same spot, as Program.RetryTyping.
+            if (lookFor && !typing && startLook < LiveStartRetry.LooksMs.Length && clock.ElapsedMilliseconds >= LiveStartRetry.LooksMs[startLook]) {
+                int at = LiveStartRetry.LooksMs[startLook++];
+                string? why;
+                try {
+                    var spot = InsertionTarget.Capture();
+                    // The harness gives no input of its own between key down and the look (Program asks InputWatch).
+                    if (!LiveStartRetry.Adopts(first.SameSpot(spot), personActed: false)) { InsertionLog.Record($"live typing look at {at} ms: not the same field"); lookFor = false; place.LooksOver(); return; }
+                    if (spot.CanInsert) target = spot;
+                    var field = spot.LiveField(out why);
+                    var refusedAgain = slot.Begin(session, field, out string detail);
+                    if (refusedAgain == null) {
+                        typing = true; result.LookBegin = true; lookFor = false; place.LooksOver();
+                        InsertionLog.Record($"live typing look at {at} ms: typing started");
+                        if (lastText.Length > 0 && slot.Reconcile(session, lastText) is LiveStop stop) { result.Stops.Add(stop); place.TypingStopped(stop); }
+                        return;
+                    }
+                    why = field == null ? why : detail;
+                } catch (Exception error) when (error is ElementNotAvailableException or System.Runtime.InteropServices.COMException) { why = LiveStartRetry.WentAway; }
+                catch (InvalidOperationException error) { why = error.Message; }
+                InsertionLog.Record($"live typing look at {at} ms: not started ({why})");
+                if (!LiveStartRetry.CanPass(why) || startLook >= LiveStartRetry.LooksMs.Length) { lookFor = false; place.LooksOver(); }
+                return;
+            }
             if (!target.Placeholder || look >= looks.Length || clock.ElapsedMilliseconds < looks[look]) return;
             int wait = looks[look++];
             InsertionTarget again;
             try { again = InsertionTarget.Capture(); }
-            catch (InvalidOperationException error) { InsertionLog.Record("take: capture again refused: " + InsertionLog.Reason(error)); look = looks.Length; return; }
-            if (!target.SameWindow(again)) { InsertionLog.Record("take: focus left the window; placeholder kept"); look = looks.Length; return; }
+            catch (InvalidOperationException error) { InsertionLog.Record("take: capture again refused: " + InsertionLog.Reason(error)); look = looks.Length; place.LooksOver(); return; }
+            if (!target.SameWindow(again)) { InsertionLog.Record("take: focus left the window; placeholder kept"); look = looks.Length; place.LooksOver(); return; }
             if (again.CanInsert && !again.Placeholder) {
                 target = again; InsertionLog.Record("take: field readable after " + wait + " ms: " + again.Kind); look = looks.Length;
                 if (typing || mode != LiveTextModes.TypeInApp) return;
                 var late = again.LiveField(out string lateWhy);
-                if (late == null) { recorder.Event("typing.field", new DiagField("result", "none"), new DiagField("stage", "field readable during the take"), new DiagField("why", lateWhy)); return; }
+                if (late == null) { recorder.Event("typing.field", new DiagField("result", "none"), new DiagField("stage", "field readable during the take"), new DiagField("why", lateWhy)); place.LooksOver(); return; }
                 var lateRefused = slot.Begin(session, late);
-                if (lateRefused != null) { InsertionLog.Record("live typing not started: " + lateRefused); return; }
-                typing = true; result.LateBegin = true;
+                if (lateRefused != null) { InsertionLog.Record("live typing not started: " + lateRefused); place.LooksOver(); return; }
+                typing = true; result.LateBegin = true; place.LooksOver();
             } else InsertionLog.Record("take: still the placeholder after " + wait + " ms");
+            if (look >= looks.Length) place.LooksOver();
         }
         result.Report = await FeedTake(name, audio, mode, false, whisper, store, preview, capsule, During,
-            typed: text => { if (typing && slot.Reconcile(session, text) is LiveStop stop) { result.Stops.Add(stop); InsertionLog.Record("live: " + LiveInlineText.StoppedNote(stop)); } });
+            typed: (text, committed) => {
+                lastText = text;
+                if (typing && slot.ReconcileCommitted(session, text, committed) is LiveStop stop) { result.Stops.Add(stop); place.TypingStopped(stop); InsertionLog.Record("live: " + LiveInlineText.StoppedNote(stop)); }
+                else if (typing) place.Held(slot.HeldBack(session), clock.ElapsedMilliseconds);
+                Shown(null);
+            }, showCard: false);
         result.Typed = typing && slot.Typed(session);
         InsertionLog.Record("live: windows=" + result.Report.Windows + " typed=" + result.Typed);
         string wav = Path.Combine(directory, name + ".wav"); File.Copy(Path.Combine(root, audio), wav, true);
+        // W11, as Program.Finish: LibreOffice's look at the start could not finish: one more look now, at the same spot.
+        target = target.AtTakeEnd();
         var timing = new Dictionary<string, double>();
         var pipeline = new DictationPipeline(store, whisper, textModel) { Timing = (key, ms) => timing[key] = ms };
         var final = Stopwatch.StartNew();
         DictationPipeline.Result run;
         try {
             run = await pipeline.Run(wav, result.Report.AudioMs / 1000, target, directory, owner, (_, _) => { }, CancellationToken.None, result.Report.LiveWords,
-                typing ? new LiveTyping(text => slot.Finalize(session, text), () => slot.Typed(session), () => slot.Cancel(session), () => slot.Collapse(session), () => slot.Selection(session)) : null);
+                typing ? new LiveTyping(text => slot.Finalize(session, text), () => slot.Typed(session), () => slot.Cancel(session), () => slot.Collapse(session), () => slot.Selection(session)) : null, result.Report.FinishedPieces);
         } catch (RecognitionFailure error) {
             // As Program.Finish does: the take failed; the recorder says so.
             InsertionLog.Record("take failed: " + InsertionLog.Reason(error));
             recorder.EndTake(new DiagField("result", "failed"), new DiagField("reason", PrivateLog.Reason(error)));
             result.Status = "failed: " + error.Message; result.Report.FinalMs = final.Elapsed.TotalMilliseconds;
-            string failed = recorder.Report([]); result.Section = failed[failed.LastIndexOf("\n[take ", StringComparison.Ordinal)..];
+            string failed = recorder.Recent(); result.Section = failed[failed.LastIndexOf("\n[take ", StringComparison.Ordinal)..];
             return result;
         }
         result.Report.FinalMs = final.Elapsed.TotalMilliseconds;
-        result.Status = run.Status; result.Final = store.History.Count > 0 ? store.History[0].Text : "";
+        preview.Clear();
+        result.Status = run.Status; result.Final = store.History.Count > 0 ? store.History[0].Text : ""; result.Card = run.Prompt != null;
         InsertionLog.Record("take done: " + (result.Report.AudioMs / 1000).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, status=" + run.Status);
         recorder.EndTake([new DiagField("result", run.Status), .. timing.Select(t => new DiagField(t.Key, t.Value))]);
         // The take's own lines in the recorder: live writes, how many read back right, the first one's time.
-        string report = recorder.Report([]); result.Section = report[report.LastIndexOf("\n[take ", StringComparison.Ordinal)..];
+        string report = recorder.Recent(); result.Section = report[report.LastIndexOf("\n[take ", StringComparison.Ordinal)..];
         foreach (string line in result.Section.Split('\n').Where(l => l.Contains(" typing.write stage=live "))) {
             result.Writes++;
             if (line.Contains("readBackMatches=yes")) { result.Matched++; if (result.FirstWriteMs < 0) result.FirstWriteMs = double.Parse(line[1..line.IndexOf(" ms", StringComparison.Ordinal)]); }
@@ -113,20 +172,54 @@ internal static partial class Program
     /// the page with the caret at the end; the title mirrors the field (a password box: its length only).
     static async Task<(Process Process, IntPtr Window, string Name, string Html)> OpenPage(string browser, string variant, string prefix, bool accessible = false)
     {
+        // Each fresh Chromium profile causes a failed Windows sign-in on this VM.
+        // Keep launches below its ten-attempt / ten-minute lockout threshold, across runs.
+        string launchStamp = Path.Combine(root, "fixture-browser-launch.utc");
+        if (File.Exists(launchStamp) && DateTime.TryParse(File.ReadAllText(launchStamp), null, System.Globalization.DateTimeStyles.RoundtripKind, out var lastLaunch)) {
+            int spacing = int.TryParse(Environment.GetEnvironmentVariable("PFLOW_FIXTURE_LAUNCH_SPACING_SECONDS"), out int configured) && configured >= 0 ? configured : 76;
+            var wait = lastLaunch.AddSeconds(spacing) - DateTime.UtcNow;
+            if (wait > TimeSpan.Zero) { Console.WriteLine($"Fixture launch spacing: {wait.TotalSeconds:0} seconds"); await Task.Delay(wait); }
+        }
+        File.WriteAllText(launchStamp, DateTime.UtcNow.ToString("O"));
         string name = "pflow-fictional-live-" + variant + "-" + Guid.NewGuid().ToString("N");
         string html = Path.Combine(root, name + ".html");
         string field = variant switch {
+            "mail" or "mail-r1" or "mail-rewrite" or "mail-late" or "gmail-new" or "gmail-reply" or "gmail-mid" or "gmail-p" or "gmail-newline" => "<div id=nest><div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional mail body'>" + (variant switch {
+                    // Fictional webmail bodies, with each line in a separate block.
+                    "gmail-new" => "<div>Fictional greeting,</div><div><br></div><div id=line><br></div><div><br></div><div id=sig>Fictional signature.</div>",
+                    "gmail-reply" => "<div id=line><br></div><div><br></div><div>On a fictional day, a fictional person wrote:</div><blockquote><div>Fictional quoted line one.</div><div>Fictional quoted line two.</div></blockquote>",
+                    "gmail-mid" => "<div>Fictional first paragraph.</div><div id=lineend>Fictional second paragraph.</div><div><br></div><div id=sig>Fictional signature.</div>",
+                    "gmail-p" => "<p>Fictional first paragraph.</p><p id=line><br></p><p id=sig>Fictional signature.</p>",
+                    "gmail-newline" => "<div>Fictional greeting,</div><div id=line><br></div>",
+                    _ => prefix + "<br><div id=sig>Fictional signature.</div>" }) + "</div></div>"
+                + "<script>var body=document.getElementById('b'),nest=document.getElementById('nest');for(var i=0;i<60;i++){var d=document.createElement('div');nest.parentNode.insertBefore(d,nest);d.appendChild(nest);nest=d;}"
+                + "for(var i=0;i<5000;i++){var n=document.createElement('span');n.hidden=true;n.textContent='fictional';document.body.appendChild(n);}"
+                + "var suggestion,removing=false;function unghost(){var g=document.getElementById('ghost');if(g){removing=true;g.remove();removing=false;}}"
+                + "document.addEventListener('selectionchange',function(){var g=document.getElementById('ghost'),s=getSelection();if(!g||removing||!s.rangeCount)return;var r=document.createRange();r.setStartBefore(g);r.collapse(true);if(!s.isCollapsed||s.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START,r)!==0)unghost();});"
+                + "body.addEventListener('input',function(){if(" + (Environment.GetEnvironmentVariable("PFLOW_CONSULT_NOGHOST") == "1" ? "true" : "false") + ")return;clearTimeout(suggestion);suggestion=setTimeout(function(){var s=getSelection();if(!s.rangeCount||!s.isCollapsed)return;var r=s.getRangeAt(0).cloneRange();if(!body.contains(r.startContainer))return;unghost();var g=document.createElement('span');g.id='ghost';g.contentEditable='false';g.style.color='gray';g.textContent='fictional suggestion';r.insertNode(g);r.setStartBefore(g);r.collapse(true);s.removeAllRanges();s.addRange(r);},400);});"
+                + "setInterval(function(){var end=performance.now()+30;while(performance.now()<end){}},100);"
+                + (Environment.GetEnvironmentVariable("PFLOW_CONSULT_STALL") == "1" ? "var stalled=false;body.addEventListener('beforeinput',function(e){if(stalled||e.inputType!=='insertText')return;stalled=true;var start=performance.now();while(performance.now()-start<3000){}body.dataset.stallMs=String(Math.floor(performance.now()-start));});" : "")
+                + (variant == "mail-r1" ? "var rewritten=false;body.addEventListener('input',function(e){if(rewritten||e.inputType!=='insertText')return;setTimeout(function(){var s=getSelection(),n=s.anchorNode;if(!n||n.nodeType!==3||n.textContent.indexOf('" + (Environment.GetEnvironmentVariable("PFLOW_R1_P7") == "1" ? "the on" : "lunchtime tomorrow") + "')<0)return;rewritten=true;n.textContent=n.textContent.replace('" + (Environment.GetEnvironmentVariable("PFLOW_R1_P7") == "1" ? "the on','to day on" : "lunchtime tomorrow','lunch time tomorrow") + "');var r=document.createRange();r.setStart(n,n.textContent.indexOf('" + (Environment.GetEnvironmentVariable("PFLOW_R1_P7") == "1" ? " on" : " tomorrow") + "'));r.collapse(true);s.removeAllRanges();s.addRange(r);mirror();},20);});" : "")
+                + (variant == "mail-rewrite" ? "var rewritten=false;body.addEventListener('input',function(e){if(rewritten||e.inputType!=='insertText')return;setTimeout(function(){var s=getSelection();if(!s.rangeCount||!s.isCollapsed)return;var n=s.anchorNode;if(n.nodeType!==3||n.textContent.length<12)return;var at=s.anchorOffset,oldLength=n.length;n.textContent=n.textContent.replace(/[a-zA-Z]{4,}/,function(w){rewritten=true;return 'harbour';});var r=document.createRange();r.setStart(n,Math.min(at+n.length-oldLength,n.length));r.collapse(true);s.removeAllRanges();s.addRange(r);},20);});" : "")
+                + (variant == "mail-late" ? "var replaying=false;body.addEventListener('beforeinput',function(e){if(replaying||e.inputType!=='insertText')return;e.preventDefault();var t=e.data||'';setTimeout(function(){unghost();replaying=true;document.execCommand('insertText',false,t);replaying=false;},5000);});" : "")
+                + "</script>",
             "password" => "<input id=b type=password aria-label='Fictional secret'>",
             "textarea" => "<textarea id=b aria-label='Fictional area' rows=6 cols=60>" + prefix + "</textarea>",
             "input" => "<input id=b type=text aria-label='Fictional line' size=80 value='" + prefix + "'>",
+            // W029: an app that shows every write 1.5 s after it was made (each input is held back, then replayed in order).
+            "late" => "<div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional body'>" + prefix + "</div>"
+                + "<script>var replaying=false;document.getElementById('b').addEventListener('beforeinput',function(e){if(replaying)return;e.preventDefault();"
+                + "var t=e.inputType==='insertParagraph'||e.inputType==='insertLineBreak'?'\\n':(e.data!=null?e.data:(e.dataTransfer?e.dataTransfer.getData('text/plain'):''));"
+                + "setTimeout(function(){replaying=true;var b=document.getElementById('b');b.focus();document.execCommand('insertText',false,t);replaying=false;b.dispatchEvent(new Event('input'));},1500);});</script>",
+            "part9blocked" => "<div id=b contenteditable=true role=textbox aria-label='Fictional blocked field'>" + prefix + "</div><script>document.addEventListener('keydown',function(e){if(e.key==='F9'){var t=Date.now();while(Date.now()-t<2000){};document.getElementById('b').dataset.stallMs=Date.now()-t;mirror();}});</script>",
             "guard" or "slow" => "<div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional body'>" + prefix + "</div><input id=p type=password aria-label='Fictional secret'>"
                 + (variant == "slow" ? "<script>var n=0;document.getElementById('b').addEventListener('beforeinput',function(){if(++n>20){var t=Date.now();while(Date.now()-t<400){}}});</script>" : ""),
             _ => "<div id=b contenteditable=true role=textbox aria-multiline=true aria-label='Fictional body'>" + prefix + "</div>"
         };
         File.WriteAllText(html, "<!doctype html><meta charset=utf-8><title>" + name + "</title><style>body{font:16px sans-serif;margin:24px}[contenteditable]{min-height:120px;border:1px solid #888;padding:8px}</style>"
             + "<p>Fictional compose</p>" + field
-            + "<script>var b=document.getElementById('b');function mirror(){var t=b.type==='password'?('len:'+b.value.length):(b.value!==undefined?b.value:b.innerText);var p=document.getElementById('p');document.title='" + name + " | '+t.replace(/\\s+/g,' ')+(p?' | pw len:'+p.value.length:'');}"
-            + "function end(){b.focus();if(b.setSelectionRange){b.setSelectionRange(b.value.length,b.value.length);}else{var r=document.createRange();r.selectNodeContents(b);r.collapse(false);var s=getSelection();s.removeAllRanges();s.addRange(r);}}"
+            + "<script>var b=document.getElementById('b');function mirror(){var t=b.type==='password'?('len:'+b.value.length):(b.value!==undefined?b.value:b.innerText);var p=document.getElementById('p');document.title='" + name + " | '+t.replace(/\\s+/g,' ')+(p?' | pw len:'+p.value.length:'')+(b.dataset.stallMs?' | stallMs:'+b.dataset.stallMs:'');}"
+            + "function end(){b.focus();if(b.setSelectionRange){b.setSelectionRange(b.value.length,b.value.length);}else{var r=document.createRange();r.selectNodeContents(b);var sig=document.getElementById('sig'),line=document.getElementById('line'),lineend=document.getElementById('lineend');if(line){r.setStart(line,0);r.collapse(true);}else if(lineend){r.selectNodeContents(lineend);r.collapse(false);}else if(sig){r.setEndBefore(sig);r.collapse(false);}else r.collapse(false);var s=getSelection();s.removeAllRanges();s.addRange(r);}}"
             + "b.addEventListener('input',mirror);var pw=document.getElementById('p');if(pw)pw.addEventListener('input',mirror);window.addEventListener('load',function(){end();mirror();});</script>");
         string path = browser == "chrome" ? @"C:\Program Files\Google\Chrome\Application\chrome.exe"
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe");
@@ -239,7 +332,8 @@ internal static partial class Program
             string prefix = "Fictional prefix.";
             string[] audios = ["medium-1.wav", "medium-2.wav", "medium-3.wav", "medium-4.wav", "medium-5.wav"];
             int turn = 0;
-            foreach (var (browser, variant) in new[] { ("edge", "body"), ("edge", "textarea"), ("edge", "input"), ("chrome", "body"), ("chrome", "textarea"), ("chrome", "input") })
+            foreach (var (browser, variant) in new[] { ("edge", "body"), ("edge", "textarea"), ("edge", "input"), ("chrome", "body"), ("chrome", "textarea"), ("chrome", "input") }
+                .Where(pair => PickMail("PFLOW_CONSULT_BROWSERS", "chrome,edge").Contains(pair.Item1) && PickMail("PFLOW_CONSULT_VARIANTS", "body,textarea,input").Contains(pair.Item2)))
                 for (int open = 0; open < 5; open++) {
                     var page = await OpenPage(browser, variant, prefix);
                     try {
@@ -276,6 +370,8 @@ internal static partial class Program
     static async Task DiagTakes()
     {
         var rig = Rig("diag");
+        // W5: the takes run with the troubleshooting log on, in the rig's own fictional data folder.
+        var log = TroubleshootingLog.Start(rig.Directory, true, Diagnostics.Recorder); InsertionLog.Log = log;
         string? notepadName = null; AutomationElement? notepad = null;
         try {
             await rig.Whisper.Prewarm();
@@ -301,19 +397,33 @@ internal static partial class Program
                 var e = await TypeTake("diag-edge", "medium-1.wav", rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "msedge");
                 Console.WriteLine($"DIAG edge: writes={e.Writes} matched={e.Matched} firstWrite={e.FirstWriteMs:F0}ms late={e.LateBegin} stops={string.Join(",", e.Stops)} status=[{e.Status}]");
             } finally { await ClosePage("edge", page); }
-            // The report as the button builds it, saved next to the harness (the button saves to the Desktop).
-            string report = Diagnostics.Recorder.Report(DiagnosticEnvironment.Collect(rig.Whisper, rig.Store, rig.Store.Preferences.ActivationKey));
-            string saved = Path.Combine(root, "diag-report-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant() + ".txt"); File.WriteAllText(saved, report);
-            Console.WriteLine("DIAG report " + report.Length + " chars, " + report.Split('\n').Length + " lines");
+            // W5: the file "Save log…" writes (the dialog's path stands in), saved next to the harness.
+            string saved = Path.Combine(root, "diag-log-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant() + ".txt");
+            TroubleshootingSave.ShowInExplorer = false;
+            Console.WriteLine("DIAG save: " + TroubleshootingSave.Write(saved, log, rig.Whisper, rig.Store, rig.Store.Preferences.ActivationKey));
+            string report = File.ReadAllText(saved);
+            Console.WriteLine("DIAG log file " + report.Length + " chars, " + report.Split('\n').Length + " lines, log lines " + log.Lines().Count);
             foreach (string line in report.Split('\n').Where(l => Regex.IsMatch(l, @"^(cpu|engine|model|pflow|windows|power|settings)\.|take\.start|typing\.(begin|field|stop|final)|capture\.detail|live\.(stop|tooSlow)|worker\.start")).Take(40)) Console.WriteLine("DIAG> " + line.TrimEnd());
             foreach (string line in report.Split('\n').Where(l => l.Contains(" live.window ") || l.Contains(" typing.write ")).Take(6)) Console.WriteLine("DIAG> " + line.TrimEnd());
-            Check("the report has the environment, both takes, live windows and typing writes",
-                report.Contains("cpu.name:") && report.Contains("model.liveReady:") && Regex.Matches(report, @"\[take \d+").Count == 2 && report.Contains(" live.window ") && report.Contains(" typing.write ") && report.Contains(" worker.start "));
+            Check("the saved log has the PC's facts (the old report's), the log lines, both takes, live windows and typing writes",
+                report.StartsWith("pFlow troubleshooting log", StringComparison.Ordinal) && report.Contains("pflow.version:") && report.Contains("windows.build:") && report.Contains("settings.liveText:")
+                && report.Contains("cpu.name:") && report.Contains("memory:") && report.Contains("monitors:") && report.Contains("keyboard.layouts:") && report.Contains("model.liveReady:")
+                && report.Contains("pflow.installedIn:") && report.Contains("pflow.uptimeMinutes:") && report.IndexOf("cpu.name:", StringComparison.Ordinal) < report.IndexOf("[log]", StringComparison.Ordinal)
+                && report.Contains("[log]") && log.Lines().Count > 0 && Regex.Matches(report, @"\[take \d+").Count == 2 && report.Contains(" live.window ") && report.Contains(" typing.write ") && report.Contains(" worker.start "));
             string user = Environment.UserName, machine = Environment.MachineName;
-            Check("the report holds no fixture word, path, account or computer name",
-                !FixtureWords.Any(word => Regex.IsMatch(report, @"\b" + word + @"\b", RegexOptions.IgnoreCase)) && !report.Contains(@":\") && !report.Contains(@"\Users")
+            int fixtureHits = FixtureWords.Count(word => Regex.IsMatch(report, @"\b" + word + @"\b", RegexOptions.IgnoreCase));
+            Console.WriteLine($"DIAG grep: fixture words {fixtureHits}, drive paths {Regex.Matches(report, @"[A-Za-z]:\\").Count}");
+            Check("the saved log holds no fixture word, path, account or computer name",
+                fixtureHits == 0 && !report.Contains(@":\") && !report.Contains(@"\Users")
                 && !Regex.IsMatch(report, @"\b" + Regex.Escape(user) + @"\b") && !report.Contains(machine, StringComparison.OrdinalIgnoreCase) && !report.Contains("pflow-fictional"));
+            // Off: the files and the recorder's takes go at once, and the files again ~3 s later.
+            var again = log.Switch(false);
+            Check("off deletes the log files and the recorder's takes at once", !Directory.Exists(log.Folder) && Diagnostics.Recorder.TakeCount == 0 && Diagnostics.Recorder.Chars == 0);
+            InsertionLog.Record("diag: a fictional late step line while off");
+            await again;
+            Check("nothing is written while off, and nothing is left after the second delete", !Directory.Exists(log.Folder) && Diagnostics.Recorder.TakeCount == 0);
         } finally {
+            InsertionLog.Log = null; TroubleshootingSave.ShowInExplorer = true;
             if (notepad != null && notepadName != null) await CloseOurNotepadTab(notepad, notepadName);
             rig.Preview.Close(); rig.Capsule.Close(); rig.Owner.Dispose(); await rig.Whisper.DisposeAsync(); try { Directory.Delete(rig.Directory, true); } catch (IOException) { }
         }
@@ -380,7 +490,7 @@ internal static partial class Program
                         string before = Shown();
                         slot.Reconcile(take, "harbor lights"); slot.Reconcile(take, "harbor lights glow");
                         await Task.Delay(200);
-                        if (Flat(Shown()) == Flat(before)) Console.WriteLine($"GUARD {take}: nothing typed; last guard: {Diagnostics.Recorder.Report([]).Split('\n').LastOrDefault(l => l.Contains("typing.guard") || l.Contains("typing.stop"))?.Trim()}");
+                        if (Flat(Shown()) == Flat(before)) Console.WriteLine($"GUARD {take}: nothing typed; last guard: {Diagnostics.Recorder.Recent().Split('\n').LastOrDefault(l => l.Contains("typing.guard") || l.Contains("typing.stop"))?.Trim()}");
                         Check($"{take}: the first settled words are typed", Flat(Shown()) == Flat(before + " harbor lights") || Flat(Shown()) == Flat(before + "harbor lights"));
                         return (slot, Shown());
                     }
@@ -397,6 +507,17 @@ internal static partial class Program
                             && (added.Length == spoken.Length || spoken[added.Length] == ' '));
                         Check("slow read-back: nothing more is typed for the take", slot.Reconcile("slow", "harbor lights glow over the quiet water tonight again and again") == null && Flat(Shown()) == after);
                         continue;
+                    }
+                    {
+                        var (slot, before) = await Begin("rewrite-person-tag");
+                        Native.Send(Native.Key(0x10));
+                        for (int i = 0; i < "harbor lights".Length; i++) Native.Send(Native.Key(0x25, extended: true), Native.Key(0x25, true, true));
+                        Native.Send(Native.Key(0x10, true)); Native.Send(Native.UnicodeText("harbour lights"));
+                        await Task.Delay(300);
+                        Native.Send(PersonKey(0x10), PersonKey(0x10, true)); await Task.Delay(200);
+                        string unchanged = Shown();
+                        Check("tagged person key during rewritten take refuses landing", slot.Finalize("rewrite-person-tag", "Harbor lights glow tonight.").Result == LiveFinal.Left
+                            && Flat(unchanged) == Flat(before[..^"harbor lights".Length] + "harbour lights") && Shown() == unchanged && Selected().Length == 0);
                     }
                     // 1. Another window comes to the front just before the key batch.
                     {
@@ -496,7 +617,7 @@ internal static partial class Program
                     }
                     // Fix round 2: the person clicks, or Shift+clicks, in the field right after pFlow selected its words (at once,
                     // and 50 ms later). Chrome's UI Automation can still report pFlow's selection then, so only the person-input
-                    // watch can see it. The harness's own input is marked as the person's (InputWatch.CountedTag).
+                    // watch can see it. The harness's own input is marked as the person's (PersonTag).
                     // -1: at the worst moment, after the last read of the field and before the last checks (InsertionTarget.BeforeReady),
                     // when Chrome has not even drawn the click yet, so no read of the selection could show it.
                     foreach (var (take, shift, after) in new[] { ("replace-click", false, 0), ("replace-shift-click", true, 50), ("replace-click-last", false, -1), ("replace-shift-click-last", true, -1) }) {
@@ -504,8 +625,7 @@ internal static partial class Program
                         var target = InsertionTarget.Capture();
                         var box = Find("Fictional body").Current.BoundingRectangle;
                         GetPhysicalCursorPos(out var previous); SetPhysicalCursorPos((int)(box.Left + 6), (int)(box.Top + box.Height / 2));
-                        InputWatch.CountedTag = PersonTag;
-                        string status, readBack = "?"; long clickMs, answerMs; LiveFinal final;
+                        string status, readBack = "?"; long clickMs, answerMs, dispatchMs = -1; LiveFinal final;
                         try {
                             (final, _) = slot.Finalize(take, "Harbor lights glow tonight.");
                             var clock = Stopwatch.StartNew(); long at = -1;
@@ -514,17 +634,17 @@ internal static partial class Program
                                 if (after > 0) Thread.Sleep(after);
                                 Native.Send(person); at = clock.ElapsedMilliseconds;
                                 readBack = Selected();
-                            } else InsertionTarget.BeforeReady = () => { if (at < 0) { Native.Send(person); at = clock.ElapsedMilliseconds; } };
+                            } else InsertionTarget.BeforeReady = () => { if (at < 0) { var dispatch = Stopwatch.StartNew(); Native.Send(person); dispatchMs = dispatch.ElapsedMilliseconds; at = clock.ElapsedMilliseconds; } };
                             clickMs = after >= 0 ? at : 0;
                             try { status = await target.InsertOverSelection("Harbor lights glow tonight.", slot.Selection(take)!, IntPtr.Zero, false, CancellationToken.None); } catch (InvalidOperationException error) { status = error.Message; }
                             answerMs = clock.ElapsedMilliseconds; if (after < 0) clickMs = at;
-                        } finally { InputWatch.CountedTag = 0; InsertionTarget.BeforeReady = null; SetPhysicalCursorPos(previous.X, previous.Y); }
+                        } finally { InsertionTarget.BeforeReady = null; SetPhysicalCursorPos(previous.X, previous.Y); }
                         await Task.Delay(600);
                         string settled = Selected();
                         bool collapsed = slot.Collapse(take); await Task.Delay(300);
-                        Console.WriteLine($"GUARD {take}: final={final} person at +{clickMs} ms, UI Automation selection then=[{readBack.Replace(' ', '_')}] 600 ms later=[{settled.Replace(' ', '_')}], insert answered at +{answerMs} ms status=[{status}] collapsed={collapsed} shown=[{Flat(Shown())}]");
+                        Console.WriteLine($"GUARD {take}: final={final} person at +{clickMs} ms, dispatch {dispatchMs} ms, UI Automation selection then=[{readBack.Replace(' ', '_')}] 600 ms later=[{settled.Replace(' ', '_')}], insert answered at +{answerMs} ms status=[{status}] collapsed={collapsed} shown=[{Flat(Shown())}]");
                         Check($"{take}: the person's {(shift ? "Shift+click" : "click")} {(after >= 0 ? after + " ms after pFlow's selection" : "right before pFlow's last checks")}: nothing typed over it, live words left ({status})",
-                            final == LiveFinal.Replace && clickMs is >= 0 and <= 100 && status.StartsWith("The field changed", StringComparison.Ordinal) && Shown() == before);
+                            final == LiveFinal.Replace && (after >= 0 ? clickMs is >= 0 and <= 100 : clickMs >= 0 && dispatchMs is >= 0 and <= 100) && status.StartsWith("The field changed", StringComparison.Ordinal) && Shown() == before);
                     }
                     {
                         // A password box on the page takes focus between the selection and the write.
@@ -568,7 +688,7 @@ internal static partial class Program
                         try { secret.SetFocus(); } catch (InvalidOperationException) { } await Task.Delay(300); Native.Send(Native.UnicodeText("Z")); await Task.Delay(500);
                         bool probe = Title(page.Window).Contains("pw len:1"); if (probe) { Native.Send(Native.Key(0x08), Native.Key(0x08, true)); await Task.Delay(300); }
                         Console.WriteLine($"GUARD password probe: a key sent to the focused password box lands there={probe}");
-                        Console.WriteLine($"GUARD password: guard=[{Diagnostics.Recorder.Report([]).Split('\n').LastOrDefault(l => l.Contains("typing.guard"))?.Trim()}]");
+                        Console.WriteLine($"GUARD password: guard=[{Diagnostics.Recorder.Recent().Split('\n').LastOrDefault(l => l.Contains("typing.guard"))?.Trim()}]");
                         Console.WriteLine($"GUARD password: focused before the batch={secretFocused} title tail=[{Title(page.Window)[^10..]}] stop={stop}");
                         Check($"a password box focused mid-take: it gets no key, typing stops ({stop})", secretFocused && untouched && stop != null && Shown() == before);
                         Check("positive control: a key sent to the focused password box does land there", probe);
@@ -610,7 +730,7 @@ internal static partial class Program
         } finally { LiveKeyField.Enabled = wasEnabled; await CloseOurNotepadTab(notepad, noteName); try { Directory.Delete(directory, true); } catch (IOException) { } }
     }
     /// The live checks' stand-in for the person: input marked with this tag counts as the person's in InputWatch.
-    const nuint PersonTag = 0x50464C57;
+    const nuint PersonTag = Native.PersonInputTag;
     static Native.Input PersonKey(ushort key, bool up = false) => new() { Type = 1, Data = new() { Keyboard = new() { Vk = key, Flags = up ? Native.KEYEVENTF_KEYUP : 0, Extra = PersonTag } } };
     static Native.Input PersonMouse(uint flags) => new() { Type = 0, Data = new() { Mouse = new() { Flags = flags, Extra = PersonTag } } };
     /// `part` is empty or the first whole words of `spoken` (never half a word).
@@ -619,22 +739,16 @@ internal static partial class Program
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
     [DllImport("user32.dll")] static extern bool UnloadKeyboardLayout(IntPtr layout);
 
-    static async Task ReportButton()
+    static async Task Troubleshooting()
     {
-        string directory = Path.Combine(root, "report-button-fictional-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory);
-        var (desktop, place) = DiagnosticEnvironment.ReportFolder();
-        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        Console.WriteLine($"REPORT folder: {place}");
-        Check("reports go to the ordinary local Downloads folder or pFlow's own Reports folder", place == "pFlow's Reports folder" || DiagnosticEnvironment.LocalDownloads(desktop, profile));
-        Check("Downloads under OneDrive, Dropbox, a network share or moved elsewhere is not used", !DiagnosticEnvironment.LocalDownloads(Path.Combine(profile, "OneDrive", "Downloads"), profile)
-            && !DiagnosticEnvironment.LocalDownloads(@"\\fictional-server\share\Downloads", profile) && !DiagnosticEnvironment.LocalDownloads(@"D:\Elsewhere\Downloads", profile)
-            && !DiagnosticEnvironment.LocalDownloads(Path.Combine(profile, "Dropbox", "Downloads"), profile));
-        Directory.CreateDirectory(desktop);
-        var explorersBefore = Explorers();
+        string directory = Path.Combine(root, "troubleshooting-fictional-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory);
         try {
             foreach (string theme in new[] { "light", "dark" })
             foreach (double width in new[] { 420.0, 900.0 }) {
-                var store = new StateStore(directory); store.Preferences.Theme = theme; store.Preferences.LiveTextMode = LiveTextModes.TypeInApp;
+                string tag = $"{theme} {width:F0}: ";
+                var store = new StateStore(directory); store.Preferences.Theme = theme; store.Preferences.TroubleshootingLog = false; store.SavePreferences();
+                var recorder = new DiagnosticRecorder { Compact = InsertionLog.Append }; Diagnostics.Recorder = recorder;
+                var log = TroubleshootingLog.Start(directory, false, recorder); InsertionLog.Log = log;
                 var whisper = new Whisper(directory, PackageAssets);
                 using var hook = new KeyboardHook(_ => { }) { Enabled = false };
                 var settings = new SettingsWindow(store, whisper, new LocalTextModel(directory, PackageAssets), hook, () => { }, () => false) { Width = width, Height = 760 };
@@ -644,41 +758,26 @@ internal static partial class Program
                     var heading = Descendants<System.Windows.Controls.TextBlock>(settings).First(t => t.Text == "TROUBLESHOOTING");
                     page.ScrollToVerticalOffset(page.VerticalOffset + heading.TranslatePoint(new System.Windows.Point(0, 0), page).Y - 12); settings.UpdateLayout(); await Task.Delay(300);
                     var window = AutomationElement.FromHandle(new WindowInteropHelper(settings).Handle);
-                    var button = window.FindFirst(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button), new PropertyCondition(AutomationElement.NameProperty, DiagnosticReport.ButtonLabel)));
-                    Check($"{theme} {width:F0}: the button is there for UI Automation", button != null);
-                    var files = Directory.GetFiles(desktop, "pFlow diagnostic report *.txt").ToHashSet();
-                    ((InvokePattern)button!.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-                    string? saved = null;
-                    for (int i = 0; i < 50 && saved == null; i++) { await Task.Delay(100); saved = Directory.GetFiles(desktop, "pFlow diagnostic report *.txt").FirstOrDefault(f => !files.Contains(f)); }
-                    await Task.Delay(500);
-                    var status = Descendants<System.Windows.Controls.TextBlock>(settings).FirstOrDefault(t => t.Text.StartsWith("Saved in " + place + ": ", StringComparison.Ordinal));
-                    Check($"{theme} {width:F0}: the report file is in {place} with the expected name, and the line under the button names it",
-                        saved != null && File.Exists(saved) && Regex.IsMatch(Path.GetFileName(saved), @"^pFlow diagnostic report \d{4}-\d{2}-\d{2} \d{6}\.txt$")
-                        && status != null && status.IsVisible && status.Text.EndsWith(Path.GetFileName(saved), StringComparison.Ordinal)
-                        && Descendants<System.Windows.Controls.TextBlock>(settings).Any(t => t.Text == DiagnosticReport.Explanation && t.Text.Contains(place)));
-                    string report = File.ReadAllText(saved!);
-                    Console.WriteLine($"REPORT checks: cpu={report.Contains("cpu.name:")} live={report.Contains("settings.liveText: type")} drive={report.Contains(@":\")} user[{Environment.UserName}]={Regex.IsMatch(report, @"\b" + Regex.Escape(Environment.UserName) + @"\b")} machine={report.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase)}");
-                    Check($"{theme} {width:F0}: the saved report has the PC's facts and nothing private ({report.Length} chars)", report.Contains("cpu.name:") && report.Contains("settings.liveText: type")
-                        && !report.Contains(@":\") && !Regex.IsMatch(report, @"\b" + Regex.Escape(Environment.UserName) + @"\b") && !report.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase));
-                    if (theme == "light" && width == 420) File.Copy(saved!, Path.Combine(root, "report-button-sample.txt"), true);
-                    File.Delete(saved!);
-                    ShootWindow(settings, Path.Combine(root, $"troubleshooting-clicked-{theme}-{width:F0}.png"), theme == "light");
-                } finally { settings.Close(); await whisper.DisposeAsync(); }
+                    var toggle = window.FindFirst(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox), new PropertyCondition(AutomationElement.NameProperty, TroubleshootingSave.Title)));
+                    bool SaveShown() => Descendants<System.Windows.Controls.Button>(settings).Any(b => b.Content as string == TroubleshootingSave.ButtonLabel && b.IsVisible);
+                    bool NoteSays(bool on) => Descendants<System.Windows.Controls.TextBlock>(settings).Any(t => t.Text == TroubleshootingSave.Note(on) && t.IsVisible);
+                    Check(tag + "off by default: the switch is there and off, its note says so, no Save log button, no log folder",
+                        toggle != null && ((TogglePattern)toggle.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState == ToggleState.Off && NoteSays(false) && !SaveShown() && !Directory.Exists(log.Folder));
+                    ShootWindow(settings, Path.Combine(root, $"troubleshooting-off-{theme}-{width:F0}.png"), theme == "light");
+                    ((TogglePattern)toggle!.GetCurrentPattern(TogglePattern.Pattern)).Toggle(); settings.UpdateLayout(); await Task.Delay(300);
+                    InsertionLog.Record("take: app=notepad field=Edit/Edit/Win32 insertable live=off copy=False (a fictional step line)");
+                    Check(tag + "on: saved in settings.json, a step line lands in Logs\\pFlow.log, the note changes, Save log shows",
+                        store.Preferences.TroubleshootingLog && File.ReadAllText(Path.Combine(directory, "settings.json")).Contains("\"troubleshootingLog\": true")
+                        && log.Lines().Count == 1 && NoteSays(true) && SaveShown());
+                    ShootWindow(settings, Path.Combine(root, $"troubleshooting-on-{theme}-{width:F0}.png"), theme == "light");
+                    ((TogglePattern)toggle.GetCurrentPattern(TogglePattern.Pattern)).Toggle(); settings.UpdateLayout(); await Task.Delay(300);
+                    Check(tag + "off again: the log files and the recorder's takes are gone at once, Save log hidden", !Directory.Exists(log.Folder) && recorder.Chars == 0 && !SaveShown() && !store.Preferences.TroubleshootingLog);
+                    await Task.Delay(TroubleshootingLog.ClearAgainAfter + TimeSpan.FromMilliseconds(500));
+                    Check(tag + "still gone after the second delete", !Directory.Exists(log.Folder));
+                } finally { settings.Close(); await whisper.DisposeAsync(); InsertionLog.Log = null; }
             }
-            // The File Explorer windows the button opened on the reports are closed again.
-            var opened = Explorers().Except(explorersBefore).ToList();
-            Console.WriteLine($"REPORT explorer windows opened: {opened.Count}");
-            foreach (var window in opened) PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero);
         } finally { try { Directory.Delete(directory, true); } catch (IOException) { } }
     }
-    static HashSet<IntPtr> Explorers()
-    {
-        var found = new HashSet<IntPtr>();
-        EnumWindows((window, _) => { if (LiveTextField.ClassName(window) == "CabinetWClass") found.Add(window); return true; }, IntPtr.Zero);
-        return found;
-    }
-    delegate bool EnumProc(IntPtr window, IntPtr data);
-    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr data);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
     static void ShootWindow(System.Windows.Window window, string path, bool light)
     {

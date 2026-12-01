@@ -48,6 +48,28 @@ internal static partial class Program
             Check("blocked replay cannot type an unmodified shortcut letter", blockedReplay.ProcessKey(new Native.HookKey { Vk = 0x43 }, true, 4010));
             Check("blocked replay suppresses its unmatched modifier release", blockedReplay.ProcessKey(new Native.HookKey { Vk = 0xA3 }, false, 4100));
         }
+        {
+            var queued = new List<TriggerAction>();
+            using var reset = new KeyboardHook(queued.Add, "f9", _ => {}, _ => false);
+            reset.ProcessKey(new Native.HookKey { Vk = 0x78 }, true, 5000);
+            reset.Reset(); Drain();
+            Check("reset discards an already queued start", queued.Count == 0);
+            reset.ProcessKey(new Native.HookKey { Vk = 0x78 }, false, 5100); Drain();
+            Check("reset consumes the stale press release", queued.Count == 0);
+        }
+        {
+            bool unlocked = false;
+            KeyboardHook? reentrant = null;
+            using var replay = new KeyboardHook(_ => {}, "rightControl", _ => {
+                // InputWatch runs on a different hook thread while SendInput waits.
+                var read = Task.Run(() => reentrant!.IsActivationKey(new Native.HookKey { Vk = 0xA3 }));
+                unlocked = read.Wait(200) && read.Result;
+            }, _ => false);
+            reentrant = replay;
+            replay.ProcessKey(new Native.HookKey { Vk = 0xA3 }, true, 6000);
+            replay.ProcessKey(new Native.HookKey { Vk = 0x43 }, true, 6050); Drain();
+            Check("replay permits InputWatch activation lookup", unlocked);
+        }
         hook.Enabled = false;
         string directory = Path.Combine(Path.GetTempPath(), "pflow-hotkey-ui-fictional-" + Guid.NewGuid().ToString("N"));
         var store = new StateStore(directory); bool busy = false;

@@ -53,6 +53,15 @@ internal static class HotkeyChecks
                 router.SetEnabled(true);
                 Check(choice.Name + " Left Windows remains ordinary", Event(0x5B, true, 10000) == default && Event(0x5B, false, 10100) == default);
             }
+            // AltGr sends the layout's Left Ctrl first, marked with scan 0x21D: with Left Ctrl chosen it is not the key.
+            var left = new ActivationRouter("leftControl");
+            KeyRoute Left(uint key, bool down, long time, uint scan, bool extended = false) => left.Process(key, down, false, time, NoneHeld, scan, extended);
+            Check("AltGr's own Left Ctrl (scan 0x21D) passes untouched with Left Ctrl chosen", Left(0xA2, true, 1000, 0x21D) == default && left.CanRebind);
+            Check("the Right Alt that follows passes too: no take, no cancel, no replay", Left(0xA5, true, 1000, 0x38, true) == default);
+            Check("both AltGr releases pass", Left(0xA5, false, 1100, 0x38, true) == default && Left(0xA2, false, 1100, 0x21D) == default && left.CanRebind);
+            Check("a real Left Ctrl alone still starts and stops", Left(0xA2, true, 2000, 0x1D) == new KeyRoute(TriggerAction.Start, true) && Left(0xA2, false, 2400, 0x1D) == new KeyRoute(TriggerAction.Stop, true));
+            var dictating = new ActivationRouter(ActivationKeys.DefaultId); dictating.Process(0x5C, true, false, 3000, NoneHeld, 0x5C, true);
+            Check("AltGr's own Left Ctrl is not another key during a take either", dictating.Process(0xA2, true, false, 3100, NoneHeld, 0x21D) == default);
             var control = new ActivationRouter("rightControl");
             Check("selected Right Ctrl does not block itself", control.Process(0xA3, true, false, 1000, key => key == 0xA3).Action == TriggerAction.Start);
             bool rejected = false; try { control.Select("f9"); } catch (InvalidOperationException) { rejected = true; }

@@ -25,6 +25,14 @@ public sealed record OwnedWords(int Start, string Text)
         if (Start < 0 || Start + Text.Length > fieldText.Length) return "the field is shorter than pFlow's words";
         return Plain(fieldText.Substring(Start, Text.Length)) == Plain(Text) ? null : "the selected text is not pFlow's words";
     }
+    /// As above, in a field that began as an empty editor's placeholder (W3): the field and its selection as pFlow
+    /// sees them (EditorPlaceholder.Seen), the coordinates its live words were typed and selected in.
+    public string? Mismatch(string fieldText, int selectionStart, int selectionLength, EditorPlaceholder.Start? emptyEditor)
+    {
+        if (emptyEditor == null) return Mismatch(fieldText, selectionStart, selectionLength);
+        var view = EditorPlaceholder.Seen(fieldText, new TextSpan(selectionStart, selectionLength), emptyEditor.Text);
+        return Mismatch(view.Value, view.Selection!.Value.Start, view.Selection.Value.Length);
+    }
     static string Plain(string text) => text.Replace(' ', ' ');
 }
 
@@ -60,16 +68,17 @@ public static class NoTypePlaces
 }
 
 /// What pFlow found out about the focused field of an app UI Automation cannot read, and the one decision
-/// over it (WeakField). MSAA role and state are the raw numbers.
+/// over it (WeakField). MSAA role and state are the raw numbers. `ByCaret`: the object was found by its caret in
+/// LibreOffice's only document while no object said FOCUSED (LibreOfficeField.Find), standing in for FOCUSED.
 public readonly record struct WeakFacts(bool Chromium, bool UiaPassword, bool MsaaFound, bool MsaaChild, int Role, int State, bool Scintilla, bool ScintillaReadOnly,
-    bool AccessibleText, bool UiaEditable, int Selections);
+    bool AccessibleText, bool UiaEditable, int Selections, bool ByCaret = false);
 
 public enum WeakKind { Accessible, Scintilla, PasteOnly }
 
 public static class WeakFieldRule
 {
     public const int RoleText = 42, RoleDocument = 15;
-    public const string InChromium = "a Chromium window";
+    public const string InChromium = "a Chromium window", TooSlow = "the app took too long to answer";
     public const int StateUnavailable = 0x1, StateFocused = 0x4, StateReadOnly = 0x40, StateFocusable = 0x100000, StateProtected = 0x20000000;
 
     /// Password (refuse the take), a kind pFlow can write to, or null with the reason. Never in a Chromium
@@ -82,7 +91,7 @@ public static class WeakFieldRule
         if (f.Selections > 1) return (null, false, "more than one caret or selection");
         bool usable = (f.State & (StateUnavailable | StateReadOnly)) == 0;
         if (f.Scintilla) return f.ScintillaReadOnly ? (null, false, "Scintilla: read-only") : (WeakKind.Scintilla, false, "ok");
-        if (f.MsaaFound && !f.MsaaChild && (f.State & StateFocused) != 0 && usable && f.AccessibleText) return (WeakKind.Accessible, false, "ok");
+        if (f.MsaaFound && !f.MsaaChild && ((f.State & StateFocused) != 0 || f.ByCaret) && usable && f.AccessibleText) return (WeakKind.Accessible, false, "ok");
         bool msaaEditable = f.MsaaFound && f.Role is RoleText or RoleDocument && (f.State & (StateFocused | StateFocusable)) == (StateFocused | StateFocusable) && usable;
         if (msaaEditable || f.UiaEditable) return (WeakKind.PasteOnly, false, "ok");
         return (null, false, "not an editable field (MSAA role " + f.Role + ", state 0x" + f.State.ToString("x") + ")");

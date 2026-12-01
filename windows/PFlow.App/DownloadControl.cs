@@ -21,7 +21,7 @@ internal sealed class DownloadControl : StackPanel
     /// The rule, by state. `note` is the failure's reason, or a line to show beside the Download button.
     public static Look Describe(DownloadState state, long total, long received, string? note) => state switch {
         DownloadState.Downloading => new(null, true, true, $"Downloading… {FileSize.Describe(received)} of {FileSize.Describe(total)}"),
-        DownloadState.Installed => new(null, false, false, $"Downloaded · {FileSize.Describe(total)}"),
+        DownloadState.Installed => new(null, false, false, $"Downloaded · {FileSize.Describe(total)} · works offline"),
         DownloadState.Failed => new($"Download ({FileSize.Describe(total)})", false, false, note ?? "The download did not finish."),
         _ => new($"Download ({FileSize.Describe(total)})", false, false, note ?? ""),
     };

@@ -89,8 +89,9 @@ public static class StartNotice
 /// the version current by starting the installed copy.
 public static class UninstallEntry
 {
-    public const string KeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\pFlow by Pesh";
-    public const string DisplayName = "pFlow by Pesh", Publisher = "Pesh", UninstallSwitch = "--uninstall";
+    /// The installed release's row and name (AppIdentity.Release); pFlow Dev never writes one.
+    public static readonly string KeyPath = AppIdentity.Release.UninstallKey!, DisplayName = AppIdentity.Release.DisplayName;
+    public const string Publisher = "Pesh", UninstallSwitch = "--uninstall";
 
     public static IReadOnlyDictionary<string, object> Values(string executable, string installRoot, Version version, long installedBytes, DateTimeOffset installed) => new Dictionary<string, object> {
         ["DisplayName"] = DisplayName,
@@ -108,9 +109,12 @@ public static class UninstallEntry
 
     /// Folders in Programs that belong to pFlow: the install, a staged install,
     /// and the previous/failed copies the installer keeps beside it.
-    public static bool OwnsFolder(string name) =>
-        name.Equals("pFlow", StringComparison.OrdinalIgnoreCase) || name.Equals("pFlow.new", StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith("pFlow.previous-", StringComparison.OrdinalIgnoreCase) || name.StartsWith("pFlow.failed-", StringComparison.OrdinalIgnoreCase);
+    public static bool OwnsFolder(string name)
+    {
+        string folder = AppIdentity.Release.InstallFolder!;
+        return name.Equals(folder, StringComparison.OrdinalIgnoreCase) || name.Equals(folder + ".new", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith(folder + ".previous-", StringComparison.OrdinalIgnoreCase) || name.StartsWith(folder + ".failed-", StringComparison.OrdinalIgnoreCase);
+    }
 
     public const string ConfirmQuestion = "Remove pFlow from this PC?";
     public const string KeepDataQuestion = "Keep your settings and History? (Yes keeps them for a later install; No deletes them.)";

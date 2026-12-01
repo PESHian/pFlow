@@ -1,70 +1,14 @@
 namespace PFlow.Windows;
 
-/// The whole-recording recognition failed; the message is the one shown to the person.
-internal sealed class RecognitionFailure(string message, Exception? inner) : IOException(message, inner);
-
 // One path for a stopped microphone recording and the native fictional-audio fixture.
-internal sealed class DictationPipeline(StateStore store, Whisper whisper, LocalTextModel textModel)
+internal sealed partial class DictationPipeline(StateStore store, Whisper whisper, LocalTextModel textModel)
 {
-    internal Action<string, double>? Timing { get; init; }
-    async Task<T> Measure<T>(string name, Func<Task<T>> action)
-    {
-        var clock = Stopwatch.StartNew();
-        try { return await action(); } finally { Timing?.Invoke(name, clock.Elapsed.TotalMilliseconds); }
-    }
-    internal const string CopyFailed = "Inserted, but it could not be copied to the clipboard. Copy it from History.";
-    /// `Prompt` carries the words for pFlow's "couldn't type this" card, with the
-    /// reason line, whenever the words did not go into the app (one rule: InsertionPrompt.Offer).
-    internal readonly record struct Result(string Status, string? Notice, (string Text, string Reason)? Prompt = null);
-    internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, bool ReportUnavailable);
-    internal async Task<Prepared> Prepare(string audio, double seconds, string folder, Action<Phase, string?> state, CancellationToken cancel)
-    {
-        state(Phase.Processing, "Transcribing");
-        string raw;
-        using (var transcription = CancellationTokenSource.CreateLinkedTokenSource(cancel)) {
-            // The worker reports progress about once a second and SpeechWorker ends one that goes
-            // quiet (StallLimit), so a slow processor is never cut off while it is still working.
-            // This outer limit only bounds the whole wait: ten times the recording plus two minutes.
-            transcription.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(seconds * 10 + 120, 120, 3600)));
-            try { raw = await Measure("recognitionMs", () => whisper.Transcribe(audio, store.Preferences.Language, store.Preferences.DictionaryTerms, transcription.Token)); }
-            catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new RecognitionFailure("Transcription took too long. Try a shorter recording.", null); }
-            catch (Exception error) when (error is not OperationCanceledException) { throw new RecognitionFailure(error.Message, error); }
-        }
-        return await Shape(raw, folder, state, cancel);
-    }
-    /// Dictionary, cleanup (the rule-based one: fillers, capitals and spacing), paragraphs and
-    /// templates, once, on the whole take's words. The local text model only sorts sentences into a
-    /// report template's sections; it never rewrites dictation.
-    internal async Task<Prepared> Shape(string raw, string folder, Action<Phase, string?> state, CancellationToken cancel)
-    {
-        var preferences = store.Preferences;
-        string text = TextProcessing.Replace(raw, preferences.DictionaryReplacements);
-        bool localReady = preferences.UseLocalAI && textModel.FilesPresent;
-        var spoken = localReady ? TemplateCommand.Parse(text, preferences.Templates) : null;
-        if (spoken != null && !string.IsNullOrWhiteSpace(spoken.Text)) text = spoken.Text;
-        if (preferences.Cleanup) text = TextProcessing.RemoveFillers(text, preferences.DictionaryTerms, preferences.Language);
-        if (preferences.Paragraphs) text = TextProcessing.Paragraphs(text);
-        var template = spoken?.Template ?? preferences.Templates.FirstOrDefault(x => x.Id == preferences.ActiveTemplateId);
-        bool unavailable = template?.NeedsAI == true;
-        string? rtf = null;
-        if (template != null && localReady && template.NeedsAI) {
-            state(Phase.Processing, "Formatting");
-            using var formatting = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-            formatting.CancelAfter(TimeSpan.FromSeconds(30));
-            try {
-                var report = await Measure("reportMs", () => textModel.Report(text, template, folder, formatting.Token));
-                if (report != null) { text = report.Value.Text; rtf = report.Value.Rtf; unavailable = false; }
-            } catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { }
-        }
-        else if (template != null && !template.NeedsAI) { var formatted = RichText.Render(text, template); text = formatted.Text; rtf = formatted.Rtf; }
-        cancel.ThrowIfCancellationRequested();
-        return new Prepared(text, rtf, TextProcessing.WordCount(raw), unavailable);
-    }
     internal async Task<Result> Run(string audio, double seconds, IInsertionTarget originalTarget, string folder,
-        IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, string? liveWords = null, LiveTyping? typing = null)
+        IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, string? liveWords = null, LiveTyping? typing = null, Func<CancellationToken, Task<string?>>? pieces = null)
     {
+        using var capture = ClipboardLease.BeginCapture(store.Preferences.CopyDictationToClipboard || originalTarget is not InsertionTarget || !originalTarget.CanInsert);
         Prepared prepared;
-        try { prepared = await Prepare(audio, seconds, folder, state, cancel); }
+        try { prepared = await Prepare(audio, seconds, folder, state, cancel, pieces); }
         catch (RecognitionFailure error) when (LiveTake.Recoverable(liveWords) is { } kept) {
             // Recognition of the whole take failed after live words appeared: keep them, say so, type nothing more.
             bool typed = typing?.Typed() == true;
@@ -72,14 +16,14 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
             store.Add(new Transcript(Guid.NewGuid(), kept, DateTimeOffset.Now, seconds, "Windows default microphone", TextProcessing.WordCount(kept),
                 originalTarget.ApplicationName, originalTarget.ApplicationId, status));
             state(Phase.Failed, status);
-            return new Result(status, status + " " + error.Message, InsertionPrompt.Offer(kept, status, typed));
+            return new Result(status, status + " " + error.Message, Card(kept, status, typed));
         }
-        return await Deliver(prepared, seconds, originalTarget, owner, state, cancel, typing);
+        return await Deliver(prepared, seconds, originalTarget, owner, state, cancel, typing, capture);
     }
     /// Saves one History entry and puts the finished text in once: over the
     /// words typed live when this take typed any, otherwise the normal way.
     internal async Task<Result> Deliver(Prepared prepared, double seconds, IInsertionTarget originalTarget,
-        IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, LiveTyping? typing = null)
+        IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, LiveTyping? typing = null, ClipboardCapture<ClipboardLease>? capture = null)
     {
         cancel.ThrowIfCancellationRequested();
         var preferences = store.Preferences;
@@ -90,10 +34,21 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
         var history = Stopwatch.StartNew(); store.Add(entry); Timing?.Invoke("historySaveMs", history.Elapsed.TotalMilliseconds);
         if (originalTarget.CanInsert) state(Phase.Inserting, null);
         string? result = null; bool kept = false;
+        using var localCapture = capture == null ? ClipboardLease.BeginCapture(preferences.CopyDictationToClipboard || originalTarget is not InsertionTarget || !originalTarget.CanInsert) : null;
+        using var readyClipboard = originalTarget is InsertionTarget target && target.CanInsert
+            ? await ClipboardLease.Ready(owner, preferences.CopyDictationToClipboard, target.CanType(text), capture ?? localCapture, cancel) : null;
+        if (originalTarget is InsertionTarget real && real.CanInsert) {
+            real.ClipboardPrepared = true; real.PreparedClipboard = readyClipboard;
+            if (ClipboardCapture<ClipboardLease>.Choose(preferences.CopyDictationToClipboard, readyClipboard != null, real.CanType(text)) == ClipboardCapture<ClipboardLease>.Landing.Refuse) {
+                result = typing?.Typed() == true ? LiveInlineText.LiveLeft : "The clipboard could not be saved. Your text is in History.";
+                typing = null;
+            }
+        }
         if (typing != null) {
             // Plain text replaces the provisional words once; styles cannot be set through a text range.
             var clock = Stopwatch.StartNew(); var (final, stop) = typing.Finalize(text); Timing?.Invoke("insertionMs", clock.Elapsed.TotalMilliseconds);
             if (final == LiveFinal.Applied) {
+                InsertionTarget.Landing?.Invoke(true);
                 result = rtf != null ? InsertionTarget.PlainOnly : "Inserted";
                 // The finished words only, once; the live words never touch the clipboard.
                 if (preferences.CopyDictationToClipboard) {
@@ -130,7 +85,14 @@ internal sealed class DictationPipeline(StateStore store, Whisper whisper, Local
         state(inserted ? Phase.Inserted : kept || unconfirmed || result is InsertionTarget.SavedToHistory or InsertionTarget.Unreachable ? Phase.Saved : Phase.Failed, result);
         // Anything short of a done take is said every time; words that never went in are shown in the card to copy.
         string? notice = !inserted ? unconfirmed ? null : result : unavailable ? "Dictation inserted. AI report formatting did not finish; your words were kept." : null;
-        return new Result(result, notice, unconfirmed ? null : InsertionPrompt.Offer(text, result, kept));
+        return new Result(result, notice, unconfirmed ? null : Card(text, result, kept));
+    }
+    /// The Copy card for a take, or null (one rule: InsertionPrompt.Offer); when it shows, the log says why (no words).
+    static (string Text, string Reason)? Card(string text, string status, bool typedLive)
+    {
+        var offer = InsertionPrompt.Offer(text, status, typedLive);
+        if (offer != null) InsertionLog.Record("card shown: " + InsertionPrompt.Reason(status));
+        return offer;
     }
 }
 

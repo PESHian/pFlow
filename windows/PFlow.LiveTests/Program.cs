@@ -41,6 +41,7 @@ internal static partial class Program
     [STAThread] static int Main(string[] args)
     {
         if (args.Length == 3 && args[1] == "--inline-host") return InlineHost(args[2]);
+        if (args.Length == 3 && args[1] == "--hang-host") return HangHost(args[2]);
         // --touch-scroll: the VM has no touch digitizer, so the finger is a synthetic pointer device, which only WPF's
         // WM_POINTER stack receives (set before any WPF type loads). The app itself keeps WPF's default touch stack.
         if (args.Contains("--touch-scroll")) AppContext.SetSwitch("Switch.System.Windows.Input.Stylus.EnablePointerSupport", true);
@@ -49,7 +50,7 @@ internal static partial class Program
         statisticsOnly = args.Contains("--statistics-only");
         templateCatalogOnly = args.Contains("--template-catalog-only");
         edgeOnly = args.Contains("--edge-only");
-        micOnly = args.Contains("--microphone");
+        micOnly = args.Contains("--microphone"); listenOnly = args.Contains("--listen");
         secureOnly = args.Contains("--secure-only");
         appearanceOnly = args.Contains("--appearance-only");
         appearanceRenderOnly = args.Contains("--appearance-render-only");
@@ -65,10 +66,13 @@ internal static partial class Program
         finalPriorityOnly = args.Contains("--final-priority"); touchScrollOnly = args.Contains("--touch-scroll"); touchCapsuleOnly = args.Contains("--touch-capsule"); chromiumOnly = args.Contains("--chromium-fields"); chromiumColdOnly = args.Contains("--chromium-cold");
         SpeedArguments(args);
         scrollFramesOnly = args.Contains("--scroll-frames"); ownerStateOnly = args.Contains("--owner-state");
-        diagTakesOnly = args.Contains("--diag-takes"); writerOnly = args.Contains("--writer"); imePasteOnly = args.Contains("--ime-paste"); terminalsOnly = args.Contains("--terminals"); historyCopyOnly = args.Contains("--history-copy"); chromeReplaceOnly = args.Contains("--chrome-replace"); reportButtonOnly = args.Contains("--report-button"); chromeGuardOnly = args.Contains("--chrome-live-guard"); chromeLiveOnly = args.Contains("--chrome-live"); slowLiveOnly = args.Contains("--slow-live");
+        diagTakesOnly = args.Contains("--diag-takes"); writerOnly = args.Contains("--writer"); imePasteOnly = args.Contains("--ime-paste"); terminalsOnly = args.Contains("--terminals"); historyCopyOnly = args.Contains("--history-copy"); chromeReplaceOnly = args.Contains("--chrome-replace"); troubleshootingOnly = args.Contains("--troubleshooting"); placeholdersOnly = args.Contains("--placeholders"); chromeGuardOnly = args.Contains("--chrome-live-guard"); chromeLiveOnly = args.Contains("--chrome-live"); slowLiveOnly = args.Contains("--slow-live");
+        cardsOnly = args.Contains("--cards"); clipboardImageOnly = args.Contains("--clipboard-image"); liveShownOnly = args.Contains("--live-shown"); keysOnly = args.Contains("--keys"); heldOnly = args.Contains("--held"); harnessArgs = args;
         liveTextOnly = args.Contains("--live-text-only"); liveFocusOnly = args.Contains("--live-focus-only"); inlineOnly = args.Contains("--inline-only"); inlineElevatedOnly = args.Contains("--inline-elevated");
         workerSafetyOnly = args.Contains("--worker-safety-only"); extendedLatencyOnly = args.Contains("--extended-latency-only"); insertionLatencyOnly = args.Contains("--insertion-latency-only"); warmLatencyOnly = args.Contains("--warm-latency-only"); speechOnly = args.Contains("--speech-only");
-        if (writerOnly || imePasteOnly || chromeReplaceOnly || chromeGuardOnly || reportButtonOnly || diagTakesOnly || chromeLiveOnly || slowLiveOnly || scrollFramesOnly || ownerStateOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        if (args.Contains("--mail030") || keysOnly || heldOnly || cardsOnly || clipboardImageOnly || liveShownOnly || writerOnly || imePasteOnly || chromeReplaceOnly || chromeGuardOnly || troubleshootingOnly || placeholdersOnly || diagTakesOnly || chromeLiveOnly || slowLiveOnly || scrollFramesOnly || ownerStateOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        // W11c: --listen hosts pFlow's own Program as this process's application (Listen.cs).
+        if (listenOnly) _ = new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         if (waveformsOnly) {
             var application = Application.Current;
@@ -158,6 +162,21 @@ internal static partial class Program
     }
     static async Task Run()
     {
+        if (harnessArgs.Contains("--writer-first")) { await WriterFirstContact(); return; }
+        if (harnessArgs.Contains("--writer-premise")) { await WriterPremise(); return; }
+        if (harnessArgs.Contains("--copy-button")) { await CopyButtonStates(); return; }
+        if (keysOnly) { await Keys(); return; }
+        if (heldOnly) { await Held(); return; }
+        if (harnessArgs.Contains("--part10-clipboard-guard")) { await Part11ClipboardGuard(); return; }
+        if (harnessArgs.Contains("--part10-a1")) { await Part10A1(); return; }
+        if (harnessArgs.Contains("--part10-a2")) { await Part10A2(); return; }
+        if (harnessArgs.Contains("--part10-osk")) { await Part10Osk(); return; }
+        if (harnessArgs.Contains("--part10-keys")) { await Part10Keys(); return; }
+        if (harnessArgs.Contains("--part10-pointer")) { await Part10Pointer(); return; }
+        if (harnessArgs.Contains("--part9-blocked")) { await Part9Blocked(); return; }
+        if (cardsOnly) { await Cards(); return; }
+        if (clipboardImageOnly) { await ClipboardImage(); return; }
+        if (liveShownOnly) { await LiveShown(); return; }
         if (speedOnly) { await Speed(); return; }
         if (werOnly) { await Wer(); return; }
         if (speedInsertOnly) { await SpeedInsert(); return; }
@@ -168,6 +187,8 @@ internal static partial class Program
         if (chromiumColdOnly) { await ChromiumCold(); return; }
         if (liveTextOnly) { await LiveText(); return; }
         if (liveFocusOnly) { await LiveFocus(); return; }
+        if (harnessArgs.Contains("--hash-restart030")) { await HashRestart030(); return; }
+        if (harnessArgs.Contains("--mail030")) { await FictionalMail(); return; }
         if (inlineOnly) { await Inline(); return; }
         if (scrollFramesOnly) { await ScrollFramesRun(); return; }
         if (ownerStateOnly) { await OwnerState(); return; }
@@ -185,7 +206,8 @@ internal static partial class Program
         if (writerOnly) { await Writer(); return; }
         if (imePasteOnly) { await ImePaste(); return; }
         if (chromeReplaceOnly) { await ChromeReplace(); return; }
-        if (reportButtonOnly) { await ReportButton(); return; }
+        if (troubleshootingOnly) { await Troubleshooting(); return; }
+        if (placeholdersOnly) { await Placeholders(); return; }
         if (chromeGuardOnly) { await ChromeGuard(); return; }
         if (chromeLiveOnly) { await ChromeLive(); return; }
         if (slowLiveOnly) { await SlowLive(); return; }
@@ -210,6 +232,7 @@ internal static partial class Program
         if (appearanceRenderOnly) { await AppearanceRenders(); return; }
         if (appearanceColorsOnly) { await AppearanceColorContrast(); return; }
         if (micOnly) { await Microphone(); return; }
+        if (listenOnly) { await Listen(); return; }
         if (secureOnly) { await SecureField(); return; }
         using var owner = new HwndSource(new HwndSourceParameters("pFlow live fixture clipboard owner") { Width = 10, Height = 10 });
         InsertionTarget? priorTarget = null;
@@ -550,9 +573,9 @@ internal static partial class Program
             var screen = System.Windows.Forms.Screen.FromHandle(Native.GetForegroundWindow()).WorkingArea;
             capsule.Set(PFlow.Core.Phase.Processing); await Task.Delay(180); capsule.UpdateLayout();
             Native.GetWindowRect(capsule.Handle, out var bounds);
-            Check("capsule matches Mac logical dimensions", capsule.Width == 120 && capsule.Height == 32);
+            Check("capsule matches Mac logical dimensions", capsule.Width == 70 && capsule.Height == 22);
             Check("capsule defaults to focused display bottom center", Math.Abs((bounds.Left + bounds.Right) / 2.0 - (screen.Left + screen.Width / 2.0)) <= 2 && Math.Abs(screen.Bottom - bounds.Bottom - (bounds.Bottom - bounds.Top) * 1.25) <= 2);
-            Check("visible processing uses render frames", capsule.Animating);
+            Check("visible processing uses render frames only with Windows animations on", capsule.Animating == SystemParameters.ClientAreaAnimation);
             await CheckCapsuleVisuals(capsule);
             Check("hidden capsule detaches frame callback", !capsule.Animating);
             store.Preferences.CapsulePositionVersion = 1; store.Preferences.CapsuleX = screen.Left + 60; store.Preferences.CapsuleY = screen.Top + 60; store.SavePreferences();
@@ -631,8 +654,8 @@ internal static partial class Program
         try {
             capsule.Set(PFlow.Core.Phase.Processing); await Task.Delay(100); capsule.UpdateLayout();
             var button = Descendants<System.Windows.Controls.Button>(capsule).Single();
-            Check("whole capsule interior accepts dragging", Math.Abs(button.ActualWidth - 118) < .1 && Math.Abs(button.ActualHeight - 30) < .1);
-            var wave = Descendants<WaveView>(capsule).Single(); Check("compact waveform remains 100 by 20", Math.Abs(wave.ActualWidth - 100) < .1 && Math.Abs(wave.ActualHeight - 20) < .1);
+            Check("whole capsule interior accepts dragging", Math.Abs(button.ActualWidth - 68) < .1 && Math.Abs(button.ActualHeight - 20) < .1);
+            var wave = Descendants<WaveView>(capsule).Single(); Check("compact waveform box is the Mac's 46 by 14", Math.Abs(wave.ActualWidth - 46) < .1 && Math.Abs(wave.ActualHeight - 14) < .1);
             RichSpacingChecks(false); IconChecks();
         } finally { capsule.Close(); Directory.Delete(directory, true); }
     }
@@ -658,12 +681,12 @@ internal static partial class Program
     }
     static void IconChecks()
     {
-            string executable = Path.Combine(PackageAssets, "pFlow.exe");
+            string executable = Path.Combine(PackageAssets, ThisCopy.Identity.Executable);
             var icons = new IntPtr[1];
             Check("published EXE embeds an app icon", ExtractIconEx(executable, 0, icons, null, 1) == 1 && icons[0] != IntPtr.Zero);
             try {
                 using var actualIcon = System.Drawing.Icon.FromHandle(icons[0]); using var actual = actualIcon.ToBitmap();
-                using var stream = Application.GetResourceStream(new Uri("pack://application:,,,/pFlow;component/Assets/Pesh.ico")).Stream;
+                using var stream = Application.GetResourceStream(ThisCopy.Resource("Assets/Pesh.ico")).Stream;
                 using var expectedIcon = new System.Drawing.Icon(stream, actual.Width, actual.Height); using var expected = expectedIcon.ToBitmap();
                 Check("published EXE icon is the speaking pig", Enumerable.Range(0, actual.Width).All(x => Enumerable.Range(0, actual.Height).All(y => actual.GetPixel(x, y).ToArgb() == expected.GetPixel(x, y).ToArgb())));
             } finally { DestroyIcon(icons[0]); }    }
@@ -863,8 +886,10 @@ internal static partial class Program
         string directory = Path.Combine(root, "microphone-fictional-" + Guid.NewGuid()); Directory.CreateDirectory(directory);
         try {
             Check("Windows microphone device exists", WaveRecorder.waveInGetNumDevs() > 0);
+            // W11c: VB-Cable's output only (Listen.cs); otherwise no microphone is opened.
+            if (MicrophoneRefusal() is string refusal) { Console.WriteLine("MICROPHONE NOT RUN (microphone rule): " + refusal); return; }
             string path = Path.Combine(directory, "capture.wav");
-            using var capture = new WaveRecorder(path); double maximum = 0;
+            using var capture = new WaveRecorder(); capture.Keep(path); double maximum = 0;
             for (int i = 0; i < 30; i++) { await Task.Delay(100); maximum = Math.Max(maximum, capture.Level); }
             double seconds = capture.Stop();
             Check("microphone captured PCM frames", seconds >= 2.5 && new FileInfo(path).Length > 80000);
@@ -872,8 +897,8 @@ internal static partial class Program
                 Check("capture produced a WAV file", new string(reader.ReadChars(4)) == "RIFF");
             }
             Console.WriteLine($"Microphone seconds={seconds:F2}; waveform peak={maximum:F4}. Physical speech accuracy remains a user test.");
-            using (var canceled = new WaveRecorder(Path.Combine(directory, "canceled.wav"))) { await Task.Delay(200); }
-            Check("microphone reopened and canceled", true);
+            using (var canceled = new WaveRecorder()) { await Task.Delay(200); }
+            Check("microphone reopened and canceled; never kept, it left no file", Directory.GetFiles(directory).Length == 1);
         } finally { Directory.Delete(directory, true); }
     }
 }

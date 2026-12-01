@@ -11,8 +11,8 @@ internal sealed record TextModelFile(string Label, string FileName, string Url, 
 internal sealed class LocalTextModel
 {
     /// The pinned model: Qwen3-4B Q4_K_M from Qwen's own GGUF repo, one revision and checksum. Since
-    /// W025 it is used for report templates only (the owner found AI cleanup of dictation too poor
-    /// and too slow in real use); dictation cleanup is the rule-based one in TextProcessing.
+    /// W025 dictation cleanup is the rule-based one in TextProcessing. This model sorts report
+    /// sections and can judge ambiguous dictionary occurrences without rewriting dictation.
     public static readonly TextModelFile Current = new("Qwen3-4B", "Qwen3-4B-Q4_K_M.gguf", "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf", "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5", 2497280256);
     public static string Url => Current.Url;
     public static long Size => Current.Size;
@@ -115,6 +115,15 @@ internal sealed class LocalTextModel
             foreach (var suffix in new[] { ".prompt", ".schema" }) if (File.Exists(prefix + suffix)) File.Delete(prefix + suffix);
             gate.Release();
         }
+    }
+    public Task<IReadOnlyDictionary<int, string>> DictionaryChoices(string source, IReadOnlyList<DictionarySpelling.Candidate> candidates,
+        string directory, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        // Cleanup is rule-based; no already-loaded text worker exists to borrow.
+        // A cold 2.5 GB CPU load cannot meet the one-second meaning-check limit.
+        Diagnostics.Recorder.Event("dictionary.fallback", new DiagField("reason", "no warm text worker"));
+        return Task.FromResult<IReadOnlyDictionary<int, string>>(new Dictionary<int, string>());
     }
     public async Task<(string Text, string? Rtf)?> Report(string source, DictationTemplate template, string directory, CancellationToken cancel)
     {
