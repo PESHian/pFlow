@@ -139,7 +139,16 @@ enum InstalledCopies {
             NSLog("pFlow: a newer copy is already running; this one quits")
             return true
         }
-        for (app, copy) in zip(others, timedCopies) where plan.quit.contains(copy) { app.terminate() }
+        for (app, copy) in zip(others, timedCopies) where plan.quit.contains(copy) {
+            app.terminate()
+            // An old first-run modal can ignore the normal quit request.
+            // Finish retiring that exact process even while our help is modal.
+            let timer = Timer(timeInterval: 2, repeats: false) { _ in
+                if !app.isTerminated { app.forceTerminate() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            RunLoop.main.add(timer, forMode: .modalPanel)
+        }
         return false
     }
 
