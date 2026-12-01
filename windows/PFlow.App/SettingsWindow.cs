@@ -232,7 +232,7 @@ internal sealed partial class SettingsWindow : Window
         language.SelectionChanged += (_, _) => { if (language.SelectedValue is string value) { store.Preferences.Language = value; store.SavePreferences(); } };
         p.Children.Add(language);
         // One speech model, in every package: named here, nothing to choose or download.
-        var listeners = new[] { new { Id = SpeechListeners.Whisper, Name = "Whisper small (default)" }, new { Id = SpeechListeners.Parakeet, Name = "Parakeet v3" } };
+        var listeners = new[] { new { Id = SpeechListeners.Whisper, Name = "Whisper small" }, new { Id = SpeechListeners.Parakeet, Name = "Parakeet v3 (default)" } };
         p.Children.Add(Text("Speech listener"));
         var listener = new ComboBox { ItemsSource = listeners, DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = SpeechListeners.Resolve(store.Preferences.SpeechListener), Margin = new Thickness(0, 0, 0, 10) };
         listener.IsEnabled = !busy();

@@ -18,7 +18,7 @@ internal static class SpeechChecks
                 : result == "Whisper live pieces" && piecesCalled && !wholeCalled);
         }
 
-        Check("fresh Windows settings keep Whisper after the memory comparison", new Preferences().SpeechListener == SpeechListeners.Whisper);
+        Check("fresh Windows settings use Parakeet", new Preferences().SpeechListener == SpeechListeners.Parakeet);
         string folder = Path.Combine(Path.GetTempPath(), "pflow-listener-tests-" + Guid.NewGuid());
         try {
             var store = new StateStore(folder);
