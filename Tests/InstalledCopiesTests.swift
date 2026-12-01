@@ -49,8 +49,8 @@ struct InstalledCopiesTests {
         #expect(InstalledCopies.parse("0.3.9") == [0, 3, 9] && InstalledCopies.parse("0..3") == nil)
     }
 
-    private func copy(_ path: String, _ version: String) -> InstalledCopies.Copy {
-        InstalledCopies.Copy(url: URL(fileURLWithPath: path), version: version)
+    private func copy(_ path: String, _ version: String, pid: Int32 = 1) -> InstalledCopies.Copy {
+        InstalledCopies.Copy(url: URL(fileURLWithPath: path), version: version, processID: pid)
     }
 
     @Test func aScratchCopyNeverActsOnTheRealInstall() {
@@ -66,7 +66,7 @@ struct InstalledCopiesTests {
     }
 
     @Test func olderInstancesQuitNewerOnesWinAndUnknownOnesAreLeftAlone() {
-        let me = copy("/Applications/pFlow by Pesh.app", "0.3.9")
+        let me = copy("/Applications/pFlow by Pesh.app", "0.3.9", pid: 2)
         let old = copy("/Users/someone/Applications/pFlow by Pesh.app", "0.3.4")
         let previous = copy("/Applications/pFlow by Pesh.app", "0.3.9")
         let newer = copy("/Users/someone/Downloads/pFlow by Pesh.app", "0.3.10")
@@ -75,9 +75,22 @@ struct InstalledCopiesTests {
         #expect(InstalledCopies.instancePlan(running: me, others: [old, newer]) == .init(quit: [], stepAside: true))
         #expect(InstalledCopies.instancePlan(running: me, others: []) == .init())
         // A build-folder copy only replaces its own earlier instance.
-        let dev = copy("/Users/someone/src/pflow/build/Release/pFlow.app", "0.3.9")
+        let dev = copy("/Users/someone/src/pflow/build/Release/pFlow.app", "0.3.9", pid: 2)
         let devBefore = copy("/Users/someone/src/pflow/build/Release/pFlow.app", "0.3.9")
         #expect(InstalledCopies.instancePlan(running: dev, others: [old, devBefore, newer]) == .init(quit: [devBefore], stepAside: false))
+    }
+
+    @Test func equalVersionLaunchesAgreeOnExactlyOneSurvivor() {
+        var early = copy("/Applications/pFlow.app", "0.3.24", pid: 900)
+        var late = copy("/Users/someone/Applications/pFlow.app", "0.3.24", pid: 100)
+        early.launchDate = Date(timeIntervalSince1970: 100)
+        late.launchDate = Date(timeIntervalSince1970: 101)
+        #expect(InstalledCopies.instancePlan(running: late, others: [early]) == .init(quit: [early]))
+        #expect(InstalledCopies.instancePlan(running: early, others: [late]) == .init(stepAside: true))
+        // Timestamps can tie. PID breaks that tie consistently in both copies.
+        late.launchDate = early.launchDate
+        #expect(InstalledCopies.instancePlan(running: early, others: [late]) == .init(quit: [late]))
+        #expect(InstalledCopies.instancePlan(running: late, others: [early]) == .init(stepAside: true))
     }
 
     @Test func loginItemIsNeverUnregisteredAndSettingsAlwaysSeeTheTruth() {
