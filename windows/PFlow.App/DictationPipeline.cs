@@ -85,7 +85,7 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
         state(inserted ? Phase.Inserted : kept || unconfirmed || result is InsertionTarget.SavedToHistory or InsertionTarget.Unreachable ? Phase.Saved : Phase.Failed, result);
         // Anything short of a done take is said every time; words that never went in are shown in the card to copy.
         string? notice = !inserted ? unconfirmed ? null : result : unavailable ? "Dictation inserted. AI report formatting did not finish; your words were kept." : null;
-        return new Result(result, notice, unconfirmed ? null : Card(text, result, kept));
+        return new Result(result, notice, unconfirmed ? null : Card(text, result, kept), prepared.TemplateNeedsDownload);
     }
     /// The Copy card for a take, or null (one rule: InsertionPrompt.Offer); when it shows, the log says why (no words).
     static (string Text, string Reason)? Card(string text, string status, bool typedLive)
