@@ -2,7 +2,7 @@ namespace PFlow.Core;
 
 public static class SpeechListeners
 {
-    // Measured CPU peak: Parakeet 4330 MiB vs Whisper 790 MiB. Whisper stays the default.
+    // New installs use Parakeet; saved choices and the Whisper fallback stay available.
     public const string Whisper = "whisper";
     public const string Parakeet = "parakeet";
     public static string Resolve(string? value) => value == Parakeet ? Parakeet : Whisper;
