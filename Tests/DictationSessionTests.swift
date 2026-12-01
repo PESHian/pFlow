@@ -60,6 +60,23 @@ private final class RecordingEngine: StreamingTranscriber {
 struct DictationSessionTests {
     private func language(_ locale: Locale?) -> String? { locale?.language.languageCode?.identifier }
 
+    @Test func finishedListenerFollowsTheActualParakeetResultAndFallback() async throws {
+        let locale = Locale(identifier: "en-US")
+        DictationSession.assumeSupported(locale)
+        var primary = "Parakeet words."
+        let session = DictationSession(locale: locale, capture: SilentCapture(),
+            appleEngine: { FixedEngine("Apple fallback words.") }, appleLiveEngine: nil,
+            parakeetEngine: { ParakeetTranscriber(fallback: $0, recognize: { _ in primary }) })
+        session.selectedEngine = { .parakeet }
+        try await session.start(take: "primary", live: false)
+        #expect(try await session.stop().text == "Parakeet words.")
+        #expect(session.finishedEngine == .parakeet)
+        primary = ""
+        try await session.start(take: "fallback", live: false)
+        #expect(try await session.stop().text == "Apple fallback words.")
+        #expect(session.finishedEngine == .apple)
+    }
+
     /// A launch prewarm for the old language can finish after the person
     /// picked a new one. The next take must still use the new language.
     @Test func aLateOldPrewarmNeverStartsATakeInTheOldLanguage() async throws {

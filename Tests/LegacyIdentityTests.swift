@@ -27,6 +27,54 @@ struct LegacyIdentityTests {
         #expect(FileManager.default.fileExists(atPath: source.appendingPathComponent("model.bin").path))
     }
 
+    @Test func existingFoldersMergeAllLegacySourcesWithoutOverwriting() throws {
+        let scratch = ScratchDefaults("pflow.merge.fixture")
+        let fm = FileManager.default, root = scratch.folder
+        for parent in ["Application Support", "Caches"] {
+            for name in [LegacyIdentity.releaseID, LegacyIdentity.oldFolderName] {
+                let source = root.appendingPathComponent(parent + "/" + name + "/Models")
+                try fm.createDirectory(at: source, withIntermediateDirectories: true)
+                try Data(name.utf8).write(to: source.appendingPathComponent(name + ".bin"))
+                try Data("old".utf8).write(to: source.appendingPathComponent("keep.bin"))
+                let targetName = parent == "Caches" && name == LegacyIdentity.releaseID ? "com.pesh.pflow" : "pFlow"
+                let target = root.appendingPathComponent(parent + "/" + targetName + "/Models")
+                try fm.createDirectory(at: target, withIntermediateDirectories: true)
+                try Data("new".utf8).write(to: target.appendingPathComponent("keep.bin"))
+            }
+        }
+        try LegacyIdentity.carryOver(defaults: scratch.defaults, old: ["soundsEnabled": false], library: root)
+        for parent in ["Application Support", "Caches"] {
+            for name in [LegacyIdentity.releaseID, LegacyIdentity.oldFolderName] {
+                let targetName = parent == "Caches" && name == LegacyIdentity.releaseID ? "com.pesh.pflow" : "pFlow"
+                let target = root.appendingPathComponent(parent + "/" + targetName + "/Models")
+                #expect(try Data(contentsOf: target.appendingPathComponent(name + ".bin")) == Data(name.utf8))
+                #expect(try Data(contentsOf: target.appendingPathComponent("keep.bin")) == Data("new".utf8))
+                #expect(fm.fileExists(atPath: root.appendingPathComponent(parent + "/" + name + "/Models/keep.bin").path))
+            }
+        }
+    }
+
+    @Test func failedMergeDoesNotMarkCompleteAndRetryKeepsExistingSettings() throws {
+        let scratch = ScratchDefaults("pflow.merge.failure")
+        let fm = FileManager.default, root = scratch.folder
+        let source = root.appendingPathComponent("Application Support/" + LegacyIdentity.oldFolderName)
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data("model".utf8).write(to: source.appendingPathComponent("model.bin"))
+        let target = root.appendingPathComponent("Application Support/pFlow")
+        try Data("blocking file".utf8).write(to: target)
+        #expect(throws: (any Error).self) {
+            try LegacyIdentity.carryOver(defaults: scratch.defaults, old: ["soundsEnabled": true], library: root)
+        }
+        #expect(!scratch.defaults.bool(forKey: LegacyIdentity.marker))
+        #expect(fm.fileExists(atPath: source.appendingPathComponent("model.bin").path))
+        scratch.defaults.set(false, forKey: "soundsEnabled")
+        try fm.removeItem(at: target)
+        try LegacyIdentity.carryOver(defaults: scratch.defaults, old: ["soundsEnabled": true], library: root)
+        #expect(scratch.defaults.bool(forKey: LegacyIdentity.marker))
+        #expect(!scratch.defaults.bool(forKey: "soundsEnabled"))
+        #expect(try Data(contentsOf: target.appendingPathComponent("model.bin")) == Data("model".utf8))
+    }
+
     @Test @MainActor func realDictionaryTemplatesAndListenerSettingsReadBack() throws {
         let old = ScratchDefaults("pflow.old.fixture"), fresh = ScratchDefaults("pflow.new.fixture")
         defer { withExtendedLifetime((old, fresh)) {} }
