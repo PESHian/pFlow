@@ -7,7 +7,7 @@ import ApplicationServices
 /// so on a multi-monitor setup it often appeared on a display the user was not
 /// looking at while they typed into an app on another one. Anchoring to the
 /// focused window's screen puts the widget where the dictation is actually
-/// going. Yap already holds Accessibility permission for pasting, which is what
+/// going. PFlow already holds Accessibility permission for pasting, which is what
 /// these queries need.
 enum FocusedWindow {
     static func screen() -> NSScreen? {

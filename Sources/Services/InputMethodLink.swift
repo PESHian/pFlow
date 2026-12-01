@@ -108,6 +108,10 @@ enum InputMethodFinish {
     /// before the take, or that show anywhere else, do not count.
     static func showsAtCaret(read: String?, texts: [String], before prefix: String, after suffix: String) -> Bool {
         guard let read else { return false }
+        // An app whose caret does not count its text the way its value does: T3 Code leaves out each blank
+        // line once the box holds paragraphs (VM 2026-11-07: caret 373 in a box of 377, the words at the
+        // end). The words are in the field once and the rest is its text from before: they show there.
+        if texts.contains(where: { insertedOnce($0, read: read, original: prefix + suffix, ignoringSpacing: false) }) { return true }
         let head = clean(prefix)
         var shown = clean(read)
         if head.isEmpty { shown = String(shown.drop(while: { $0.isNewline })) }
@@ -124,6 +128,11 @@ enum InputMethodFinish {
     /// At the end of a take whose target can be read: the finished text goes through the input method
     /// only when its marks were seen at the caret this take (`confirmed`) and still are. Otherwise the
     /// marks are taken back out first.
+    /// A finished text with a line break goes in by the checked paste, never by the input method's commit.
+    static func pastesInstead(_ final: String) -> Bool {
+        final.rangeOfCharacter(from: .newlines) != nil
+    }
+
     static func takesBackFirst(targetReadable: Bool, confirmed: Bool, marksAtCaret: Bool) -> Bool {
         targetReadable && !(confirmed && marksAtCaret)
     }
@@ -132,6 +141,24 @@ enum InputMethodFinish {
     /// them gone; otherwise they may be in another window, and the finished text stays on the Copy card.
     static func afterTakeBack(cleared: Bool) -> LiveInlineFinal {
         cleared ? .notTyped : .kept(.otherWindow)
+    }
+
+    /// `read` is `original` with `text` put in at one place and nothing else changed. With
+    /// `ignoringSpacing`, spaces and line breaks are set aside (an app that lays out lines its own way).
+    static func insertedOnce(_ text: String, read: String, original: String, ignoringSpacing: Bool) -> Bool {
+        let form: (String) -> String = ignoringSpacing ? { TextInjector.withoutSpacing(clean($0)) } : { clean($0) }
+        let words = form(text)
+        guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let field = Array(form(read).utf16), before = Array(form(original).utf16), inserted = Array(words.utf16)
+        guard field.count == before.count + inserted.count else { return false }
+        // The words go in at `at`: the field's text before it is the original's, and so is its text after them.
+        var same = 0
+        while same < before.count, field[same] == before[same] { same += 1 }
+        var sameAtEnd = 0
+        while sameAtEnd < before.count, field[field.count - 1 - sameAtEnd] == before[before.count - 1 - sameAtEnd] { sameAtEnd += 1 }
+        let lowest = before.count - sameAtEnd
+        guard lowest <= same else { return false }
+        return (lowest...same).contains { at in field[at..<(at + inserted.count)].elementsEqual(inserted) }
     }
 
     static func clean(_ text: String) -> String {

@@ -7,6 +7,8 @@ enum HUDPhase: Equatable {
     case savedToHistory
     case listening
     case confirmCancel
+    // Escape once while Apple Intelligence works on a take: a second press stops the wait.
+    case confirmStop
     case transcribing
     // Running the transcript through the on-device cleanup model.
     case cleaning
@@ -18,6 +20,8 @@ enum HUDPhase: Equatable {
     case liveTextKeptTyped
     // Dictation does not start in a password field.
     case passwordField
+    // A take that was only "Template <name>": that template is on for the next takes.
+    case templateOn
     // Live typing stopped during the take, so the finished text went to History only.
     case typingStopped
     // Cancelled, but the app changed, so words pFlow typed were left in place.
@@ -47,6 +51,9 @@ protocol HUDControlling: AnyObject {
     /// Says this build is not trusted for Accessibility and offers Grant on
     /// the card, for the whole take. Cleared by `show`.
     func setNeedsAccessibility(_ on: Bool)
+    /// The template formatting this take, or the one a take turned on: the capsule names it.
+    /// Cleared by `show` and hide.
+    func setTemplateName(_ name: String?)
 }
 
 extension HUDControlling {
@@ -55,4 +62,5 @@ extension HUDControlling {
     func setLivePreview(_ on: Bool) {}
     func setReason(_ reason: String?) {}
     func setNeedsAccessibility(_ on: Bool) {}
+    func setTemplateName(_ name: String?) {}
 }

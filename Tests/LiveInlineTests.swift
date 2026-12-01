@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Yap
+@testable import PFlow
 
 private final class InlineFixtureBundle {}
 
@@ -834,14 +834,14 @@ struct LiveInlineTests {
         let history = FakeHistory()
         let formatter = FakeFormatter()
         formatter.output = "Narrative\nOfficer Pesh arrived."
-        session.textToReturn = "Use the police report template. Officer Pesh arrived."
+        session.textToReturn = "Template police report. Officer Pesh arrived."
         let (coordinator, injector) = typingCoordinator(field, session: session, history: history,
                                                         formatter: formatter, templates: [.policeReport])
         coordinator.begin()
         await Task.yield()
-        session.emit("Use the police report")
-        session.emit("Use the police report template. Officer")
-        #expect(field.value == "Use the police report")
+        session.emit("Template police")
+        session.emit("Template police report. Officer")
+        #expect(field.value == "Template police")
         await coordinator.finish()
         #expect(field.value == "Narrative\nOfficer Pesh arrived.")
         #expect(injector.delivered.isEmpty)
@@ -908,6 +908,28 @@ struct LiveInlineTests {
         #expect(second.replaced.isEmpty)
         #expect(second.value == "Second: ")
         await coordinator.cancel()
+    }
+
+    @Test func dictionaryMeaningShapesTheLiveTypedFinal() async {
+        let field = SimulatedTextField("")
+        let session = FakeSession()
+        session.textToReturn = "Set up WIX authentication. I lit several Wix on a candle."
+        let cleaner = FakeCleaner()
+        cleaner.choices = [1: "wicks"]
+        let injector = LiveFakeInjector(field: field)
+        let history = FakeHistory()
+        let coordinator = RecordingCoordinator(
+            session: session, injector: injector, history: history, hud: FakeHUD(), sounds: FakeSounds(),
+            cleaner: cleaner, cleanupEnabled: { false }, vocabulary: { [] }, deviceName: { nil },
+            replacements: { [.init(heard: "wicks", replacement: "Wix")] }, liveTextMode: { .typeInApp })
+        coordinator.begin()
+        await Task.yield()
+        session.emit("Set up WIX")
+        session.emit("Set up WIX authentication")
+        await coordinator.finish()
+        #expect(field.value == "Set up Wix authentication. I lit several wicks on a candle.")
+        #expect(history.saved == [field.value])
+        #expect(cleaner.dictionaryCalls == 1)
     }
 
     @Test func cleanupAndDictionaryRulesShapeTheTypedFinal() async {

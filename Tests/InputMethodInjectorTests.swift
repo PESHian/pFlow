@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// pFlow Dictation through TextInjector, the way a take runs it: the first
 /// marks looked for at the caret in the target (the 0.7 s check), and the end
@@ -307,6 +307,206 @@ struct InputMethodInjectorTests {
         await answer.value
         #expect(world.sent.filter { $0.kind == .commit }.map(\.text) == [" The harbor."])
         #expect(final == .applied)
+    }
+
+    /// T3 Code (VM 2026-11-03) took a commit with line breaks apart and scattered its letters: a finished
+    /// text of several lines never goes in through the input method, even with the marks at the caret.
+    /// The live words come back out and, proven gone, the checked paste puts it in.
+    @Test func severalLinesAreNeverCommittedButPastedAfterTheLiveWordsComeBack() async {
+        let world = World()
+        let (injector, link) = probationTake(world)
+        world.read = "Dear Sam, the harbor"
+        #expect(await waitFor(0.5) { link.confirmed })
+        let answer = Task { @MainActor in
+            _ = await self.waitFor(2) { world.sent.contains { $0.kind == .cancel } }
+            world.read = "Dear Sam,"
+            link.receive(.init(.cleared, take: "t", ok: true, reason: "gone"))
+        }
+        let final = await injector.finishInputMethod(session: "t", text: "NOTES\n\nSUMMARY\nThe harbor.")
+        await answer.value
+        #expect(!world.sent.contains { $0.kind == .commit }, "several lines are never committed")
+        #expect(world.sent.contains { $0.kind == .cancel })
+        #expect(final == .notTyped, "proven gone: the usual checked paste")
+        #expect(InputMethodFinish.pastesInstead("One.\nTwo.") && InputMethodFinish.pastesInstead("One.\u{2029}Two."))
+        #expect(!InputMethodFinish.pastesInstead("One line, the input method's commit."))
+    }
+
+    // MARK: Google Docs: a hidden box stands in for the page
+
+    /// A take over a hidden box (Google Docs): the input method is bound and marks go out.
+    private func standInTake(_ world: World) -> (TextInjector, InputMethodLink) {
+        let (injector, link) = setUp(world)
+        #expect(link.begin(id: "t", bundle: "com.google.Chrome"))
+        link.receive(.init(.client, take: "t", bundle: "com.google.Chrome", provisional: false))
+        injector.adoptInputMethodTakeForTesting(session: "t", field: AXUIElementCreateApplication(getpid()), value: "\u{200B}\u{200B}", caret: 1, standIn: true)
+        // What the real box reads, whatever the document holds and whatever goes in.
+        world.read = "\u{200B}\u{200B}"
+        return (injector, link)
+    }
+
+    /// The owner's Google Doc (0.3.22 (59), log 2026-11-08): the words never show in the hidden box, so
+    /// pFlow took them back after 1.6 s and moved them to its card. They do show on the page.
+    @Test func wordsKeepComingInAHiddenBoxThatNeverShowsThem() async {
+        let world = World()
+        let (injector, link) = standInTake(world)
+        for (n, words) in ["the harbor", "the harbor lights", "the harbor lights glow"].enumerated() {
+            #expect(injector.reconcileLive(session: "t", transcript: words) == nil, "no stop while the words do not show in the box")
+            link.receive(.init(.marked, take: "t", seq: n + 1, ok: true))
+        }
+        #expect(world.sent.filter { $0.kind == .mark }.count == 3, "every update goes on the page, nothing is held back to be looked for")
+        try? await Task.sleep(for: .milliseconds(1900))
+        #expect(!world.sent.contains { $0.kind == .cancel }, "past the 1.6 s a web field gets, the words are still not taken back")
+        #expect(injector.reconcileLive(session: "t", transcript: "the harbor lights glow softly") == nil)
+        #expect(injector.typedLive(session: "t"))
+    }
+
+    /// One line goes in through the input method, as anywhere else, without looking for it in the box.
+    @Test func oneLineInAHiddenBoxIsCommittedWithoutLookingForIt() async {
+        let world = World()
+        let (injector, link) = standInTake(world)
+        #expect(injector.reconcileLive(session: "t", transcript: "the harbor") == nil)
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true))
+        let answer = Task { @MainActor in
+            _ = await self.waitFor(2) { world.sent.contains { $0.kind == .commit } }
+            link.receive(.init(.committed, take: "t", ok: true, seen: false))
+        }
+        let final = await injector.finishInputMethod(session: "t", text: "The harbor.")
+        await answer.value
+        #expect(!world.sent.contains { $0.kind == .cancel }, "the words are not taken back first")
+        #expect(world.sent.contains { $0.kind == .commit })
+        #expect(final == .unconfirmed, "the box cannot show it: not a success claimed, and not a card either")
+    }
+
+    /// A report over a hidden box: the live words come out and the paste follows, when the only doubt
+    /// left is that the box could not be read. 2 of the owner's 4 takes ended that way, on the card.
+    @Test func aReportInAHiddenBoxIsPastedWhenTheBoxCannotBeRead() async {
+        let world = World()
+        let (injector, link) = standInTake(world)
+        #expect(injector.reconcileLive(session: "t", transcript: "the harbor") == nil)
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true))
+        let answer = Task { @MainActor in
+            _ = await self.waitFor(2) { world.sent.contains { $0.kind == .cancel } }
+            link.receive(.init(.cleared, take: "t", ok: false, reason: "unread"))
+        }
+        let final = await injector.finishInputMethod(session: "t", text: "NOTES\n\nSUMMARY\nThe harbor.")
+        await answer.value
+        #expect(final == .notTyped, "the usual paste")
+    }
+
+    /// Escape pressed during the take (to stop a wait, say) is a key, not a click: the report still goes in.
+    @Test func escapeDuringTheTakeDoesNotKeepTheReportOnTheCard() async {
+        let world = World()
+        let (injector, link) = standInTake(world)
+        injector.personActed = { _ in true }
+        injector.personClicked = { _ in false }
+        #expect(injector.reconcileLive(session: "t", transcript: "the harbor") == nil)
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true))
+        let answer = Task { @MainActor in
+            _ = await self.waitFor(2) { world.sent.contains { $0.kind == .cancel } }
+            link.receive(.init(.cleared, take: "t", ok: false, reason: "unread"))
+        }
+        let final = await injector.finishInputMethod(session: "t", text: "NOTES\n\nSUMMARY\nThe harbor.")
+        await answer.value
+        #expect(final == .notTyped, "the usual paste")
+    }
+
+    /// A click in the document during the take can make Google Docs keep the live words itself: then
+    /// "nothing marked" is no proof they are gone, and the report stays on the card (review 2026-11-11).
+    @Test func aClickInTheHiddenBoxsPageKeepsTheReportOnTheCard() async {
+        let world = World()
+        let (injector, link) = standInTake(world)
+        injector.personClicked = { _ in true }
+        #expect(injector.reconcileLive(session: "t", transcript: "the harbor") == nil)
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true))
+        let answer = Task { @MainActor in
+            _ = await self.waitFor(2) { world.sent.contains { $0.kind == .cancel } }
+            link.receive(.init(.cleared, take: "t", ok: false, reason: "unread"))
+        }
+        let final = await injector.finishInputMethod(session: "t", text: "NOTES\n\nSUMMARY\nThe harbor.")
+        await answer.value
+        #expect(final != .notTyped, "never pasted beside words the page may have kept")
+    }
+
+    /// Chrome just opened: no field when the take began, the box known only by the end of it.
+    @Test func aBoxKnownOnlyAtTheEndOfTheTakeStillLetsThePasteGo() async {
+        let world = World()
+        let (injector, link) = setUp(world)
+        #expect(link.begin(id: "t", bundle: "com.google.Chrome"))
+        link.receive(.init(.client, take: "t", bundle: "com.google.Chrome", provisional: false))
+        injector.adoptInputMethodTakeForTesting(session: "t", field: AXUIElementCreateApplication(getpid()), value: "", caret: 0, standIn: false, noField: true)
+        var boxByNow = false
+        injector.fieldIsStandInNow = { boxByNow }
+        #expect(injector.reconcileLive(session: "t", transcript: "the harbor") == nil)
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true))
+        let answer = Task { @MainActor in
+            _ = await self.waitFor(2) { world.sent.contains { $0.kind == .cancel } }
+            boxByNow = true
+            link.receive(.init(.cleared, take: "t", ok: false, reason: "unread"))
+        }
+        let final = await injector.finishInputMethod(session: "t", text: "NOTES\n\nThe harbor.")
+        await answer.value
+        #expect(final == .notTyped, "known by now to be a hidden box: the paste goes")
+    }
+
+    /// The same doubt in a field that can be read is still a doubt, and a client that still marks the
+    /// words is one even in a hidden box: a paste beside them would put the words in twice.
+    @Test func onlyAnUnreadableBoxLetsThePasteGoWithoutProof() async {
+        let world = World()
+        let (injector, link) = standInTake(world)
+        #expect(injector.reconcileLive(session: "t", transcript: "the harbor") == nil)
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true))
+        let answer = Task { @MainActor in
+            _ = await self.waitFor(2) { world.sent.contains { $0.kind == .cancel } }
+            link.receive(.init(.cleared, take: "t", ok: false, reason: "stillMarked"))
+        }
+        let held = await injector.finishInputMethod(session: "t", text: "NOTES\n\nThe harbor.")
+        await answer.value
+        #expect(held == .kept(.otherWindow), "still marked: never pasted beside them")
+
+        let readable = World()
+        let (other, otherLink) = probationTake(readable)
+        readable.read = "Dear Sam, the harbor"
+        #expect(await waitFor(0.5) { otherLink.confirmed })
+        let otherAnswer = Task { @MainActor in
+            _ = await self.waitFor(2) { readable.sent.contains { $0.kind == .cancel } }
+            otherLink.receive(.init(.cleared, take: "t", ok: false, reason: "unread"))
+        }
+        let refused = await other.finishInputMethod(session: "t", text: "NOTES\n\nThe harbor.")
+        await otherAnswer.value
+        #expect(refused == .kept(.otherWindow), "a field pFlow can read: unread is still no proof")
+    }
+
+    /// The real pages around the field in a real Google Doc (Chrome and Safari alike): a blank frame in the document's page.
+    @Test func aHiddenBoxIsKnownByItsBlankFrameInsideTheEditor() {
+        let blank = URL(string: "about:blank")!, doc = URL(string: "https://docs.google.com/document/d/abc/edit?tab=t.0")!
+        #expect(FocusedElement.isStandIn(pagesUpward: [blank, doc]))
+        #expect(FocusedElement.isStandIn(pagesUpward: [blank, URL(string: "https://docs.google.com/document/u/0/d/abc/edit")!]))
+        #expect(!FocusedElement.isStandIn(pagesUpward: [doc]), "a box in the document's own page (comments, find) is a real box")
+        #expect(!FocusedElement.isStandIn(pagesUpward: [doc, blank]))
+        #expect(!FocusedElement.isStandIn(pagesUpward: [URL(string: "https://docs.google.com/frame")!, doc]), "a frame with a page of its own is a real box")
+        #expect(!FocusedElement.isStandIn(pagesUpward: [blank, URL(string: "https://example.com/document/d/abc")!]), "only that editor")
+        #expect(!FocusedElement.isStandIn(pagesUpward: [blank, URL(string: "https://mail.google.com/mail/u/0/")!]), "other sites use blank frames too")
+        #expect(!FocusedElement.isStandIn(pagesUpward: [blank, URL(string: "https://docs.google.com/spreadsheets/d/abc/edit")!]), "only what was checked")
+        #expect(!FocusedElement.isStandIn(pagesUpward: []))
+    }
+
+    /// What a take may rely on: a hidden box says nothing of the page, not even where its caret is.
+    @Test func aHiddenBoxGivesNoTextAndNoCaret() {
+        let caret = CFRange(location: 1, length: 0)
+        let box = TextInjector.fieldView(standIn: true, unreadable: false, value: "\u{200B}\u{200B}", selection: caret)
+        #expect(box.unreadable && box.value == nil && box.selection == nil, "or a caret that moves inside the box refuses the paste")
+        let field = TextInjector.fieldView(standIn: false, unreadable: false, value: "Dear Sam,", selection: caret)
+        #expect(!field.unreadable && field.value == "Dear Sam," && field.selection?.location == 1)
+        let vscode = TextInjector.fieldView(standIn: false, unreadable: true, value: "", selection: caret)
+        #expect(vscode.unreadable && vscode.value == nil && vscode.selection?.location == 1, "an unreadable field keeps its caret, as before")
+    }
+
+    /// The false card: a paste that went in, in a box that only ever holds invisible characters.
+    @Test func aBoxOfInvisibleCharactersDoesNotProveAPasteWasRefused() {
+        #expect(!TextInjector.readsAsBeforeWithText("\u{200B}\u{200B}", before: "\u{200B}\u{200B}"))
+        #expect(!TextInjector.readsAsBeforeWithText("", before: ""))
+        #expect(TextInjector.readsAsBeforeWithText("Dear Sam,", before: "Dear Sam,"), "a field a person can read still proves it")
+        #expect(!TextInjector.readsAsBeforeWithText("Dear Sam, hello", before: "Dear Sam,"))
     }
 
     // MARK: No activation: trying harder before the other paths

@@ -45,7 +45,7 @@ static void quiet(enum ggml_log_level, const char *, void *) {}
 // lost), full audio context, on a fresh state so nothing from the live windows
 // carries over. Lines are whisper-cli's text output: each segment without
 // leading blanks, then "\n"; the timestamps are never part of the text.
-static bool finish_take(whisper_context * ctx, const std::string & path, const std::string & language, int threads, std::string & out) {
+static bool finish_take(whisper_context * ctx, const std::string & path, const std::string & language, int threads, const std::string & prompt, std::string & out) {
     std::vector<float> pcmf32;
     std::vector<std::vector<float>> pcmf32s;
     if (!read_audio_data(path, pcmf32, pcmf32s, false)) return false;
@@ -71,7 +71,7 @@ static bool finish_take(whisper_context * ctx, const std::string & path, const s
     wparams.debug_mode = false;
     wparams.tdrz_enable = false;
     wparams.suppress_regex = nullptr;
-    wparams.initial_prompt = "";
+    wparams.initial_prompt = prompt.c_str();
     wparams.carry_initial_prompt = false;
     wparams.greedy.best_of = best_of;
     wparams.beam_search.beam_size = beam_size;
@@ -119,18 +119,19 @@ int main() {
         for (;;) {
             uint32_t magic;
             if (fread(&magic, sizeof(magic), 1, stdin) != 1) return 0; // The take ended.
-            if (magic == 0x31464C50) { // PLF1: the take's finished text
+            if (magic == 0x32464C50) { // PLF2: the take's finished text
                 auto id = number();
                 auto language = text(16);
                 int final_threads = std::clamp(static_cast<int>(number()), 1, 8);
                 auto path = text(4096);
+                auto prompt = text(65536);
                 if (language.empty() || language == "auto" || whisper_lang_id(language.c_str()) < 0) {
                     put<uint32_t>(3); put(id); put(std::string("Unsupported language.")); fflush(stdout); continue;
                 }
                 start = Clock::now();
                 live.reset();
                 std::string result;
-                if (!finish_take(ctx.get(), path, language, final_threads, result)) {
+                if (!finish_take(ctx.get(), path, language, final_threads, prompt, result)) {
                     put<uint32_t>(3); put(id); put(std::string("Whisper could not read this recording.")); fflush(stdout); continue;
                 }
                 put<uint32_t>(4); put(id); put(result); put(elapsed(start)); fflush(stdout);

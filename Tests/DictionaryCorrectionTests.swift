@@ -1,5 +1,5 @@
 import Testing
-@testable import Yap
+@testable import PFlow
 
 struct DictionaryCorrectionTests {
     private func fix(_ text: String, _ terms: [String]) -> String {
@@ -7,20 +7,20 @@ struct DictionaryCorrectionTests {
     }
 
     @Test func replacesFirstLetterMiss() {
-        #expect(fix("I work at brigade now", ["Frigade"]) == "I work at Frigade now")
+        #expect(fix("I work at nora now", ["Mora"]) == "I work at Mora now")
     }
 
     @Test func matchesCaseInsensitivelyAndKeepsTermCasing() {
-        #expect(fix("call it BRIGADE", ["Frigade"]) == "call it Frigade")
+        #expect(fix("call it NORA", ["Mora"]) == "call it Mora")
     }
 
     @Test func leavesTheCorrectWordAlone() {
-        #expect(fix("welcome to Frigade", ["Frigade"]) == "welcome to Frigade")
+        #expect(fix("welcome to Mora", ["Mora"]) == "welcome to Mora")
     }
 
     @Test func ignoresWordsThatDifferByMoreThanTheFirstLetter() {
-        // "brigades" differs in length; "friends" differs in more than one spot.
-        #expect(fix("the brigades and friends", ["Frigade"]) == "the brigades and friends")
+        // "noras" differs in length; "friends" differs in more than one spot.
+        #expect(fix("the noras and friends", ["Mora"]) == "the noras and friends")
     }
 
     @Test func ignoresShortWords() {
@@ -29,10 +29,10 @@ struct DictionaryCorrectionTests {
     }
 
     @Test func preservesPunctuationAndSpacing() {
-        #expect(fix("(brigade)", ["Frigade"]) == "(Frigade)")
+        #expect(fix("(nora)", ["Mora"]) == "(Mora)")
     }
 
     @Test func noTermsIsANoOp() {
-        #expect(fix("brigade", []) == "brigade")
+        #expect(fix("nora", []) == "nora")
     }
 }

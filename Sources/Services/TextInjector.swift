@@ -78,7 +78,7 @@ protocol TextInjecting {
     var targetApplicationName: String? { get }
     var targetApplicationBundleID: String? { get }
     /// Records which app to paste into. Called the moment recording starts,
-    /// before any Yap UI appears, so the target can't be mistaken for our own HUD.
+    /// before any PFlow UI appears, so the target can't be mistaken for our own HUD.
     func captureTarget()
     func deliver(_ text: String) async -> InjectionOutcome
     func deliver(_ text: String, formatted: NSAttributedString?) async -> InjectionOutcome
@@ -118,9 +118,15 @@ protocol TextInjecting {
     /// The take ended without a finished text (recognition failed): the live words shown stay as they
     /// are, and pFlow Dictation lets go, so the person's input source comes back now, not at the next take.
     func endLive(session: String)
+    /// The finished text was seen to land: a next take in the same field may go right after it.
+    func noteLanded(_ text: String)
+    /// The take did not land: nothing for a next take to go right after.
+    func forgetLanded()
 }
 
 extension TextInjecting {
+    func noteLanded(_ text: String) {}
+    func forgetLanded() {}
     func finishInputMethod(session: String, text: String) async -> LiveInlineFinal? { nil }
     func liveHeldBack(session: String) -> Bool { false }
     func abandonLive(session: String) {}
@@ -166,6 +172,8 @@ final class TextInjector: TextInjecting {
     private var placeholder: EditorPlaceholder.Start?
     private var placeholderStart: Bool { placeholder != nil }
     private var fieldUnreadable = false
+    /// The focused field is a hidden box the app types through, not the page the person sees (Google Docs).
+    private var fieldIsStandIn = false
     private var composition: (composing: Bool, at: UInt64) = (false, 0)
     private var originalSelection: CFRange?
     private(set) var targetIsSecure = false
@@ -186,8 +194,28 @@ final class TextInjector: TextInjecting {
     private var inputMethodCheck: Task<Void, Never>?
     /// For a moment after a take: keeps the caret after the finished text (keepCaretAfterFinished).
     private var caretKeeper: Task<Void, Never>?
+    /// pFlow's last finished text that was seen to land, the field it went in, the character it ends
+    /// with and the one after it there. The next take in that field, with no key or click of the
+    /// person's since, goes right after it: its spacing comes from these, not from the caret the app
+    /// reports. T3 Code reports its caret early once its box holds paragraphs, so the next take came
+    /// with no space before it (owner 2026-11-11).
+    private struct Landed { let field: AXUIElement; let text: String; let last: Character; let next: Character?; let at: UInt64 }
+    private var landed: Landed?
+    /// Where this take's words go, when the app's caret cannot say: right after pFlow's last text, or
+    /// where its first live words showed. The characters on either side of that place, and its field.
+    private var continuing: (last: Character, next: Character?)?
+    private var continuingField: AXUIElement?
+    /// The words of the newest live mark, before spacing, to mark them again when the spacing changes.
+    private var lastMarkedWords: String?
+    /// Whether the person pressed a key or clicked since a time; nil when nothing is watching.
+    var personActed: (UInt64) -> Bool? = { PersonInput.shared.actedButEscape(since: $0) }
+    /// Whether the person clicked since a time; nil when nothing is watching.
+    var personClicked: (UInt64) -> Bool? = { PersonInput.shared.clicked(since: $0) }
     /// The first marks were taken back out and the client could not be read to prove them gone.
     private var inputMethodTakeBackUnread = false
+    /// The target app's focused field is such a hidden box now (replaceable in tests). Chrome just opened
+    /// has no field for Accessibility when the take begins; by its end, asked, it can say what its field is.
+    lazy var fieldIsStandInNow: () -> Bool = { [unowned self] in self.focusedFieldNow().map(FocusedElement.isStandIn) ?? false }
     /// The target app's focused field now (replaceable in tests).
     lazy var focusedFieldNow: () -> AXUIElement? = { [unowned self] in self.targetApp.flatMap(self.focusedField) }
     /// Whether the person pressed a key or clicked since the take's target was captured; nil when
@@ -272,6 +300,10 @@ final class TextInjector: TextInjecting {
         inputMethodStopNotice = nil
         previewNotice = nil
         inputMethodLeftWords = []
+        fieldIsStandIn = false
+        continuing = nil
+        continuingField = nil
+        lastMarkedWords = nil
         targetApp = NSWorkspace.shared.frontmostApplication
         PersonInput.shared.start()
         capturedAt = PersonInput.now()
@@ -282,12 +314,19 @@ final class TextInjector: TextInjecting {
     }
 
     #if DEBUG
+    /// Tests: a second look at the field within the same take, as `retryLive` makes.
+    func recaptureForTesting() { continueAfterLanded() }
+
     /// Tests: a take on pFlow Dictation over a given field, its text and caret (no real app).
-    func adoptInputMethodTakeForTesting(session: String, field: AXUIElement, value: String, caret: Int) {
-        targetField = field
-        fieldUnreadable = false
-        originalValue = value
-        originalSelection = CFRange(location: caret, length: 0)
+    func adoptInputMethodTakeForTesting(session: String, field: AXUIElement, value: String, caret: Int, standIn: Bool = false, noField: Bool = false) {
+        continuing = nil
+        continuingField = nil
+        lastMarkedWords = nil
+        targetField = noField ? nil : field
+        fieldUnreadable = standIn
+        fieldIsStandIn = standIn
+        originalValue = standIn || noField ? nil : value
+        originalSelection = standIn || noField ? nil : CFRange(location: caret, length: 0)
         placeholder = nil
         inputMethodTake = session
         inputMethodStopped = nil
@@ -295,6 +334,7 @@ final class TextInjector: TextInjecting {
         inputMethodNothingShown = false
         inputMethodAllowed = true
         inputMethodStarted = PersonInput.now()
+        continueAfterLanded()
     }
     #endif
 
@@ -306,15 +346,88 @@ final class TextInjector: TextInjecting {
         caretKeeper?.cancel()
         caretKeeper = nil
         targetField = targetApp.flatMap(focusedField)
+        // A hidden box the app types through (Google Docs) says nothing about the page the person sees:
+        // not its text, and not its caret. pFlow's words and the paste cannot be looked for there.
+        let standIn = targetField.map(FocusedElement.isStandIn) ?? false
+        if standIn, !fieldIsStandIn { ReasonLog.note("the focused field is a hidden box for a page the app draws: words in it cannot be checked") }
+        fieldIsStandIn = standIn
         // A field whose text Accessibility does not show is treated as unreadable.
-        fieldUnreadable = targetField.map(FocusedElement.unreadable) ?? false
-        originalValue = fieldUnreadable ? nil : targetField.flatMap { attribute($0, kAXValueAttribute) as? String }
-        originalSelection = targetField.flatMap(selection)
+        let view = Self.fieldView(standIn: standIn, unreadable: targetField.map(FocusedElement.unreadable) ?? false,
+                                  value: targetField.flatMap { attribute($0, kAXValueAttribute) as? String }, selection: targetField.flatMap(selection))
+        fieldUnreadable = view.unreadable
+        originalValue = view.value
+        originalSelection = view.selection
         placeholder = targetField.flatMap { field in
             EditorPlaceholder.start(value: originalValue, placeholderText: attribute(field, "AXPlaceholderValue") as? String,
                                     markedEmpty: markedEmpty(field), webContent: isWebContent(field))
         }
         targetIsSecure = targetField.map { attribute($0, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole } ?? false
+        continueAfterLanded()
+    }
+
+    /// At the start of a take: whether it goes right after pFlow's last text. Only in the same field, read
+    /// as text, with no selection, and nothing pressed or clicked since (unknown counts as pressed).
+    private func continueAfterLanded() {
+        guard let last = landed else {
+            // A second look at the field in the same take (retryLive): what the take follows stays, in that field only.
+            if let field = targetField, let earlier = continuingField, !CFEqual(field, earlier) { continuing = nil; continuingField = nil }
+            return
+        }
+        landed = nil
+        continuing = nil
+        continuingField = nil
+        guard let field = targetField, CFEqual(field, last.field), let value = originalValue, !placeholderStart,
+              (originalSelection?.length ?? 0) == 0, personActed(last.at) == false else { return }
+        // The field still holds pFlow's words there: an app, Voice Control or another tool can change it unseen.
+        let tail = Self.withoutSpacing(String(last.text.suffix(80))), now = Self.withoutSpacing(value)
+        guard !tail.isEmpty, last.next == nil ? now.hasSuffix(tail) : now.contains(tail) else { return }
+        continuing = (last.last, last.next)
+        continuingField = field
+        ReasonLog.note("this take goes right after pFlow's last text: its spacing from that, not the reported caret")
+    }
+
+    /// The finished text was seen to land: a next take in this field may go right after it. Any key or
+    /// click of the person's since this take began rules that out.
+    func noteLanded(_ text: String) {
+        guard let field = targetField, originalValue != nil, !fieldIsStandIn else { landed = nil; return }
+        let put = prepared(text).text
+        guard let last = put.last else { landed = nil; return }
+        var next: Character? = continuing.map { $0.next } ?? caretContext?.after.first
+        // The field ends with the words: nothing follows them there, whatever caret the app reported.
+        let words = Self.withoutSpacing(put)
+        if !words.isEmpty, let read = readTarget(field), Self.withoutSpacing(read).hasSuffix(words) { next = nil }
+        landed = Landed(field: field, text: put, last: last, next: next, at: capturedAt)
+    }
+
+    /// Where the first live words really showed, when that is not where the app reported its caret (T3
+    /// Code once its box holds paragraphs, after a click): the spacing for the rest of the take comes from
+    /// the field's text around them. True when that changed the spacing to use.
+    private func anchorSpacingAtMarks() -> Bool {
+        guard continuing == nil, let field = targetField, let original = originalValue, let caret = originalSelection, caret.length == 0,
+              let marked = inputMethod.newestMarked, !marked.isEmpty, let read = readTarget(field) else { return false }
+        // As the marks check reads a field: no invisible characters, a no-break space as a space.
+        func plain(_ text: String) -> String { InputMethodFinish.clean(text).replacingOccurrences(of: "\u{00A0}", with: " ") }
+        let shown = plain(read), words = plain(marked), before = plain(original)
+        guard let at = Self.marksPlace(value: shown, caret: nil, words: words),
+              at != (plain((original as NSString).substring(to: min(caret.location, (original as NSString).length))) as NSString).length else { return false }
+        let all = shown as NSString, length = (words as NSString).length
+        guard all.replacingCharacters(in: NSRange(location: at, length: length), with: "") == before,
+              let last = all.substring(to: at).last else { return false }
+        continuing = (last, all.substring(from: at + length).first)
+        continuingField = field
+        ReasonLog.note("the first live words showed away from the reported caret: spacing from where they are")
+        return true
+    }
+
+    /// The take did not land, or another app or field is next: nothing to go right after.
+    func forgetLanded() { landed = nil }
+
+    /// What a take may rely on from what Accessibility reports about its field: an unreadable field's
+    /// text is not its text; a hidden box's text and caret are not the page's.
+    nonisolated static func fieldView(standIn: Bool, unreadable: Bool, value: String?, selection: CFRange?)
+        -> (unreadable: Bool, value: String?, selection: CFRange?) {
+        let noText = standIn || unreadable
+        return (noText, noText ? nil : value, standIn ? nil : selection)
     }
 
     /// The field is web content: a Chromium or Electron app, or a page's web area (Safari).
@@ -375,6 +488,9 @@ final class TextInjector: TextInjecting {
         inputMethodTake = session
         inputMethodStarted = PersonInput.now()
         ReasonLog.note("live words by the input method")
+        // An Electron or Chromium app has no field for Accessibility until asked. Asked now (only once this
+        // route is chosen: a refused route keeps the ask for the other paths), it can say by the end of the take what its field is.
+        if targetField == nil, WebAppAccessibility.enable(targetApp) { ReasonLog.note("asked the app to turn on Accessibility: it had no field") }
         return .waiting
     }
 
@@ -495,7 +611,13 @@ final class TextInjector: TextInjecting {
 
     /// Spacing against the text around the caret, as the paste would put it.
     private func prepared(_ text: String, formatted: NSAttributedString? = nil) -> (text: String, formatted: NSAttributedString?) {
-        placeholderStart
+        if let continuing {
+            // Right after pFlow's last text: what touches it there, whatever caret the app reports.
+            let last = String(continuing.last)
+            return InsertionSpacing.prepare(text, formatted: formatted, value: last + (continuing.next.map(String.init) ?? ""),
+                                            selection: NSRange(location: (last as NSString).length, length: 0))
+        }
+        return placeholderStart
             ? InsertionSpacing.prepare(text, formatted: formatted, value: "", selection: NSRange(location: 0, length: 0))
             : InsertionSpacing.prepare(text, formatted: formatted, value: originalValue,
                                        selection: originalSelection.map { NSRange(location: $0.location, length: $0.length) })
@@ -516,6 +638,7 @@ final class TextInjector: TextInjecting {
                 // The first words go out once; nothing more is written through the client until
                 // they show in the target field at the caret (a client of another window would take them too).
                 if inputMethod.take?.seq == 0 {
+                    lastMarkedWords = words
                     guard inputMethod.mark(prepared(words).text) else { return stopInputMethod(.uncertain) }
                     lookForFirstMarks()
                 } else {
@@ -526,6 +649,7 @@ final class TextInjector: TextInjecting {
             // Before every further mark: the earlier ones show at the caret in the target field.
             if inputMethod.showingCandidates() != nil, marksAtCaret() == nil { return notInTarget() }
         }
+        lastMarkedWords = words
         guard inputMethod.mark(prepared(words).text) else { return stopInputMethod(.uncertain) }
         return nil
     }
@@ -560,6 +684,8 @@ final class TextInjector: TextInjecting {
                 looks += 1
                 if looks % 5 == 0, self.marksAtCaret(settled: 0.05) == nil, self.adoptFocusedFieldShowingMarks() { continue }
                 if let seq = self.marksAtCaret(settled: 0.05) {
+                    // Looked at while the words still show: the first take in an app takes them back out to check it.
+                    let anchored = self.anchorSpacingAtMarks()
                     let probation = self.inputMethod.provisional
                     var again: String?
                     if let bundle = self.inputMethod.take?.bundle, self.appMarks[bundle] == nil {
@@ -571,6 +697,9 @@ final class TextInjector: TextInjecting {
                                              : "input method words seen in the target")
                     if let words = self.inputMethodPending {
                         self.inputMethodPending = nil
+                        self.lastMarkedWords = words
+                        if !self.inputMethod.mark(self.prepared(words).text) { _ = self.stopInputMethod(.uncertain) }
+                    } else if anchored, let words = self.lastMarkedWords {
                         if !self.inputMethod.mark(self.prepared(words).text) { _ = self.stopInputMethod(.uncertain) }
                     } else if let again, !self.inputMethod.mark(again) {
                         _ = self.stopInputMethod(.uncertain)
@@ -792,18 +921,36 @@ final class TextInjector: TextInjecting {
         }
         if let stop = markedTextCheck() { return .kept(stopInputMethod(stop)) }
         let final = prepared(text).text
+        // Several lines never go in through the input method: a rich web editor takes a commit with line
+        // breaks apart and scatters its letters (T3 Code, VM 2026-11-03: a General notes report ended
+        // "...NEXT STE ... next week.PS.LS.TS.RY"). The live words come back out and the finished text
+        // goes in by the checked paste, as with Live text off (a report keeps its bold headings there).
+        let severalLines = InputMethodFinish.pastesInstead(final)
         // The finished text goes through the input method only after its marks were seen at the caret in
         // the target this take, and are still there. Otherwise they come back out, and the usual checked
         // paste follows only once the input method reports them gone; if it does not, the Copy card.
-        let atCaret = targetReadable && inputMethod.confirmed ? await targetShowsMarks(waiting: 0.5) : false
-        if InputMethodFinish.takesBackFirst(targetReadable: targetReadable, confirmed: inputMethod.confirmed, marksAtCaret: atCaret) {
-            ReasonLog.note(inputMethod.confirmed ? "input method words no longer at the caret: taken back out"
-                                                 : "input method words never seen in the target: taken back out")
+        let atCaret = !severalLines && targetReadable && inputMethod.confirmed ? await targetShowsMarks(waiting: 0.5) : false
+        if severalLines || InputMethodFinish.takesBackFirst(targetReadable: targetReadable, confirmed: inputMethod.confirmed, marksAtCaret: atCaret) {
+            ReasonLog.note(severalLines ? "finished text has several lines: live words taken back out for the paste"
+                           : inputMethod.confirmed ? "input method words no longer at the caret: taken back out"
+                                                   : "input method words never seen in the target: taken back out")
             let words = [inputMethod.newestMarked, inputMethod.everyMarkTyped].compactMap { $0 }
-            let cleared = await inputMethod.clear()
+            var cleared = await inputMethod.clear()
+            // In a hidden box the client's text around the words says nothing about the page, so "could
+            // not read it" is all it can ever say (Google Docs). Nothing is marked any more: that is the
+            // proof there is, and the words were seen to go. A client still marking them is no proof.
+            // A click of the person's during the take can make the app keep the words itself: then "nothing
+            // marked" is no proof, and the finished text stays on the card rather than go in twice. (A key,
+            // Escape to stop waiting among them, does not.)
+            if !cleared, fieldIsStandIn || fieldIsStandInNow(), inputMethod.lastClearReason == InputMethodTakeBack.unread.rawValue,
+               personClicked(capturedAt) != true {
+                ReasonLog.note("hidden box: nothing is marked any more, so the words are gone")
+                cleared = true
+            }
             if !cleared { inputMethodLeftWords = words }
             inputMethod.end()
             if !cleared { ReasonLog.note("input method words not proven gone: the finished text stays on the card") }
+            if cleared { await waitForFieldAsBefore() }
             return cleared ? InputMethodFinish.afterTakeBack(cleared: true) : overLeftWords() ?? InputMethodFinish.afterTakeBack(cleared: false)
         }
         let result = await inputMethod.commit(final)
@@ -876,6 +1023,31 @@ final class TextInjector: TextInjecting {
         return false
     }
 
+    /// After the live words came back out at the end of a take, before the checked paste looks at the
+    /// field: it reads as it did before the take again. A web editor reports its text a moment after it
+    /// changes (T3 Code, VM 2026-11-07: a report after a take-back was refused as "the text changed").
+    private func waitForFieldAsBefore() async {
+        guard targetReadable, let targetField, let originalValue else { return }
+        let deadline = Date().addingTimeInterval(Self.asBeforeWithin)
+        var waited = false
+        repeat {
+            if attribute(targetField, kAXValueAttribute) as? String == originalValue {
+                if waited { ReasonLog.note("after the take-back the field read as before once it settled") }
+                return
+            }
+            waited = true
+            try? await Task.sleep(for: .milliseconds(40))
+        } while Date() < deadline
+        let now = attribute(targetField, kAXValueAttribute) as? String
+        ReasonLog.note(now == nil ? "after the take-back the field could not be read"
+                       : Self.sameButSpacing(now!, originalValue) ? "after the take-back the field differs from before only in spaces or line breaks"
+                       : now!.count > originalValue.count ? "after the take-back the field holds more than before"
+                       : "after the take-back the field holds less than before")
+    }
+
+    /// How long the field may take to read as before after a take-back.
+    static let asBeforeWithin: TimeInterval = 1.2
+
     /// The take's marks are not at the caret in the target field (another window or field of the app
     /// has them): they are taken back out of that client. The finished text goes in the usual way at
     /// the end only once the input method reports them gone; otherwise it stays on the Copy card.
@@ -916,8 +1088,10 @@ final class TextInjector: TextInjecting {
         guard let targetField, originalValue != nil else { return false }
         let expected = placeholderStart ? final : expectedValue(inserting: final)
         let committedAt = PersonInput.now()
+        // (Several lines never get here: they are pasted, see `pastesInstead`.)
+        var read: String?
         for _ in 0..<10 {
-            let read = readTarget(targetField)
+            read = readTarget(targetField)
             if EditorPlaceholder.landed(read, expected: expected, start: originalValue, startedAsPlaceholder: placeholderStart) { return true }
             // An app that keeps one line break where the text has a blank line between paragraphs
             // (T3 Code): the same text, but its caret ends that many characters early, inside the
@@ -927,10 +1101,57 @@ final class TextInjector: TextInjecting {
                 keepCaretAfterFinished(committedAt: committedAt)
                 return true
             }
+            // An app that lays out lines its own way (its own paragraph marks, no blank lines,
+            // spaces trimmed at line ends): every other character the same, in the same order.
+            if let read, let expected, Self.sameButSpacing(read, expected) {
+                ReasonLog.note("finished text seen with other spaces or line breaks")
+                keepCaretAfterFinished(committedAt: committedAt)
+                return true
+            }
+            // Its caret does not count the text the way its value does (T3 Code with paragraphs in the
+            // box): the finished text is in the field once, the rest as before. The caret is the app's.
+            if let read, let original = originalValue, !placeholderStart,
+               InputMethodFinish.insertedOnce(final, read: read, original: original, ignoringSpacing: true) {
+                ReasonLog.note("finished text seen once in the field, the rest as before")
+                return true
+            }
             try? await Task.sleep(for: .milliseconds(100))
+        }
+        switch Self.readBack(read, final: final, expected: expected, before: originalValue) {
+        case .unreadable: ReasonLog.note("read back: the field could not be read")
+        case .asBefore: ReasonLog.note("read back: the field as it was before the take")
+        case .twice: ReasonLog.note("read back: the finished text more than once")
+        case .shorter: ReasonLog.note("read back: other text, shorter than expected")
+        case .longer: ReasonLog.note("read back: other text, longer than expected")
         }
         return false
     }
+
+    /// What the field showed when the finished text was not seen, for the log. Never the words.
+    enum ReadBack: Equatable { case unreadable, asBefore, twice, shorter, longer }
+
+    nonisolated static func readBack(_ read: String?, final: String, expected: String?, before: String?) -> ReadBack {
+        guard let read else { return .unreadable }
+        let field = withoutSpacing(read), words = withoutSpacing(final)
+        if let before, field == withoutSpacing(before) { return .asBefore }
+        if !words.isEmpty, field.components(separatedBy: words).count > 2 { return .twice }
+        return field.count < withoutSpacing(expected ?? final).count ? .shorter : .longer
+    }
+
+    /// The text without spaces, line breaks, paragraph marks or invisible placeholders.
+    nonisolated static func withoutSpacing(_ text: String) -> String {
+        let invisible: Set<Unicode.Scalar> = ["\u{FFFC}", "\u{200B}", "\u{FEFF}"]
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) && !invisible.contains($0) })
+        return String(scalars)
+    }
+
+    /// The same characters in the same order once spaces and line breaks are set aside.
+    nonisolated static func sameButSpacing(_ read: String, _ expected: String) -> Bool {
+        let field = withoutSpacing(read)
+        return read != expected && !field.isEmpty && field == withoutSpacing(expected)
+    }
+
 
     /// The same text, except that blank lines between paragraphs read as single line breaks.
     nonisolated static func sameButParagraphBreaks(_ read: String, _ expected: String) -> Bool {
@@ -956,8 +1177,19 @@ final class TextInjector: TextInjecting {
     /// moment after the commit, a caret or selection inside the finished text becomes a caret at its
     /// end. Never when the person has pressed a key or clicked since the commit.
     private func keepCaretAfterFinished(committedAt: UInt64) {
-        guard let field = targetField, let context = caretContext else { return }
-        let start = (context.before as NSString).length
+        // Only for a take at the end of the field. A caret reported inside the text is the app's word
+        // against pFlow's (T3 Code counts it its own way once the box holds paragraphs): never moved there.
+        let start: Int
+        if let continuing {
+            // Right after pFlow's last text at the end: wherever the app says the caret is, it belongs at the end.
+            guard continuing.next == nil else { return }
+            start = 0
+        } else {
+            guard let context = caretContext, context.after.isEmpty else { return }
+            start = (context.before as NSString).length
+        }
+        let after = ""
+        guard let field = targetField else { return }
         caretKeeper?.cancel()
         caretKeeper = Task { @MainActor [weak self] in
             var moved = false
@@ -965,7 +1197,7 @@ final class TextInjector: TextInjecting {
                 if wait > 0 { try? await Task.sleep(for: .milliseconds(wait)) }
                 guard !Task.isCancelled, let self, PersonInput.shared.acted(since: committedAt) != true,
                       let read = self.readTarget(field),
-                      let end = Self.caretAfterFinished(read: read, after: context.after),
+                      let end = Self.caretAfterFinished(read: read, after: after),
                       let now = self.selection(field) else { return }
                 guard Self.caretNeedsMoving(now, start: start, end: end) else { continue }
                 var range = CFRange(location: end, length: 0)
@@ -1177,20 +1409,33 @@ final class TextInjector: TextInjecting {
         let placeholderStart = self.placeholderStart
         let pastedAt = PersonInput.now()
         // Single line breaks where the text has blank lines between paragraphs (T3 Code): the same text.
-        var breaksOnly = false
-        let seen = await Self.pasteSeen(reads: keepCopy ? 30 : 20, late: Self.lateReads, read: read,
+        var breaksOnly = false, spacingOnly = false, elsewhere = false
+        // Several lines take some apps longer to show (T3 Code: over a second for a report).
+        let severalLines = InputMethodFinish.pastesInstead(text)
+        let seen = await Self.pasteSeen(reads: severalLines ? 40 : keepCopy ? 30 : 20, late: Self.lateReads, read: read,
                                          landed: { now in
                                              if EditorPlaceholder.landed(now, expected: expected, start: before, startedAsPlaceholder: placeholderStart) { return true }
-                                             guard let now, let expected, Self.sameButParagraphBreaks(now, expected) else { return false }
-                                             breaksOnly = true
-                                             return true
+                                             guard let now, let expected else { return false }
+                                             if Self.sameButParagraphBreaks(now, expected) { breaksOnly = true; return true }
+                                             // Lines laid out the app's own way: every other character the same, in order.
+                                             if Self.sameButSpacing(now, expected) { spacingOnly = true; return true }
+                                             // The app's caret does not count its text as its value does
+                                             // (T3 Code with paragraphs in the box): in once, the rest as before.
+                                             if let before, !placeholderStart,
+                                                InputMethodFinish.insertedOnce(text, read: now, original: before, ignoringSpacing: true) {
+                                                 elsewhere = true; return true
+                                             }
+                                             return false
                                          },
-                                         asBefore: { now in before.map { !$0.isEmpty && EditorPlaceholder.same(now, $0, startedAsPlaceholder: false) } ?? false },
+                                         asBefore: { now in before.map { Self.readsAsBeforeWithText(now, before: $0) } ?? false },
                                          owned: { PasteboardSnapshot.isOwned(self.pasteboard, change: change, session: sessionID) },
                                          wait: { await withCheckedContinuation { continuation in
                                              DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { continuation.resume() } } })
-        if breaksOnly, seen == .landed || seen == .landedLate {
-            ReasonLog.note("pasted text seen with single line breaks between paragraphs")
+        if elsewhere, seen == .landed || seen == .landedLate {
+            ReasonLog.note("pasted text seen once in the field, the rest as before")
+        } else if breaksOnly || spacingOnly, seen == .landed || seen == .landedLate {
+            ReasonLog.note(breaksOnly ? "pasted text seen with single line breaks between paragraphs"
+                                      : "pasted text seen with other spaces or line breaks")
             keepCaretAfterFinished(committedAt: pastedAt)
         }
         switch seen {
@@ -1203,6 +1448,12 @@ final class TextInjector: TextInjecting {
             return .savedToHistory(.notTaken)
         case .unconfirmed: return .unconfirmed
         }
+    }
+
+    /// The field still reads as before, and what it held before is something a person can see. A field
+    /// that held nothing, or only invisible characters (a hidden typing box), proves nothing either way.
+    nonisolated static func readsAsBeforeWithText(_ now: String?, before: String) -> Bool {
+        !InputMethodFinish.clean(before).isEmpty && EditorPlaceholder.same(now, before, startedAsPlaceholder: false)
     }
 
     enum PasteSeen: Equatable { case landed, landedLate, notTaken, unconfirmed }
@@ -1315,7 +1566,7 @@ final class TextInjector: TextInjecting {
 }
 
 enum PasteboardSnapshot {
-    static let sessionType = NSPasteboard.PasteboardType("com.frigade.yap.session")
+    static let sessionType = NSPasteboard.PasteboardType("com.pesh.pflow.session")
 
     /// Every item of the clipboard with every type's data, so it can come back whole. Nil when any
     /// type gives no data (a promise its app no longer keeps, an Excel range's lazy formats): a
@@ -1336,7 +1587,8 @@ enum PasteboardSnapshot {
     }
 
     static func isOwned(_ pasteboard: NSPasteboard, change: Int, session: String) -> Bool {
-        pasteboard.changeCount == change && pasteboard.string(forType: sessionType) == session
+        pasteboard.changeCount == change && (pasteboard.string(forType: sessionType) == session
+            || pasteboard.string(forType: NSPasteboard.PasteboardType(LegacyIdentity.clipboardType)) == session)
     }
 
     @discardableResult

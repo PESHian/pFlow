@@ -42,5 +42,7 @@ final class HUDModel {
     /// History is saved to disk. False when the History file could not be opened this launch: the
     /// words are kept only until pFlow quits, and the card says that, not "Saved in History".
     var historySaved = true
+    /// The template formatting this take (or just turned on by voice): the capsule shows its name.
+    var templateName: String?
     var onGrantAccessibility: (() -> Void)?
 }

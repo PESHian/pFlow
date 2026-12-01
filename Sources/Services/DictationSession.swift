@@ -2,6 +2,7 @@ import AVFoundation
 
 @MainActor
 protocol DictationSessioning: AnyObject {
+    var finishedEngine: TranscriptionEngine { get }
     var onLevel: ((Float) -> Void)? { get set }
     /// Transcript revisions for the take started with `start(take:)`, on the
     /// main thread. Bursts are coalesced, so not every revision arrives.
@@ -19,6 +20,7 @@ protocol DictationSessioning: AnyObject {
 }
 
 extension DictationSessioning {
+    var finishedEngine: TranscriptionEngine { .apple }
     func cancel() async { _ = try? await stop() }
     var onLiveStopped: (() -> Void)? {
         get { nil }
@@ -49,6 +51,7 @@ extension AudioCaptureService: AudioCapturing {}
 
 @MainActor
 final class DictationSession: DictationSessioning {
+    private(set) var finishedEngine: TranscriptionEngine = .apple
     var onLevel: ((Float) -> Void)?
     var onTranscript: ((TranscriptUpdate) -> Void)?
     var onLiveStopped: (() -> Void)?
@@ -56,6 +59,7 @@ final class DictationSession: DictationSessioning {
 
     private let capture: AudioCapturing
     private let whisperModel: URL
+    private let parakeetEngine: (StreamingTranscriber) -> ParakeetTranscriber
     private let appleEngine: () -> StreamingTranscriber
     /// The fast recognizer for live words only (DualTranscriber); nil keeps one recognizer.
     private let appleLiveEngine: (() -> StreamingTranscriber)?
@@ -95,7 +99,9 @@ final class DictationSession: DictationSessioning {
          whisperModel: URL = WhisperModelStore.modelURL,
          appleEngine: @escaping () -> StreamingTranscriber = { TranscriptionService() },
          appleLiveEngine: (() -> StreamingTranscriber)? = { TranscriptionService(fastResults: true) },
-         relay: AudioBufferRelay = AudioBufferRelay()) {
+         relay: AudioBufferRelay = AudioBufferRelay(),
+         parakeetEngine: @escaping (StreamingTranscriber) -> ParakeetTranscriber = { ParakeetTranscriber(fallback: $0) }) {
+        self.parakeetEngine = parakeetEngine
         self.relay = relay
         self.locale = locale
         self.capture = capture
@@ -134,6 +140,7 @@ final class DictationSession: DictationSessioning {
         let feed = LiveTranscriptFeed(session: take) { [weak self] update in self?.onTranscript?(update) }
         self.feed = feed
         let choice = selectedEngine()
+        finishedEngine = choice
         if choice == .whisper, !WhisperModelStore.hasModel(at: whisperModel) {
             throw WhisperError.modelNeeded
         }
@@ -183,7 +190,7 @@ final class DictationSession: DictationSessioning {
             guard live, let fast = appleLiveEngine else { return appleEngine() }
             return DualTranscriber(live: fast(), final: appleEngine())
         }
-        let engine: StreamingTranscriber = choice == .apple ? apple()
+        let engine: StreamingTranscriber = choice == .parakeet ? parakeetEngine(apple()) : choice == .apple ? apple()
             : WhisperTranscriber(modelURL: model, liveWorker: live ? { WhisperLiveProcess(model: model) } : nil)
         engine.onTranscript = { text in feed.post(text) }
         engine.onLiveStopped = { [weak self] in
@@ -217,6 +224,10 @@ final class DictationSession: DictationSessioning {
             self.feed = nil
         }
         let text = try await transcriber?.finish() ?? ""
+        if let parakeet = transcriber as? ParakeetTranscriber {
+            finishedEngine = parakeet.usedParakeet ? .parakeet : .apple
+        }
+        if TroubleshootingLog.isOn { TroubleshootingLog.append("take listener: \(finishedEngine.rawValue)", by: .app) }
         // Audio held while recognition got ready ran past what pFlow keeps: the text has a gap, so
         // it is never put in as if whole; the take keeps it in History and says what happened.
         if dropped > 0 {

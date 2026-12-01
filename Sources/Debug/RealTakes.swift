@@ -52,10 +52,14 @@ final class RealPipeline {
 final class FinishedTextOverride: TranscriptCleaning {
     let base: TranscriptCleaning
     var text: String?
+    var delay: Double?
     init(base: TranscriptCleaning) { self.base = base }
     var isAvailable: Bool { text != nil || base.isAvailable }
     func process(_ input: String, cleanup: Bool, vocabulary: [String]) async -> String {
-        if let text { return text }
+        if let text {
+            if let delay { try? await Task.sleep(for: .seconds(delay)) }
+            return text
+        }
         return await base.process(input, cleanup: cleanup, vocabulary: vocabulary)
     }
 }
@@ -111,7 +115,7 @@ extension TakeHarness {
         let pipeline = realPipeline()
         let recordings = Self.recordings()
         guard !recordings.isEmpty else { return ["error": "no recordings in ~/pflow-audio"] }
-        let (audio, spoken) = recordings[takeIndex % recordings.count]
+        let (audio, spoken) = target.audioName.flatMap { name in recordings.first { $0.0.lastPathComponent == name } } ?? recordings[takeIndex % recordings.count]
         takeIndex += 1
         var record: [String: Any] = ["target": target.name, "way": way, "label": label, "audio": audio.lastPathComponent, "spoken": spoken]
         guard await activate(target.app) else { record["error"] = "could not bring the app forward"; return record }
@@ -122,11 +126,12 @@ extension TakeHarness {
             await pause(quickRun ? 0.3 : 0.6)
         }
         if target.emptyBeforeTake, !quick { await emptyField(target) }
-        if target.name != "vscode", target.field != nil, !quick { await caretToEnd(target) }
+        if target.name != "vscode", !target.name.hasPrefix("gdoc"), target.field != nil, !quick { await caretToEnd(target) }
         var before = quick ? Self.lastAfter[target.name] ?? "" : await target.readBack() ?? ""
         if target.name.contains("tiptap"), before.trimmingCharacters(in: .whitespacesAndNewlines) == "Write a message" { before = "" }
         pipeline.finished.text = target.fixedPair?.1
-        defer { pipeline.finished.text = nil }
+        pipeline.finished.delay = target.finishDelay
+        defer { pipeline.finished.text = nil; pipeline.finished.delay = nil }
         try? audio.path.write(to: pipeline.next, atomically: true, encoding: .utf8)
         let sourceBefore = InputMethodInstall.currentSourceID() ?? "?"
         let board = NSPasteboard.general
@@ -156,6 +161,18 @@ extension TakeHarness {
         }
         var liveSeen = 0, firstLiveMs = -1, previewSeen = 0, sourceDuring = "?"
         var duringRan = false
+        // What pFlow's check reads in the field while its words show: text, caret, marked length (fictional words).
+        func probe() -> [String: Any] {
+            guard let field = focused(target.app.processIdentifier) else { return ["field": "none"] }
+            var out: [String: Any] = ["ms": Int(Date().timeIntervalSince(started) * 1000), "value": string(field, kAXValueAttribute) ?? "nil",
+                                      "marked": FocusedElement.markedLength(field) ?? -1]
+            if let raw = attribute(field, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() {
+                var range = CFRange()
+                if AXValueGetValue(raw as! AXValue, .cfRange, &range) { out["selection"] = [range.location, range.length] }
+            }
+            return out
+        }
+        var probes = [probe()]
         while Date().timeIntervalSince(started) < seconds {
             await pause(0.1)
             if sourceDuring == "?", Date().timeIntervalSince(started) > 1 { sourceDuring = InputMethodInstall.currentSourceID() ?? "?" }
@@ -172,6 +189,7 @@ extension TakeHarness {
             }
             let shown = pipeline.hud.model.livePreview ? pipeline.hud.model.partial.split(whereSeparator: \.isWhitespace).count : 0
             previewSeen = max(previewSeen, shown)
+            if probes.count < 30 { probes.append(probe()) }
             if !duringRan, Date().timeIntervalSince(started) > 1.6, let during { duringRan = true; await during() }
         }
         // Finish: let go, or tap once ("taplong": that tap held 1.5 s, past the paste).
@@ -180,7 +198,7 @@ extension TakeHarness {
         } else {
             rightCommand(down: true); await pause(way == "taplong" ? 1.5 : 0.06); rightCommand(down: false)
         }
-        _ = await waitFor(25) { pipeline.coordinator.state == .idle }
+        _ = await waitFor(25 + (target.finishDelay ?? 0)) { pipeline.coordinator.state == .idle }
         Self.lastIdleAt = Date()
         // The caret right as the take ends and a moment later (an app can move it after re-drawing).
         var carets: [Int] = []
@@ -197,6 +215,7 @@ extension TakeHarness {
         let after = await target.readBack() ?? ""
         Self.lastAfter[target.name] = after
         let final = pipeline.history.saved.last ?? ""
+        record["probes"] = probes
         record["liveWordsSeen"] = liveSeen
         // From the moment the recording began to play (speech starts within 10 ms of it).
         record["firstVisibleAfterSpeechMs"] = firstVisibleAt.flatMap { at in QueuedFileCapture.startedAt.map { Int((at - $0) * 1000) } } ?? -1
@@ -217,9 +236,10 @@ extension TakeHarness {
         record["sourceAfter"] = InputMethodInstall.currentSourceID() ?? "?"
         record["sourceRestored"] = (InputMethodInstall.currentSourceID() ?? "") == sourceBefore
         record["clipboardUntouched"] = board.changeCount == clipboardCount && board.string(forType: .string) == marker
+        record["clipboardBack"] = board.string(forType: .string) == marker
         record["reasons"] = ReasonLog.recent
         record["caretsAtEnd"] = carets.map(String.init).joined(separator: ",")
-        if target.fixedPair != nil {
+        if target.fixedPair != nil, target.probeCaret {
             // The real caret: a person's key after the take, and where its letter lands.
             personType("Z")
             await pause(0.6)
@@ -381,13 +401,14 @@ extension TakeHarness {
     /// shown as the real window. A capture script outside pFlow (the VM driver) photographs the
     /// window's rectangle, named in "update-shot", and answers in "update-shot-done".
     func updateRenders() async -> [String: Any] {
-        let release = GitHubRelease(version: "0.3.17", page: GitHubReleases.releasesPage,
-                                    dmg: URL(string: "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.10.25.1/pFlow-Mac-0.3.17.dmg")!,
-                                    bytes: 6_601_374, sha256: String(repeating: "0", count: 64), checksumFile: nil)
-        let file = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads/pFlow-Mac-0.3.17.dmg")
+        // A release that is on GitHub now (older Mac downloads were removed on 2026-11-03).
+        let release = GitHubRelease(version: "0.3.21", page: GitHubReleases.releasesPage,
+                                    dmg: URL(string: "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.11.03.1/pFlow-Mac-0.3.21.dmg")!,
+                                    bytes: 6_746_109, sha256: "d542aa7730a70d3a81aac61909c97109bfccd3368927a1a002ca00d84a6a4631", checksumFile: nil)
+        let file = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads/pFlow-Mac-0.3.21.dmg")
         let states: [(String, GitHubUpdateState)] = [
             ("01-idle", .idle), ("02-checking", .checking), ("03-newer", .newer(release)), ("04-up-to-date", .upToDate("0.3.18")),
-            ("05-downloading", .downloading(release, received: 3_145_728, total: 6_601_374)), ("06-verifying", .verifying(release)),
+            ("05-downloading", .downloading(release, received: 3_145_728, total: 6_746_109)), ("06-verifying", .verifying(release)),
             ("07-ready", .ready(release, file: file)),
             ("08-error-offline", .failed(.offline, retry: nil)), ("09-error-rate-limit", .failed(.rateLimited, retry: nil)),
             ("10-error-no-mac-asset", .failed(.noMacAsset, retry: nil)), ("11-error-no-checksum", .failed(.noChecksum, retry: nil)),

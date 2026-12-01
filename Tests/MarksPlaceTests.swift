@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Owner 2026-11-01, T3 Code: after a click from its browser pane into the message box, live words
 /// started and then went to pFlow's card. When the field pFlow captured never shows the words, the
@@ -65,5 +65,38 @@ struct MarksPlaceTests {
         moves.noteMoveForTesting()
         #expect(moves.moved(since: before))
         #expect(!moves.moved(since: PersonInput.now() + 1_000_000_000))
+    }
+}
+
+/// Owner 2026-11-03: every long take with paragraphs (and the General notes reports) ended "committed
+/// but not seen" about one second after the take, while the text was in his app. An app that lays the
+/// lines out its own way still shows the finished text.
+struct FinishedTextSeenTests {
+    private let report = "NOTES\n\nSUMMARY\nSam called about the roof.\n\nKEY POINTS\n• The roof leaks.\n• Call Friday.\n\nNEXT STEPS\nNone mentioned."
+
+    @Test func linesLaidOutTheAppsOwnWayAreTheSameText() {
+        let expected = "Dear Sam, " + report
+        for read in [expected.replacingOccurrences(of: "\n\n", with: "\n"),
+                     expected.replacingOccurrences(of: "\n", with: "\u{2029}"),
+                     expected.replacingOccurrences(of: "\n\n", with: " \n"),
+                     expected.replacingOccurrences(of: "• ", with: "•\u{00A0}"),
+                     expected + "\n",
+                     expected.replacingOccurrences(of: "\n", with: "\n\u{FFFC}")] {
+            #expect(TextInjector.sameButSpacing(read, expected), "\(read.debugDescription)")
+        }
+        #expect(!TextInjector.sameButSpacing(expected, expected), "an exact match is checked the usual way")
+        #expect(!TextInjector.sameButSpacing(expected.replacingOccurrences(of: "roof", with: "roofs"), expected), "a word changed")
+        #expect(!TextInjector.sameButSpacing("Dear Sam, " + report + report, expected), "twice")
+        #expect(!TextInjector.sameButSpacing("Dear Sam, ", expected), "not there")
+        #expect(!TextInjector.sameButSpacing("", ""))
+    }
+
+    @Test func theLogSaysWhatTheFieldShowedWithoutTheWords() {
+        let expected = "Dear Sam, " + report
+        #expect(TextInjector.readBack(nil, final: report, expected: expected, before: "Dear Sam, ") == .unreadable)
+        #expect(TextInjector.readBack("Dear Sam,", final: report, expected: expected, before: "Dear Sam, ") == .asBefore)
+        #expect(TextInjector.readBack("Dear Sam, " + report + report, final: report, expected: expected, before: "Dear Sam, ") == .twice)
+        #expect(TextInjector.readBack("Dear Sam, NOTES", final: report, expected: expected, before: "Dear Sam, ") == .shorter)
+        #expect(TextInjector.readBack(expected + " and more words", final: report, expected: expected, before: "Dear Sam, ") == .longer)
     }
 }

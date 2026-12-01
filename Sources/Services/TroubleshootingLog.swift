@@ -5,8 +5,8 @@ import Foundation
 /// reason names: never dictated text, field contents, app names or window
 /// titles) in the system log and in files in pFlow's support folder, which
 /// Save log… joins into one file to send. Turning it off deletes the files.
-/// While it is off, a Release build writes no reason line anywhere; Debug
-/// builds (test Macs only) always write the system log. Shared by both programs.
+/// While it is off, no build writes reason lines to files or the system log.
+/// Debug unit tests can inspect their in-memory trace. Shared by both programs.
 enum TroubleshootingLog {
     static let defaultsKey = "troubleshootingLog"
     /// Per file; at this size it becomes the one older file and a new one starts.

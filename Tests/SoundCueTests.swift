@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import Yap
+@testable import PFlow
 
 struct SoundCueTests {
     @Test func shortCuesAreBundledAndPlayable() throws {

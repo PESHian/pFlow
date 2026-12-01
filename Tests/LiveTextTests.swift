@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
-@testable import Yap
+@testable import PFlow
 
 private final class FixtureBundle {}
 
@@ -781,5 +781,40 @@ struct LiveTextTests {
         }
         print("pflow-hud-heights \(heights.sorted { $0.key < $1.key })")
         #expect(heights["380-large"]! > heights["380-normal"]!)
+    }
+}
+
+/// 0.3.22: the capsule grows into the template name chip while a template formats the take, around its
+/// own center, whichever comes first (the name or the phase), and is the capsule again at the next take.
+@MainActor
+struct TemplateChipPanelTests {
+    @Test func theCapsuleGrowsIntoTheNameChipAroundItsCenter() throws {
+        let scratch = ScratchDefaults("pflow.hud.chip.tests")
+        let hud = HUDController(pasteboard: NSPasteboard(name: .init("pflow.chip.tests.\(UUID().uuidString)")), defaults: scratch.defaults)
+        let capsule = NSSize(width: RecordingHUDView.capsuleSize.width, height: RecordingHUDView.capsuleSize.height)
+        let chip = NSSize(width: RecordingHUDView.templateChipWidth("General notes"), height: RecordingHUDView.capsuleSize.height)
+        #expect(chip.width > capsule.width + 30, "the name needs more room than the capsule")
+        for nameFirst in [true, false] {
+            hud.show(device: nil, livePreview: false)
+            let panel = try #require(hud.panelForTesting)
+            #expect(panel.frame.size == capsule)
+            let center = panel.frame.midX
+            hud.setPhase(.transcribing)
+            if nameFirst {
+                hud.setTemplateName("General notes")
+                #expect(panel.frame.size == capsule, "no chip until the template formats")
+                hud.setPhase(.cleaning)
+            } else {
+                hud.setPhase(.cleaning)
+                hud.setTemplateName("General notes")
+            }
+            #expect(panel.frame.size == chip)
+            #expect(abs(panel.frame.midX - center) <= 1)
+            hud.hide(after: 0)
+        }
+        hud.show(device: nil, livePreview: false)
+        #expect(try #require(hud.panelForTesting).frame.size == capsule, "the next take starts as the capsule")
+        hud.hide(after: 0)
+        #expect(RecordingHUDView.templateChipWidth(String(repeating: "Quarterly summary ", count: 8)) == RecordingHUDView.templateChipMaxWidth)
     }
 }

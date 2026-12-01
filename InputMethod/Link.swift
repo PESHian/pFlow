@@ -3,29 +3,6 @@ import Carbon
 import InputMethodKit
 import os
 
-/// Reason lines, the same subsystem as pFlow's (fixed words, no text, no client
-/// names), kept only while pFlow's Troubleshooting log is on (`TroubleshootingLog`).
-struct ReasonLines {
-    private let logger = Logger(subsystem: "com.pesh.pflow", category: "inputmethod")
-
-    func notice(_ line: String) {
-        let on = TroubleshootingLog.isOn
-        #if DEBUG
-        logger.notice("\(line, privacy: .public)")
-        #else
-        if on { logger.notice("\(line, privacy: .public)") }
-        #endif
-        if on { TroubleshootingLog.append(line, by: .inputMethod) }
-    }
-
-    /// Only in the system log, and only on a test Mac.
-    func debug(_ line: String) {
-        #if DEBUG
-        logger.debug("\(line, privacy: .public)")
-        #endif
-    }
-}
-
 let reasons = ReasonLines()
 
 /// The input method's side of the private channel, and its one take.

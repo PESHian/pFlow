@@ -49,7 +49,8 @@ copied out of the package without its accompanying files.
 MAC: Apple Silicon, macOS 27 or later
 
 1. Quit pFlow before updating.
-2. Download pFlow-Mac-0.3.5-testing.dmg from the same GitHub releases page.
+2. Open the latest release on the same GitHub releases page and download its
+   pFlow-Mac DMG (pFlow-Mac-<version>.dmg).
 3. Open the DMG and drag pFlow by Pesh into Applications. Open pFlow there.
 4. This testing build is not notarized. If blocked, follow Apple's Open Anyway
    steps after checking the download: https://support.apple.com/en-us/102445

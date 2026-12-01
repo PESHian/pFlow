@@ -1,0 +1,7 @@
+Parakeet TDT 0.6B v3, NVIDIA
+Model: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+License: Creative Commons Attribution 4.0 International (CC-BY-4.0).
+Core ML conversion: Fluid Inference, https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml
+Conversion changes: Core ML conversion and int8 encoder quantization.
+Runtime: FluidAudio, https://github.com/FluidInference/FluidAudio
+MIT license; pinned source 503b4bd1bbf7220882de39fe8ae6716aae4132da (v0.17.7).

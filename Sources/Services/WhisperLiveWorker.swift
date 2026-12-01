@@ -10,12 +10,18 @@ protocol WhisperLiveWorking: AnyObject, Sendable {
     /// The take's finished text from its whole recording, decoded exactly as
     /// the whole-recording whisper-cli pass does, with the model already loaded.
     /// Raw whisper-cli text output (one line per segment).
-    func finishTake(recording: URL, language: String, threads: Int) throws -> String
+    func finishTake(recording: URL, language: String, threads: Int, prompt: String) throws -> String
     /// Safe from any thread. A call that is waiting fails promptly.
     func stop()
     /// Whether `stop` was called or the helper missed a deadline. A stopped
     /// worker is never used again.
     var isStopped: Bool { get }
+}
+
+extension WhisperLiveWorking {
+    func finishTake(recording: URL, language: String, threads: Int) throws -> String {
+        try finishTake(recording: recording, language: language, threads: threads, prompt: "")
+    }
 }
 
 /// The bundled `pflow-whisper-live` helper (Metal). It talks over a private
@@ -26,7 +32,7 @@ protocol WhisperLiveWorking: AnyObject, Sendable {
 ///   request:  u32 "PLQ1", u32 id, u32 length + language, u32 count + count f32 samples
 ///   result:   u32 2, u32 id, u32 n, n × (i32 from ms, i32 to ms, f32 no-speech, u32 length + text), f64 ms
 ///   error:    u32 3, u32 id, u32 length + message
-///   finish:   u32 "PLF1", u32 id, u32 length + language, u32 threads, u32 length + recording path
+///   finish:   u32 "PLF2", u32 id, u32 length + language, u32 threads, u32 length + recording path, u32 length + prompt
 ///   finished: u32 4, u32 id, u32 length + text (whisper-cli -otxt lines), f64 ms
 /// The finish request reads only the take's own recording, in its private folder.
 /// Every reply has a deadline (`replyLimit`, plus twice the recording's length
@@ -35,7 +41,7 @@ protocol WhisperLiveWorking: AnyObject, Sendable {
 final class WhisperLiveProcess: WhisperLiveWorking, @unchecked Sendable {
     static let hello: UInt32 = 0x314C_4650
     static let request: UInt32 = 0x3151_4C50
-    static let finish: UInt32 = 0x3146_4C50
+    static let finish: UInt32 = 0x3246_4C50
     static let maximumSamples = 30 * 16_000
 
     private let executable: URL
@@ -135,7 +141,7 @@ final class WhisperLiveProcess: WhisperLiveWorking, @unchecked Sendable {
         }
     }
 
-    func finishTake(recording: URL, language: String, threads: Int) throws -> String {
+    func finishTake(recording: URL, language: String, threads: Int, prompt: String) throws -> String {
         let id = lock.withLock { nextID &+= 1; return nextID }
         var message = Data()
         message.put(Self.finish)
@@ -143,6 +149,7 @@ final class WhisperLiveProcess: WhisperLiveWorking, @unchecked Sendable {
         message.put(text: language)
         message.put(UInt32(threads))
         message.put(text: recording.path)
+        message.put(text: prompt)
         // 16-bit mono 16 kHz: 32,000 bytes a second.
         let bytes = (try? FileManager.default.attributesOfItem(atPath: recording.path)[.size] as? Int) ?? 0
         let limit = min(replyLimit + 2 * Double(bytes) / 32_000, 3_600)

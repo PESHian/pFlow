@@ -3,7 +3,7 @@ import AppKit
 import SwiftUI
 import Testing
 import CryptoKit
-@testable import Yap
+@testable import PFlow
 
 @MainActor
 final class AppearanceSettingsTests {

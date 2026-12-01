@@ -16,14 +16,16 @@ final class AppState {
     let launchAtLogin = LaunchAtLoginService()
     let vocabulary = VocabularyStore()
     let templates = TemplateStore()
+    let aboutYou = AboutYouStore()
     let templateFormatter = TemplateFormatter()
     let clipboardSettings = ClipboardSettings()
     let whisperModel = WhisperModelStore.shared
     var transcriptionEngine: TranscriptionEngine {
         didSet {
             transcriptionEngine.save()
-            permissions.requiresSpeechRecognition = transcriptionEngine == .apple
-            if transcriptionEngine == .apple { applyDictationLocale() }
+            if transcriptionEngine == .parakeet { ParakeetModelStore.shared.download() }
+            permissions.requiresSpeechRecognition = transcriptionEngine != .whisper
+            if transcriptionEngine != .whisper { applyDictationLocale() }
         }
     }
 
@@ -78,7 +80,7 @@ final class AppState {
         }
     }
 
-    /// With this and `showInDock` both off, Yap runs on the shortcut alone and puts
+    /// With this and `showInDock` both off, PFlow runs on the shortcut alone and puts
     /// nothing on screen. Opening it again from Spotlight or Finder is the way back:
     /// `applicationShouldHandleReopen` surfaces a window without launching a second copy.
     var showInMenuBar: Bool {
@@ -123,7 +125,9 @@ final class AppState {
         (modelContainer, historyUnavailable) = HistoryContainer.make()
 
         soundsEnabled = (UserDefaults.standard.object(forKey: "soundsEnabled") as? Bool) ?? true
-        transcriptionEngine = TranscriptionEngine.saved()
+        let savedEngine = TranscriptionEngine.saved()
+        transcriptionEngine = savedEngine
+        if savedEngine == .parakeet { ParakeetModelStore.shared.download() }
         liveTextMode = LiveTextMode.saved()
         showInDock = (UserDefaults.standard.object(forKey: "showInDock") as? Bool) ?? false
         showInMenuBar = (UserDefaults.standard.object(forKey: "showInMenuBar") as? Bool) ?? true
@@ -149,6 +153,7 @@ final class AppState {
         injector.copyToClipboard = { [weak self] in self?.clipboardSettings.copyDictation ?? false }
 
         templateFormatter.cleanupFullDictation = { [weak self] in self?.cleanupEnabled ?? false }
+        templateFormatter.aboutYou = { [weak self] in self?.aboutYou.profile ?? AboutYou() }
         coordinator = RecordingCoordinator(
             session: dictation,
             injector: injector,
@@ -167,12 +172,29 @@ final class AppState {
             liveTextMode: { [weak self] in self?.liveTextMode ?? .off }
         )
 
-        dictation.contextualStrings = { [weak self] in self?.vocabulary.recognitionTerms ?? [] }
+        // About you's names and words are for the recognizer only, never the dictionary's fixes.
+        // Today's date in a report is the day the take began, not the moment the report was done.
+        templateFormatter.today = { [weak self] in self?.coordinator?.takeStartedAt ?? Date() }
+        dictation.contextualStrings = { [weak self] in
+            guard let self else { return [] }
+            return AboutYou.listenFor(dictionary: self.vocabulary.recognitionTerms, aboutYou: self.aboutYou.profile)
+        }
         dictation.selectedEngine = { [weak self] in self?.transcriptionEngine ?? .apple }
-        permissions.requiresSpeechRecognition = transcriptionEngine == .apple
+        permissions.requiresSpeechRecognition = transcriptionEngine != .whisper
+    }
+
+    func requestParakeetSwitch() {
+        TranscriptionEngine.requestSwitch()
+        ParakeetModelStore.shared.download()
     }
 
     func bootstrap() {
+        ParakeetModelStore.shared.didBecomeReady = { [weak self] in
+            if TranscriptionEngine.completeSwitch() { self?.transcriptionEngine = .parakeet }
+        }
+        if UserDefaults.standard.bool(forKey: TranscriptionEngine.pendingSwitchKey) {
+            ParakeetModelStore.shared.download()
+        }
         applyDockVisibility()
         observeWindowClosesForDockVisibility()
         permissions.refresh()
@@ -205,6 +227,7 @@ final class AppState {
 
         hotkeys.disable()
         activationKeys.recordingIsBusy = { [weak self] in self?.coordinator.state != .idle }
+        coordinator.onIdle = { [weak self] quiet in self?.activationKeys.lastTakeDone(startHeld: quiet) }
         activationKeys.onActivation = { [weak self] effect in
             guard let self else { return }
             if effect == .start {
@@ -224,7 +247,7 @@ final class AppState {
         // first press of the shortcut is immediate rather than paying setup cost.
         hud.prepare()
         let locale = effectiveDictationLocale
-        if transcriptionEngine == .apple {
+        if transcriptionEngine != .whisper {
             Task.detached(priority: .utility) {
                 await DictationSession.prewarm(locale: locale)
             }
@@ -266,7 +289,7 @@ final class AppState {
     private func applyDictationLocale() {
         let locale = effectiveDictationLocale
         dictation.setLocale(locale)
-        guard transcriptionEngine == .apple else { return }
+        guard transcriptionEngine != .whisper else { return }
         Task.detached(priority: .utility) {
             await DictationSession.prewarm(locale: locale)
         }
@@ -330,7 +353,7 @@ final class AppState {
         }
     }
 
-    /// Surfaces a window when the user opens Yap from Finder/Dock. Without this,
+    /// Surfaces a window when the user opens PFlow from Finder/Dock. Without this,
     /// launching an already-running agent app appears to do nothing at all.
     func presentMainWindow() {
         if permissions.allGranted {

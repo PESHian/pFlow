@@ -25,7 +25,7 @@ On the Mac, use Xcode Settings > Accounts > the team > Manage Certificates > + >
 Developer ID Application. Store notarization credentials interactively:
 
 ```sh
-xcrun notarytool store-credentials yap-notary \
+xcrun notarytool store-credentials pflow-notary \
   --apple-id "YOUR_APPLE_EMAIL" --team-id "YOUR_TEAM_ID"
 ```
 
@@ -40,7 +40,7 @@ Production packaging requires these nonsecret selections in the environment:
 - `PFLOW_DEVELOPER_TEAM`: the approved ten-character Apple team ID.
 - `PFLOW_SIGNING_IDENTITY`: the exact usable certificate's 40-character SHA-1.
 - `PFLOW_APPROVED_PUBLISHER`: the approved publisher portion of its common name.
-- `YAP_NOTARY_PROFILE`: the Keychain profile; defaults to `yap-notary`.
+- `PFLOW_NOTARY_PROFILE`: the Keychain profile; defaults to `pflow-notary`.
 - `PFLOW_SIGNING_KEYCHAIN`: optional explicit Keychain path.
 
 Leave `PFLOW_APPROVED_PUBLISHER` unset while signing is held. A matching

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
-@testable import Yap
+@testable import PFlow
 
 /// Settings switches and the Live text section. The test host can never be the
 /// active app, so every window here draws as a window that is not in front,
@@ -146,8 +146,7 @@ struct SettingsLooksTests {
     /// The Live text control is built in one place, under its own heading,
     /// right after Shortcut, and nowhere else.
     @Test func settingsHasLiveTextExactlyOnce() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "Sources")
+        let sources = TestSources.root.appending(path: "Sources")
         var uses: [String] = []
         let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         for case let file as URL in files where file.pathExtension == "swift" {

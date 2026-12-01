@@ -160,6 +160,7 @@ struct DownloadControls: Equatable {
 /// takes the widest section's own width, and anything wider than the window
 /// is centred and cut off on both sides.
 struct SettingsContent: View {
+    @State private var parakeet = ParakeetModelStore.shared
     let model: SettingsPageModel
 
     var body: some View {
@@ -386,8 +387,27 @@ struct SettingsContent: View {
                         ForEach(TranscriptionEngine.allCases) { engine in Text(engine.title).tag(engine) }
                     }
                     .disabled(!model.idle)
-                    Text("Both run on this Mac. Apple Intelligence handles cleanup with either engine.")
+                    Text("All run on this Mac. Apple Intelligence handles cleanup with any listener.")
                         .peshText(12).foregroundStyle(.secondary)
+                    if model.engine.wrappedValue == .parakeet || parakeet.isDownloading || parakeet.errorMessage != nil {
+                        if parakeet.isReady {
+                            Label("Downloaded · \(ParakeetModelStore.downloadedSize) · works offline", systemImage: "checkmark.circle")
+                                .peshText(12).foregroundStyle(.secondary)
+                        } else {
+                            if parakeet.isDownloading {
+                                Button("Cancel") { parakeet.cancel() }
+                                ProgressView(value: parakeet.progress)
+                                Text("Downloading… \(Int(parakeet.progress * 100))%").peshText(12)
+                            } else {
+                                Button("Download") { parakeet.download() }
+                            }
+                        }
+                        if let message = parakeet.errorMessage { Text(message).peshText(12).foregroundStyle(.red) }
+                    }
+                    if model.engine.wrappedValue == .apple {
+                        Label("Included · managed by macOS · works offline", systemImage: "checkmark.circle")
+                            .peshText(12).foregroundStyle(.secondary)
+                    }
                     if model.engine.wrappedValue == .whisper {
                         // One state, one set of controls: nothing is shown
                         // that cannot be acted on right now (no Cancel unless
@@ -508,7 +528,7 @@ struct SettingsContent: View {
             Text("pFlow · by Pesh")
                 .peshText(11).foregroundStyle(.tertiary)
             Spacer()
-            Text("MIT licensed")
+            Text("MIT licensed. Parakeet TDT v3 by NVIDIA: CC-BY-4.0. Core ML conversion and FluidAudio by Fluid Inference: MIT. Model and runtime licenses are included with pFlow.")
                 .peshText(11).foregroundStyle(.tertiary)
         }
     }

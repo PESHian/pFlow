@@ -4,7 +4,7 @@ import AppKit
 /// Under the test harness, run a bare idle app so the full stack never boots —
 /// unit tests bring their own isolated model containers.
 @main
-enum YapMain {
+enum PFlowMain {
     @MainActor
     static func main() {
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--apply-update" {
@@ -34,12 +34,20 @@ enum YapMain {
             app.setActivationPolicy(.prohibited)
             app.run()
         } else {
-            YapApp.main()
+            do { try LegacyIdentity.run() }
+            catch {
+                let alert = NSAlert()
+                alert.messageText = "pFlow couldn't bring your settings over"
+                alert.informativeText = "Your old settings and files are safe. Quit and try again before recording."
+                alert.runModal()
+                return
+            }
+            PFlowApp.main()
         }
     }
 }
 
-struct YapApp: App {
+struct PFlowApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var app = AppState.shared
 
@@ -87,14 +95,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let app = AppState.shared
         app.bootstrap()
-        InstalledCopies.retireOlderCopies(login: app.launchAtLogin)
+        if InstalledCopies.actsForInstall(InstalledCopies.running), let id = Bundle.main.bundleIdentifier {
+            let hadOldInstall = LegacyIdentity.hasPreviousInstall(currentID: id)
+                || !InstalledCopies.installed(bundleID: LegacyIdentity.oldID(for: id)).isEmpty
+            InstalledCopies.retireOlderCopies(login: app.launchAtLogin)
+            if hadOldInstall && !UserDefaults.standard.bool(forKey: LaunchAtLoginService.noticeKey) {
+                app.openMain(page: .settings)
+            }
+            app.launchAtLogin.carryOverOldInstall(hadOldInstall)
+        }
+        if TranscriptionEngine.takeNotice() {
+            app.openMain(page: .settings)
+            let notice = NSAlert()
+            notice.messageText = "A new listener is here"
+            notice.informativeText = "It can pick words by their meaning. Switch to it, or keep your current listener. You can change this in Settings any time."
+            notice.addButton(withTitle: "Switch to the new listener")
+            notice.addButton(withTitle: "Keep my current listener")
+            if notice.runModal() == .alertFirstButtonReturn {
+                app.requestParakeetSwitch()
+            }
+        }
 
         if !app.permissions.allGranted {
             app.openOnboarding()
         }
     }
 
-    /// Yap has no default window, so opening it from the Dock or Finder would
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // Login Items can change the service while our Settings stays open.
+        AppState.shared.launchAtLogin.refresh()
+    }
+
+    /// PFlow has no default window, so opening it from the Dock or Finder would
     /// otherwise look like nothing happened.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         AppState.shared.presentMainWindow()
@@ -106,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         InputMethodLink.shared.end()
     }
 
-    /// Yap is a background dictation tool — closing a window must not quit it.
+    /// PFlow is a background dictation tool — closing a window must not quit it.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
