@@ -10,49 +10,55 @@ namespace PFlow.Windows;
 /// the shortcuts, the Run and Uninstall keys and pFlow's own folders under
 /// Programs. A copy that will not quit (busy with a take or a clipboard restore)
 /// is never ended by force: the uninstall stops and says so. Nothing outside
-/// this account is touched, and no admin is needed.
+/// this account is touched, and no admin is needed. All of it is the release's
+/// (AppIdentity.Release): pFlow Dev writes no row and removes nothing.
 internal static class Uninstaller
 {
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunValue = "pFlow by Pesh", Shortcut = "pFlow by Pesh.lnk";
-    const string Title = "pFlow by Pesh";
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    static AppIdentity Identity => ThisCopy.Identity;
+    static string Title => Identity.DisplayName;
     static string Me => Environment.ProcessPath ?? "";
     // The LOCALAPPDATA/APPDATA variables first, as Setup and the install scripts read them, so the install test can redirect them.
     static string Local => Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     static string Roaming => Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
     static string Programs => Path.Combine(Local, "Programs");
-    static string InstallRoot => Path.Combine(Programs, "pFlow");
-    static string DataRoot => Path.Combine(Local, "pFlow");
-    /// Held while an uninstall runs; the running copy quits only when it sees this.
-    internal const string RunningMutex = "Local\\pFlow-by-Pesh-Windows-uninstalling";
+    static string? InstallRoot => Identity.InstallRoot(Local);
+    static string DataRoot => Identity.DataDirectory(Local);
 
     /// Writes the Installed apps row when this copy runs from the install folder. Quiet on any failure.
     internal static void Register()
     {
+        if (!Identity.RegistersUninstallEntry || InstallRoot is not { } installRoot) return;
         try {
-            if (!InstalledCopies.Inside(Me, InstallRoot)) return;
+            if (!InstalledCopies.Inside(Me, installRoot)) return;
             var version = StaleCopies.VersionOf(Me) ?? new Version(0, 0, 0);
             long bytes = 0;
-            foreach (var file in new DirectoryInfo(InstallRoot).EnumerateFiles("*", SearchOption.AllDirectories)) bytes += file.Length;
+            foreach (var file in new DirectoryInfo(installRoot).EnumerateFiles("*", SearchOption.AllDirectories)) bytes += file.Length;
             using var key = Registry.CurrentUser.CreateSubKey(UninstallEntry.KeyPath);
-            foreach (var pair in UninstallEntry.Values(Me, InstallRoot, version, bytes, DateTimeOffset.Now)) key.SetValue(pair.Key, pair.Value, pair.Value is int ? RegistryValueKind.DWord : RegistryValueKind.String);
+            foreach (var pair in UninstallEntry.Values(Me, installRoot, version, bytes, DateTimeOffset.Now)) key.SetValue(pair.Key, pair.Value, pair.Value is int ? RegistryValueKind.DWord : RegistryValueKind.String);
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
     }
 
     /// `pFlow.exe --uninstall [--quiet]`. Quiet (tests, "QuietUninstallString") keeps settings and History and asks nothing.
     internal static int Run(bool quiet)
     {
+        // pFlow Dev is never installed: its uninstall removes nothing, so it can never take the installed pFlow's files, keys or shortcuts.
+        if (!Identity.IsRelease || InstallRoot is not { } installRoot) {
+            if (!quiet) MessageBox.Show(AppIdentity.DevUninstall, Title, MessageBoxButton.OK, MessageBoxImage.Information); else Console.Error.WriteLine(AppIdentity.DevUninstall);
+            return 1;
+        }
         if (!quiet && MessageBox.Show(UninstallEntry.ConfirmQuestion, Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return 1;
         bool keepData = quiet || MessageBox.Show(UninstallEntry.KeepDataQuestion, Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes) == MessageBoxResult.Yes;
-        using var running = new Mutex(true, RunningMutex);
+        using var running = new Mutex(true, Identity.UninstallingLock);
         try {
-            if (!EndRunningCopies()) {
+            if (!EndRunningCopies(installRoot)) {
                 string why = Uninspectable ? UninstallEntry.CannotInspect : UninstallEntry.CannotQuit;
                 if (!quiet) MessageBox.Show(why, Title, MessageBoxButton.OK, MessageBoxImage.Warning); else Console.Error.WriteLine(why);
                 return 1;
             }
-            foreach (string link in new[] { Path.Combine(Roaming, "Microsoft", "Windows", "Start Menu", "Programs", Shortcut), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), Shortcut) })
+            foreach (string link in new[] { Path.Combine(Roaming, "Microsoft", "Windows", "Start Menu", "Programs", Identity.Shortcut), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), Identity.Shortcut) })
                 if (File.Exists(link)) File.Delete(link);
-            using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true)) run?.DeleteValue(RunValue, false);
+            using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true)) run?.DeleteValue(Identity.RunValue, false);
             Registry.CurrentUser.DeleteSubKeyTree(UninstallEntry.KeyPath, false);
             if (!keepData && Directory.Exists(DataRoot)) Directory.Delete(DataRoot, true);
             // Folders this process is not running from go now; the install folder (holding this exe) goes a moment after exit.
@@ -72,19 +78,17 @@ internal static class Uninstaller
         }
     }
 
-    internal const string QuitEvent = "Local\\pFlow-by-Pesh-Windows-uninstall-quit";
-
-    /// Copies running from the folder being removed are asked to quit (they listen on `QuitEvent`
+    /// Copies running from the folder being removed are asked to quit (they listen on `UninstallQuitSignal`
     /// and finish any insertion and clipboard restore first). Waits up to 90 s; never ends one by
     /// force, so a clipboard item mid-restore is never lost. False when one is still running.
-    static bool EndRunningCopies()
+    static bool EndRunningCopies(string installRoot)
     {
-        var others = Process.GetProcessesByName("pFlow").Where(p => p.Id != Environment.ProcessId).ToList();
+        var others = Process.GetProcessesByName(Identity.ProcessName).Where(p => p.Id != Environment.ProcessId).ToList();
         // A pFlow this account cannot look into (one running as administrator) might be the installed copy: stop rather than pull its folder away.
         if (others.Any(p => PathOf(p) == null)) { Uninspectable = true; return false; }
-        var running = others.Where(p => UninstallEntry.RunsFrom(PathOf(p), InstallRoot)).ToList();
+        var running = others.Where(p => UninstallEntry.RunsFrom(PathOf(p), installRoot)).ToList();
         if (running.Count == 0) return true;
-        try { using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEvent); foreach (var _ in running) quit.Set(); }
+        try { using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Identity.UninstallQuitSignal); foreach (var _ in running) quit.Set(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         var deadline = DateTime.UtcNow.AddSeconds(90);
         foreach (var process in running) {

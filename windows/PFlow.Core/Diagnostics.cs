@@ -7,14 +7,15 @@ namespace PFlow.Core;
 /// a control class). Never words a person said or typed, a window title, the clipboard or a path.
 public readonly record struct DiagField(string Key, object? Value);
 
-/// What pFlow did during the last takes, kept in memory only, for "Save a diagnostic report". Each take
+/// What pFlow did during the last takes, kept in memory only while the troubleshooting log is on (Keeping, W5), for
+/// "Save log…" (TroubleshootingLog.Report). Each take
 /// keeps its events with the milliseconds since the take began; app events (a speech worker start, a
 /// settings change) keep the milliseconds since pFlow started. Bounded: the last `MaxTakes` takes and
 /// about `MaxChars` characters in all, so memory never grows with use. Every value goes through
 /// `Value`: paths are replaced (PrivateLog.Scrub), control characters become spaces and long values
 /// are cut, so even a caller's mistake cannot put a paragraph of text in the report.
-/// `Event` lines are also written to insertion.log through `Compact`; `Detail` lines (one per live window,
-/// update or write) go to the report only, and the take's summary line counts them.
+/// `Event` lines are also written to the troubleshooting log through `Compact`; `Detail` lines (one per live window,
+/// update or write) go to the saved file only, and the take's summary line counts them.
 public sealed class DiagnosticRecorder
 {
     public const int MaxTakes = 20, MaxEventsPerTake = 4000, MaxAppEvents = 400, MaxValueLength = 160, MaxLogLength = 300;
@@ -42,8 +43,23 @@ public sealed class DiagnosticRecorder
     int nextTake = 1;
     Take? current;
 
-    /// A compact line for the private insertion.log (never the report's detail lines).
+    /// A compact line for the troubleshooting log (never the detail lines).
     public Action<string>? Compact { get; set; }
+
+    bool keeping = true;
+    /// W5: whether anything is kept. The app's recorder keeps only while the troubleshooting log is on
+    /// (TroubleshootingLog.Switch); a recorder a test makes keeps from the start. Turning it off forgets
+    /// everything kept: every take, open or not, and pFlow's own events.
+    public bool Keeping
+    {
+        get { lock (sync) return keeping; }
+        set {
+            lock (sync) {
+                keeping = value;
+                if (!value) { takes.Clear(); app.Clear(); chars = 0; current = null; }
+            }
+        }
+    }
 
     public DiagnosticRecorder(Func<long>? clock = null, Func<DateTimeOffset>? now = null)
     {
@@ -58,6 +74,7 @@ public sealed class DiagnosticRecorder
         string line;
         int number;
         lock (sync) {
+            if (!keeping) return 0;
             if (current is { Ended: false } open) Close(open, [new("ended", "a new take began")]);
             var take = new Take(nextTake++, now(), clock());
             takes.AddLast(take); current = take; number = take.Number;
@@ -68,27 +85,29 @@ public sealed class DiagnosticRecorder
         return number;
     }
 
-    /// A decision worth seeing in insertion.log too (capture, typing began or not, why live words stopped).
+    /// A decision worth seeing in the troubleshooting log too (capture, typing began or not, why live words stopped).
     public void Event(string name, params DiagField[] fields) => Add(name, fields, compact: true);
 
-    /// A frequent step (a live window, an update, a write): in the report only, counted in the take's summary.
+    /// A frequent step (a live window, an update, a write): in the saved file only, counted in the take's summary.
     public void Detail(string name, params DiagField[] fields) => Add(name, fields, compact: false);
 
-    /// A line pFlow wrote to insertion.log, kept with the take it belongs to. Never echoed back to the log.
+    /// A line pFlow wrote to the troubleshooting log, kept with the take it belongs to. Never echoed back to the log.
     public void Log(string line)
     {
         lock (sync) {
+            if (!keeping) return;
             string clean = Value(line, MaxLogLength);
             if (current is { Ended: false } take) Append(take, "log", [new("line", null)], compact: false, raw: clean);
             else AppLine("log " + clean);
         }
     }
 
-    /// The take is over; its summary (how many windows, updates, writes and stops) goes to insertion.log.
+    /// The take is over; its summary (how many windows, updates, writes and stops) goes to the troubleshooting log.
     public void EndTake(params DiagField[] fields)
     {
         string? line = null;
         lock (sync) {
+            if (!keeping) return;
             if (current is { Ended: false } take) line = Close(take, fields);
         }
         if (line != null) Compact?.Invoke(line);
@@ -98,6 +117,7 @@ public sealed class DiagnosticRecorder
     {
         string? line = null;
         lock (sync) {
+            if (!keeping) return;
             if (current is { Ended: false } take) line = Append(take, name, fields, compact);
             else { string text = name + Fields(fields); AppLine(text); if (compact) line = "diag app +" + (clock() - appStartMs) + " ms " + text; }
         }
@@ -114,7 +134,7 @@ public sealed class DiagnosticRecorder
         return line;
     }
 
-    /// Adds one line to `take` (under `sync`) and returns its compact form for insertion.log.
+    /// Adds one line to `take` (under `sync`) and returns its compact form for the troubleshooting log.
     string Append(Take take, string name, DiagField[] fields, bool compact, string? raw = null)
     {
         long elapsed = Math.Max(0, clock() - take.StartMs);
@@ -144,7 +164,7 @@ public sealed class DiagnosticRecorder
         return text.ToString();
     }
 
-    static string Key(string key) => new(key.Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-').Take(40).ToArray());
+    internal static string Key(string key) => new(key.Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-').Take(40).ToArray());
 
     /// A value as the report shows it: invariant numbers, yes/no, and text with paths replaced,
     /// control characters as spaces, cut to `limit` characters.
@@ -171,18 +191,12 @@ public sealed class DiagnosticRecorder
     /// How many words a text has, for a field that must not carry the text itself.
     public static int Words(string? text) => string.IsNullOrWhiteSpace(text) ? 0 : text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
 
-    /// The whole report: `environment` (gathered when the report is saved), pFlow's app events, then
-    /// each kept take, oldest first.
-    public string Report(IEnumerable<DiagField> environment, string title = "pFlow diagnostic report")
+    /// pFlow's own events (ms since it started), then each kept take, oldest first: what "Save log…" puts after the
+    /// log lines (TroubleshootingLog.Report).
+    public string Recent()
     {
         var text = new StringBuilder();
-        text.AppendLine(title);
-        text.AppendLine("Saved " + now().ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture) + ". It holds no dictated words, window titles, clipboard contents or file paths.");
-        text.AppendLine();
-        text.AppendLine("[environment]");
-        foreach (var field in environment) text.Append(Key(field.Key)).Append(": ").AppendLine(Value(field.Value, 160));
         lock (sync) {
-            text.AppendLine();
             text.AppendLine("[pFlow, ms since it started]");
             foreach (string line in app) text.AppendLine(line);
             foreach (var take in takes) {
@@ -200,10 +214,11 @@ public sealed class DiagnosticRecorder
     public long Chars { get { lock (sync) return chars; } }
 }
 
-/// The app's one recorder. Tests put in their own.
+/// The app's one recorder. It keeps nothing until pFlow starts with the troubleshooting log on (TroubleshootingLog.Start).
+/// Tests put in their own.
 public static class Diagnostics
 {
-    public static DiagnosticRecorder Recorder { get; set; } = new();
+    public static DiagnosticRecorder Recorder { get; set; } = new() { Keeping = false };
 }
 
 /// Input languages whose input methods compose text before it is committed: Chinese, Japanese, Korean,

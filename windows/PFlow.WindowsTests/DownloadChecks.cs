@@ -28,7 +28,7 @@ internal static partial class Program
         TaskCompletionSource? pending = null; IProgress<double>? report = null; bool installed = false; string? blocked = null;
         var control = new DownloadControl("Fictional model", text, () => installed, (progress, cancel) => { report = progress; pending = new(); cancel.Register(() => pending.TrySetCanceled(cancel)); return pending.Task; }, () => blocked);
         var window = new Window { Width = 420, Height = 200, Content = control, ShowActivated = false };
-        window.Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(new Uri("/pFlow;component/SettingsStyles.xaml", UriKind.Relative)));
+        window.Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(ThisCopy.Component("SettingsStyles.xaml")));
         List<string> Buttons() => Descendants<Button>(control).Where(b => b.IsVisible).Select(b => (string)b.Content).ToList();
         bool Bar() => Descendants<ProgressBar>(control).Single().IsVisible;
         // The control's own line, not the label inside a themed button (that is a TextBlock too).

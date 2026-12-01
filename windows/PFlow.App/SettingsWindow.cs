@@ -26,9 +26,9 @@ internal sealed partial class SettingsWindow : Window
         Title = "pFlow by Pesh"; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var area = SystemParameters.WorkArea; double availableWidth = Math.Max(240, area.Width - 32), availableHeight = Math.Max(240, area.Height - 32);
         Width = Math.Min(460, availableWidth); Height = Math.Min(740, availableHeight); MinWidth = Math.Min(420, availableWidth); MinHeight = Math.Min(420, availableHeight);
-        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/pFlow;component/Assets/Pesh.ico"));
+        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(ThisCopy.Resource("Assets/Pesh.ico"));
         FontFamily = new FontFamily("Segoe UI"); FontSize = 13; UseLayoutRounding = true;
-        Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(new Uri("/pFlow;component/SettingsStyles.xaml", UriKind.Relative)));
+        Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(ThisCopy.Component("SettingsStyles.xaml")));
         var canvas = new Grid(); canvas.SetResourceReference(Grid.BackgroundProperty, "PeshBackground"); var glow = new Border { IsHitTestVisible = false }; glow.SetResourceReference(Border.BackgroundProperty, "PeshGlow");
         var blend = new Border { IsHitTestVisible = false }; blend.SetResourceReference(Border.BackgroundProperty, "PeshGlowSecondary");
         canvas.Children.Add(glow); canvas.Children.Add(blend); canvas.Children.Add(page); Content = canvas;
@@ -103,8 +103,8 @@ internal sealed partial class SettingsWindow : Window
     static UIElement Header()
     {
         var header = new StackPanel { Margin = new Thickness(0, 4, 0, 24) }; var row = new DockPanel();
-        var mark = new WaveformPreview("lines") { Width = 24, Height = 24, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(mark, Dock.Right); row.Children.Add(mark);
-        var pig = new Image { Width = 62, Height = 62, Margin = new Thickness(0, 0, 12, 0), Source = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/pFlow;component/Assets/PeshMark.png")) }; DockPanel.SetDock(pig, Dock.Left); row.Children.Add(pig);
+        var mark = new HeaderMark { Width = 24, Height = 24, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(mark, Dock.Right); row.Children.Add(mark);
+        var pig = new Image { Width = 62, Height = 62, Margin = new Thickness(0, 0, 12, 0), Source = new System.Windows.Media.Imaging.BitmapImage(ThisCopy.Resource("Assets/PeshMark.png")) }; DockPanel.SetDock(pig, Dock.Left); row.Children.Add(pig);
         var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; identity.Children.Add(new TextBlock { Text = "pFlow", FontSize = 32, FontWeight = FontWeights.Bold });
         var by = new TextBlock { Text = "B Y  P E S H", FontSize = 10, FontFamily = new FontFamily("Consolas"), Margin = new Thickness(2, 1, 0, 0) }; by.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); identity.Children.Add(by); row.Children.Add(identity); header.Children.Add(row);
         var line = new Border { Height = 2, CornerRadius = new CornerRadius(1), Margin = new Thickness(0, 18, 0, 0) }; line.SetResourceReference(Border.BackgroundProperty, "PeshGradient"); header.Children.Add(line); return header;
@@ -128,14 +128,19 @@ internal sealed partial class SettingsWindow : Window
         Navigate(root, "View history", "Browse and copy past transcripts.", History, cache: false);
         Navigate(root, "Dictionary", "Teach pFlow names and words it often gets wrong.", Dictionary);
         p = Section(root, "Shortcut"); p.Children.Add(Text("Activation key"));
-        var activation = new ComboBox { ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey), DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = store.Preferences.ActivationKey, Margin = new Thickness(0, 0, 0, 8) };
+        var activation = new ComboBox { ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey, keyboard.LayoutHasAltGr), DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = store.Preferences.ActivationKey, Margin = new Thickness(0, 0, 0, 8) };
         var optionStyle = new Style(typeof(ComboBoxItem), (Style)FindResource(typeof(ComboBoxItem)));
         optionStyle.Setters.Add(new Setter(System.Windows.Automation.AutomationProperties.NameProperty, new System.Windows.Data.Binding("Name")));
         activation.ItemContainerStyle = optionStyle;
         System.Windows.Automation.AutomationProperties.SetName(activation, "Activation key"); p.Children.Add(activation);
         KeyCapture? learning = null; bool updatingPicker = false;
         var shortcutHelp = Text(ShortcutHelp()); p.Children.Add(shortcutHelp);
-        var shortcutNotice = Text("Choose a common key above, or press a key to set your own. Used alone, your chosen key records instead of its usual action. Shortcuts still work."); p.Children.Add(shortcutNotice);
+        // A saved key pFlow had to change on this PC (Preferences.FitActivationKey) is said once, here.
+        var shortcutNotice = Text(ActivationKeys.MovedNote(store.Preferences.MovedActivationKey) ?? "Choose a common key above, or press a key to set your own. Used alone, your chosen key records instead of its usual action. Shortcuts still work."); p.Children.Add(shortcutNotice);
+        if (store.Preferences.MovedActivationKey != null) {
+            store.Preferences.MovedActivationKey = null;
+            try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
         Button learn = null!, cancelKey = null!;
         System.Windows.Threading.DispatcherTimer timeout = null!;
         learn = Button("Press a key", BeginSelection); cancelKey = Button("Cancel key selection", () => CancelSelection()); cancelKey.Visibility = Visibility.Collapsed;
@@ -145,7 +150,7 @@ internal sealed partial class SettingsWindow : Window
         string ShortcutHelp() => $"Hold {KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))} to dictate. Release to insert. Double-tap within 300 ms for continuous recording; tap again to finish. Escape cancels. You can also click the waveform to start and stop; drag it to move.";
         void RefreshPicker() {
             updatingPicker = true;
-            try { activation.ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey); activation.SelectedValue = store.Preferences.ActivationKey; }
+            try { activation.ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey, keyboard.LayoutHasAltGr); activation.SelectedValue = store.Preferences.ActivationKey; }
             finally { updatingPicker = false; }
             shortcutHelp.Text = ShortcutHelp();
         }
@@ -227,27 +232,65 @@ internal sealed partial class SettingsWindow : Window
         language.SelectionChanged += (_, _) => { if (language.SelectedValue is string value) { store.Preferences.Language = value; store.SavePreferences(); } };
         p.Children.Add(language);
         // One speech model, in every package: named here, nothing to choose or download.
-        var speechModel = Text(SpeechModels.SettingsLine); System.Windows.Automation.AutomationProperties.SetName(speechModel, SpeechModels.SettingsLine); p.Children.Add(speechModel);
+        var listeners = new[] { new { Id = SpeechListeners.Whisper, Name = "Whisper small (default)" }, new { Id = SpeechListeners.Parakeet, Name = "Parakeet v3" } };
+        p.Children.Add(Text("Speech listener"));
+        var listener = new ComboBox { ItemsSource = listeners, DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = SpeechListeners.Resolve(store.Preferences.SpeechListener), Margin = new Thickness(0, 0, 0, 10) };
+        listener.IsEnabled = !busy();
+        listener.SelectionChanged += (_, _) => { if (listener.SelectedValue is string value) { store.Preferences.SpeechListener = value; store.SavePreferences(); } };
+        p.Children.Add(listener);
+        p.Children.Add(Muted("Both are included. Whisper shows live words and is the backup if Parakeet cannot finish. Parakeet supports 25 languages on x64 and ARM64; other languages and x86 use Whisper."));
+        var speechModel = Text("");
+        void ShowSpeechStatus() {
+            bool parakeet = SpeechListeners.Resolve(store.Preferences.SpeechListener) == SpeechListeners.Parakeet;
+            long size = parakeet ? ParakeetModel.Files.Sum(f => f.Bytes) : SpeechModels.Small.Bytes;
+            bool present = parakeet ? whisper.ParakeetFilesPresent : whisper.FilesPresent;
+            bool supported = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X86;
+            speechModel.Text = parakeet && !supported ? "Not available on this processor · Whisper works offline" : present ? $"Downloaded · {FileSize.Describe(size)} · works offline"
+                : "Not installed · reinstall pFlow to restore this listener";
+            System.Windows.Automation.AutomationProperties.SetName(speechModel, speechModel.Text);
+        }
+        ShowSpeechStatus(); listener.SelectionChanged += (_, _) => ShowSpeechStatus(); p.Children.Add(speechModel);
         if (whisper.OwnCopyNote is { } ownCopy) { var note = Text(ownCopy); note.FontSize = 12; note.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); p.Children.Add(note); }
         p.Children.Add(processingTime);
         p.Children.Add(Text($"Microphone devices: {WaveRecorder.waveInGetNumDevs()}. Windows microphone access must allow desktop apps."));
         p = Section(root, "General");
         using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-            Check(p, "Launch pFlow when I sign in", run?.GetValue("pFlow by Pesh") != null, SetStartup);
+            Check(p, "Launch pFlow when I sign in", run?.GetValue(ThisCopy.Identity.RunValue) != null, SetStartup);
         p = Section(root, "Updates"); p.Children.Add(Text("pFlow " + UpdateWindow.CurrentVersion + " · " + whisper.EngineDescription));
         p.Children.Add(Button("Check for updates", () => this.checkUpdates?.Invoke()));
         p.Children.Add(Text("Checks GitHub only when you ask. Settings and History are kept during updates."));
-        p = Section(root, "Troubleshooting"); p.Children.Add(Text(DiagnosticReport.Explanation));
-        var reportSaved = Text(""); reportSaved.FontSize = 12; reportSaved.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); reportSaved.Visibility = Visibility.Collapsed;
-        p.Children.Add(Button(DiagnosticReport.ButtonLabel, () => { reportSaved.Text = DiagnosticReport.Save(whisper, store, keyboard.ActivationKey); reportSaved.Visibility = Visibility.Visible; }));
-        p.Children.Add(reportSaved);
+        Troubleshooting(Section(root, "Troubleshooting"));
         p = Section(root, "Privacy"); p.Children.Add(Text("Recordings are deleted after processing. Settings and History stay in your Windows user folder. Model downloads need the internet; recording and transcription do not. No cloud model or account is used."));
         return root;
     }
+    /// W5, the Mac's Settings > Troubleshooting: one switch, off by default; "Save log…" only while it is on.
+    /// Turning it off deletes the log at once (TroubleshootingLog.Switch).
+    void Troubleshooting(StackPanel p)
+    {
+        bool on = store.Preferences.TroubleshootingLog;
+        var note = Muted(TroubleshootingSave.Note(on));
+        var save = new StackPanel { Visibility = on ? Visibility.Visible : Visibility.Collapsed };
+        var saved = Muted(""); saved.Visibility = Visibility.Collapsed;
+        Check(p, TroubleshootingSave.Title, on, x => {
+            store.Preferences.TroubleshootingLog = x; InsertionLog.Log?.Switch(x);
+            note.Text = TroubleshootingSave.Note(x); save.Visibility = x ? Visibility.Visible : Visibility.Collapsed; saved.Visibility = Visibility.Collapsed;
+        });
+        p.Children.Add(note);
+        var rule = new Border { Height = 1, Margin = new Thickness(0, 10, 0, 6) }; rule.SetResourceReference(Border.BackgroundProperty, "PeshBorder"); save.Children.Add(rule);
+        var title = Text(TroubleshootingSave.SaveTitle); title.FontWeight = FontWeights.SemiBold; title.Margin = new Thickness(0, 2, 0, 0); save.Children.Add(title);
+        save.Children.Add(Muted(TroubleshootingSave.SaveDetail));
+        save.Children.Add(Button(TroubleshootingSave.ButtonLabel, () => {
+            if (InsertionLog.Log is not { } log || TroubleshootingSave.Ask(this, log, whisper, store, keyboard.ActivationKey) is not string line) return;
+            saved.Text = line; saved.Visibility = Visibility.Visible;
+        }));
+        save.Children.Add(saved); p.Children.Add(save);
+    }
+    /// A secondary line: smaller, in the muted ink.
+    static TextBlock Muted(string value) { var line = Text(value); line.FontSize = 12; line.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); return line; }
     void SetStartup(bool enabled)
     {
         using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-        if (enabled) key.SetValue("pFlow by Pesh", "\"" + Environment.ProcessPath + "\""); else key.DeleteValue("pFlow by Pesh", false);
+        if (enabled) key.SetValue(ThisCopy.Identity.RunValue, "\"" + Environment.ProcessPath + "\""); else key.DeleteValue(ThisCopy.Identity.RunValue, false);
     }
     string? Blocked() => busy() ? "Finish or cancel dictation first." : null;
     UIElement Dictionary()
@@ -263,22 +306,51 @@ internal sealed partial class SettingsWindow : Window
     }
     UIElement Templates()
     {
-        var p = Panel(); p.Children.Add(Text("Create your own templates, or use plain dictation without a format. Give a new template a name, then edit and save its sections below."));
-        var picker = new ComboBox { DisplayMemberPath = "Name", ItemsSource = store.Preferences.Templates, SelectedItem = store.Preferences.Templates.FirstOrDefault(x => x.Id == store.Preferences.ActiveTemplateId) }; System.Windows.Automation.AutomationProperties.SetName(picker, "Your templates"); p.Children.Add(picker);
+        var p = Panel(); p.Children.Add(Text("General notes is an example you can use or change. Choose a template below, or use plain dictation without a format."));
+        p.Children.Add(Text("For one take, start with 'Template' and a word of the name. Say 'Template General notes. Call Sam about the roof.' for General notes. You can also start with 'Use General notes.' Choose plain dictation below to turn off the saved format."));
+        var choices = new StackPanel(); p.Children.Add(choices);
+        var current = Text(""); p.Children.Add(current);
+        var preview = new StackPanel(); p.Children.Add(preview);
         var empty = Text("No templates yet. Create one below whenever you need it."); empty.Visibility = store.Preferences.Templates.Count == 0 ? Visibility.Visible : Visibility.Collapsed; p.Children.Add(empty);
         var editor = Pannable(new TextBox { AcceptsReturn = true, AcceptsTab = true, FontFamily = new FontFamily("Consolas"), Height = 280, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
         p.Children.Add(Text("Template name")); var name = new TextBox(); System.Windows.Automation.AutomationProperties.SetName(name, "Template name"); p.Children.Add(name);
         var create = Button("New template", () => { var t = new DictationTemplate { Name = name.Text.Trim(), Sections = [new() { Title = "Narrative", IncludeFullDictation = true }] }; editor.Text = JsonSerializer.Serialize(t, StateStore.Json); });
         create.IsEnabled = false; name.TextChanged += (_, _) => create.IsEnabled = !string.IsNullOrWhiteSpace(name.Text); p.Children.Add(create);
-        picker.SelectionChanged += (_, _) => { if (picker.SelectedItem is DictationTemplate t) { store.Preferences.ActiveTemplateId = t.Id; editor.Text = JsonSerializer.Serialize(t, StateStore.Json); Save(); } };
-        if (picker.SelectedItem is DictationTemplate selected) editor.Text = JsonSerializer.Serialize(selected, StateStore.Json);
-        p.Children.Add(Button("Use plain dictation", () => { picker.SelectedItem = null; store.Preferences.ActiveTemplateId = null; Save(); })); p.Children.Add(editor);
+        void ShowTemplate(DictationTemplate? selected) {
+            current.Text = selected == null ? "In use: Plain dictation" : "In use: " + selected.Name;
+            preview.Children.Clear();
+            if (selected == null) { editor.Text = ""; preview.Children.Add(Text("Your words without template headings or sections.")); return; }
+            editor.Text = JsonSerializer.Serialize(selected, StateStore.Json);
+            preview.Children.Add(Text("Title: " + (string.IsNullOrWhiteSpace(selected.Title) ? "No title" : selected.Title)));
+            if (!string.IsNullOrWhiteSpace(selected.Instructions)) preview.Children.Add(Text(selected.Instructions));
+            preview.Children.Add(Text("Headings: " + selected.HeadingStyle + (selected.BoldHeadings == true ? ", bold" : "")));
+            foreach (var section in selected.Sections) {
+                string format = section.IncludeFullDictation == true ? "Full dictation" : section.Summarize ? "Summary" : "Selected details";
+                if (section.Bullets) format += ", bullet points";
+                preview.Children.Add(Text(section.Title + " · " + format + ". " + section.Instructions));
+            }
+            preview.Children.Add(Text("When nothing was mentioned: " + selected.MissingText));
+        }
+        void RefreshChoices() {
+            choices.Children.Clear();
+            void AddChoice(string label, DictationTemplate? template) {
+                var choice = new RadioButton { Content = label, GroupName = "ActiveTemplate", Margin = new Thickness(0, 4, 0, 4), IsChecked = template == null ? store.Preferences.ActiveTemplateId == null : store.Preferences.ActiveTemplateId == template.Id };
+                choice.SetResourceReference(Control.ForegroundProperty, "PeshText");
+                System.Windows.Automation.AutomationProperties.SetName(choice, label);
+                choice.Checked += (_, _) => { store.Preferences.ActiveTemplateId = template?.Id; ShowTemplate(template); Save(); };
+                choices.Children.Add(choice);
+            }
+            AddChoice("Plain dictation", null);
+            foreach (var template in store.Preferences.Templates) AddChoice(template.Name, template);
+            ShowTemplate(store.Preferences.Templates.FirstOrDefault(t => t.Id == store.Preferences.ActiveTemplateId));
+        }
+        RefreshChoices(); p.Children.Add(editor);
         p.Children.Add(Button("Save template JSON", () => {
             try {
                 var t = JsonSerializer.Deserialize<DictationTemplate>(editor.Text, StateStore.Json) ?? throw new InvalidDataException("Enter a template first.");
                 if (string.IsNullOrWhiteSpace(t.Name) || t.Sections == null || t.Sections.Count == 0 || t.Sections.Any(x => x == null || x.Title == null)) throw new InvalidDataException("A template needs a name and sections.");
                 int index = store.Preferences.Templates.FindIndex(x => x.Id == t.Id); if (index < 0) store.Preferences.Templates.Add(t); else store.Preferences.Templates[index] = t;
-                store.Preferences.ActiveTemplateId = t.Id; empty.Visibility = Visibility.Collapsed; picker.ItemsSource = null; picker.ItemsSource = store.Preferences.Templates; picker.SelectedItem = t; Save();
+                store.Preferences.ActiveTemplateId = t.Id; empty.Visibility = Visibility.Collapsed; RefreshChoices(); Save();
             } catch (Exception e) { MessageBox.Show(e.Message, "Template was not saved"); }
         }));
 

@@ -23,15 +23,22 @@ public static class LiveTextModes
     /// stopped or the app does not allow it.
     public static bool ShowsPreview(string? value) => Resolve(value) != Off;
 
-    /// Whether the take shows the text card or only the small recording
-    /// control. Type mode keeps the control while pFlow is typing in the app:
-    /// the words are already on screen there. The card appears only when
-    /// typing could not start or has stopped, with its note. The one rule for
-    /// both platforms (`LiveTextMode.showsCard` on the Mac).
-    /// Type in the current app keeps the small recording control for the whole take: the
-    /// words belong in the app, not in a pFlow window. Words that could not go in are offered
-    /// in the Copy card after the take. The one rule for both platforms.
-    public static bool ShowsCard(string? value, bool typingLive) => false;
+    /// W10: how long the app path may wait (a field still getting ready, a key held) before the words
+    /// show in pFlow's preview instead.
+    public const int WaitMs = 1000;
+
+    /// W10, the one rule for where a take's live words show while the person speaks (as on the Mac,
+    /// where the coordinator shows the card whenever typing is not going on). Off shows nothing live.
+    /// Type in the current app: while pFlow writes into the app the words are there, and only the small
+    /// recording control shows; whenever the app path is not writing (never started, waiting longer
+    /// than WaitMs, or stopped) the words show in the preview card, with its note. When live recognition
+    /// itself stops (too slow, the worker failed), the card shows the plain line that says so.
+    public static bool ShowsCard(string? value, LiveTypingState typing, long waitedMs, bool liveStopped) =>
+        Resolve(value) != Off && (liveStopped || typing switch {
+            LiveTypingState.Writing => false,
+            LiveTypingState.Waiting => waitedMs >= WaitMs,
+            _ => true
+        });
 
     public static string Note(string? value) => Resolve(value) switch {
         TypeInApp => "Types your words into the app as you talk, a little behind, and puts in the finished text when you stop. If you move the cursor, type, or switch apps, typing stops and the finished text is saved in History. If the words cannot go in, a card with Copy shows them when you stop. Template styles such as bold arrive as plain text.",
@@ -39,10 +46,97 @@ public static class LiveTextModes
     };
 }
 
+/// How a take's live typing stands while words come (W10, LiveTextModes.ShowsCard): writing into the
+/// app; waiting (the field may still get ready, or a held key holds the words back); never started; or
+/// stopped partway.
+public enum LiveTypingState { Writing, Waiting, NotStarted, Stopped }
+
+/// W10: one take's live words as the app tracks them, to decide where they show (the one rule:
+/// LiveTextModes.ShowsCard) and what the card's note says. The app tells it what happens (typing refused,
+/// the looks for the field over, a key held, typing or recognition stopped) and asks it on every change;
+/// whether pFlow is typing now is the app's own (its typing slot), passed in. Times are milliseconds.
+public sealed class LiveWordsPlace
+{
+    long started;
+    long? heldSince;
+    /// The field may still get ready: W4b looks, or Chromium placeholder looks, are still to come.
+    public bool Looking { get; private set; }
+    public LiveStop? Stopped { get; private set; }
+    public string? LiveStopNote { get; private set; }
+    public string? StartNote { get; private set; }
+
+    public void Begin(long now) { started = now; heldSince = null; KeyUp = Looking = false; Stopped = null; LiveStopNote = StartNote = null; }
+    /// Typing did not start; `looking` when the field gets more looks before the card takes over.
+    public void Refused(LiveStop stop, bool looking) { StartNote = LiveInlineText.PreviewNote(stop); Looking = looking; }
+    public void LooksOver() => Looking = false;
+    /// A key holds the words back (or no longer does), as a transcript update found. True when that changed.
+    public bool Held(bool held, long now)
+    {
+        KeyUp = false;
+        if (held == (heldSince != null)) return false;
+        heldSince = held ? now : null; return true;
+    }
+    /// Fix round 1: the held key was let go between updates (in silence no update comes). The words stay in the card
+    /// until the next update types them, but the note no longer says a key is held.
+    public bool KeyUp { get; private set; }
+    public void Released() { if (heldSince != null) KeyUp = true; }
+    /// A key holds the words back right now, as far as pFlow knows: worth re-checking on a short timer.
+    public bool HeldDown => heldSince != null && !KeyUp;
+    public void TypingStopped(LiveStop stop) { Stopped = stop; heldSince = null; KeyUp = false; }
+    public void RecognitionStopped(string note) => LiveStopNote = note;
+
+    /// Once the take stops recording nothing waits any more: the finished words go in now.
+    public LiveTypingState State(bool recording, bool typing) =>
+        Stopped != null ? LiveTypingState.Stopped
+        : typing ? heldSince != null && recording ? LiveTypingState.Waiting : LiveTypingState.Writing
+        : Looking && recording ? LiveTypingState.Waiting : LiveTypingState.NotStarted;
+    public long Waited(long now) => now - (heldSince ?? started);
+    public bool Shows(string? mode, bool recording, bool typing, long now) => LiveTextModes.ShowsCard(mode, State(recording, typing), Waited(now), LiveStopNote != null);
+
+    /// The card's note while the person speaks; null for the app's own "Typing in …" note (the key was let go and
+    /// the next words go into the app).
+    public string? Note(bool recording, bool typing) => LiveStopNote ?? (Stopped is LiveStop stop ? LiveInlineText.StoppedNote(stop)
+        : State(recording, typing) == LiveTypingState.Waiting && typing ? KeyUp ? null : LiveInlineText.HeldBackNote
+        : StartNote ?? LiveInlineText.PreviewNote(LiveStop.Unsupported));
+
+    /// Why the words show in the card, for the log (no words).
+    public string Why(bool recording, bool typing) => LiveStopNote != null ? "live words stopped" : State(recording, typing) switch {
+        LiveTypingState.Stopped => "typing stopped (" + Stopped + ")",
+        LiveTypingState.Waiting => typing ? "a key is held" : "the field is not ready",
+        _ => "typing did not start"
+    };
+}
+
+/// W4b: one more try before the preview. When the field cannot take live words at the start for a
+/// reason that can pass (the field went away, a COM error, the caret or the text could not be read,
+/// focus still settling), pFlow looks again about 0.3 s and 0.8 s into the take, in the same window and
+/// focused control (never another window), and starts live typing if it works then. Every other
+/// refusal (a password field, an admin app, a kind of field pFlow cannot type into) goes to the preview
+/// at once; the preview stays the last resort.
+public static class LiveStartRetry
+{
+    public static readonly int[] LooksMs = [300, 800];
+    /// The reasons that can pass, as the field checks word them.
+    public const string WentAway = "field went away", CaretUnreadable = "caret unreadable", Settling = "focus still settling", TextUnreadable = "field text unreadable";
+    static readonly string[] Passing = [WentAway, CaretUnreadable, Settling, TextUnreadable];
+    /// Whether a refusal (one check's reason, or several joined) names a reason that can pass.
+    public static bool CanPass(string? why) => why != null && Passing.Any(reason => why.Contains(reason, StringComparison.Ordinal));
+    /// Fix round 1: the looks are held to the very element focused at key down (its UI Automation runtime id; in
+    /// Chromium every field shares one window, so the window and control alone cannot tell two fields apart). No
+    /// element id at key down: no looks, the preview at once.
+    public static bool Looks(string? why, int[]? atKeyDown) => CanPass(why) && atKeyDown is { Length: > 0 };
+    /// The same element as at key down: equal, non-empty runtime ids.
+    public static bool SameElement(int[]? atKeyDown, int[]? now) => atKeyDown is { Length: > 0 } && now != null && now.AsSpan().SequenceEqual(atKeyDown);
+    /// A look may start typing only at the same spot (InsertionTarget.SameSpot: same window, process and element,
+    /// same text and caret when they were read) and only if the person has not clicked or typed since key down.
+    public static bool Adopts(bool sameSpot, bool personActed) => sameSpot && !personActed;
+}
+
 /// One step of a take's transcript. `Text` is the whole transcript so far,
 /// never an appended chunk. Same shape as the Mac app and the shared fixtures
 /// in `fixtures/live-text/transcript-updates`.
-public sealed record TranscriptUpdate(string Session, long Sequence, string Text, bool IsFinal);
+public sealed record TranscriptUpdate(string Session, long Sequence, string Text, bool IsFinal)
+{ public string Committed { get; init; } = ""; }
 
 /// Decides which transcript updates count: drops updates from another take,
 /// out of order or repeated updates, and anything after finish or cancel.
@@ -97,25 +191,50 @@ public static class LivePreviewText
 }
 
 /// Where the live preview goes: centered above the recording control on the
-/// display that holds most of the control, below it when there is no room
-/// above, and always inside that display's work area. Physical pixels.
+/// display that holds most of the control (the nearest display when the control
+/// is on none), below it when there is no room above, and always inside that
+/// display's work area. Areas and the control are physical pixels; `width`,
+/// `height` and `gap` are scaled by the chosen display's Scale (W10: a card sized
+/// on one display grows on a display with a larger scale, so it is measured
+/// there, or it could hang past the edge), so callers with Scale 1 pass pixels.
 public static class LivePreviewPlacement
 {
     public static (double X, double Y) Place(IReadOnlyList<WorkArea> areas, WorkArea control, double width, double height, double gap)
     {
-        if (areas.Count == 0) throw new ArgumentException("A display work area is required.");
-        var area = areas[0]; double best = -1;
-        foreach (var candidate in areas) {
-            double overlap = Math.Max(0, Math.Min(control.X + control.Width, candidate.X + candidate.Width) - Math.Max(control.X, candidate.X))
-                * Math.Max(0, Math.Min(control.Y + control.Height, candidate.Y + candidate.Height) - Math.Max(control.Y, candidate.Y));
-            if (overlap > best) { best = overlap; area = candidate; }
-        }
+        var area = Display(areas, control);
+        double scale = Scale(area);
+        width *= scale; height *= scale; gap *= scale;
         double x = Math.Clamp(control.X + (control.Width - width) / 2, area.X, Math.Max(area.X, area.X + area.Width - width));
         double y = control.Y - gap - height;
         if (y < area.Y) y = control.Y + control.Height + gap;
         y = Math.Clamp(y, area.Y, Math.Max(area.Y, area.Y + area.Height - height));
         return (x, y);
     }
+
+    /// The display that holds most of the control; when it is on none (a display was unplugged, a saved
+    /// position is off every screen), the display nearest to it, so the card always lands on a screen.
+    public static WorkArea Display(IReadOnlyList<WorkArea> areas, WorkArea control)
+    {
+        if (areas.Count == 0) throw new ArgumentException("A display work area is required.");
+        var area = areas[0]; double best = 0;
+        foreach (var candidate in areas) {
+            double overlap = Math.Max(0, Math.Min(control.X + control.Width, candidate.X + candidate.Width) - Math.Max(control.X, candidate.X))
+                * Math.Max(0, Math.Min(control.Y + control.Height, candidate.Y + candidate.Height) - Math.Max(control.Y, candidate.Y));
+            if (overlap > best) { best = overlap; area = candidate; }
+        }
+        if (best > 0) return area;
+        double cx = control.X + control.Width / 2, cy = control.Y + control.Height / 2, nearest = double.MaxValue;
+        foreach (var candidate in areas) {
+            double dx = Math.Max(0, Math.Max(candidate.X - cx, cx - (candidate.X + candidate.Width))), dy = Math.Max(0, Math.Max(candidate.Y - cy, cy - (candidate.Y + candidate.Height)));
+            if (dx * dx + dy * dy < nearest) { nearest = dx * dx + dy * dy; area = candidate; }
+        }
+        return area;
+    }
+
+    /// The widest the card may be on `area`, in its own units (the area's width over its scale, less a gap each side).
+    public static double Room(WorkArea area, double gap) => area.Width / Scale(area) - 2 * gap;
+
+    static double Scale(WorkArea area) => area.Scale > 0 ? area.Scale : 1;
 }
 
 /// One Whisper segment from a live window. Times are milliseconds from the

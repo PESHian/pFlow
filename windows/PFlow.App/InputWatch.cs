@@ -11,9 +11,7 @@ internal sealed class InputWatch
     /// Is this key event the activation key (set by Program from the keyboard hook)? Its repeats and its release
     /// never count.
     internal static Func<Native.HookKey, bool>? ActivationKey { get; set; }
-    /// Test seam: input a program sends with this extra-info tag counts as the person's (the live checks cannot
-    /// make input Windows does not mark as injected). 0, the default, counts no injected input at all.
-    internal static nuint CountedTag { get; set; }
+    // All input except pFlow's own tagged keys counts, including injected harness keys.
     /// The longest a watch lives: by then it has either answered or no longer vouches for anything.
     const int Lifetime = 5000;
     const int WM_QUIT = 0x0012, WM_TIMER = 0x0113, WM_APP_FLUSH = 0x8001;
@@ -26,12 +24,13 @@ internal sealed class InputWatch
     volatile bool broken, expired, ended;
     bool asked;
 
-    InputWatch() { keyboardCallback = OnKey; mouseCallback = OnMouse; }
+    readonly int lifetime;
+    InputWatch(int lifetime) { this.lifetime = lifetime; keyboardCallback = OnKey; mouseCallback = OnMouse; }
 
     /// Starts watching now. A watch that could not start answers "acted" (nothing is vouched for).
-    internal static InputWatch Start()
+    internal static InputWatch Start(int lifetime = Lifetime)
     {
-        var watch = new InputWatch();
+        var watch = new InputWatch(lifetime);
         var thread = new Thread(watch.Run) { IsBackground = true, Name = "pFlow input watch" };
         thread.Start();
         if (!watch.ready.Wait(500)) watch.broken = true;
@@ -44,7 +43,7 @@ internal sealed class InputWatch
         keyboard = Native.SetWindowsHookEx(13, keyboardCallback, Native.GetModuleHandle(null), 0);
         mouse = Native.SetWindowsHookEx(14, mouseCallback, Native.GetModuleHandle(null), 0);
         if (keyboard == IntPtr.Zero || mouse == IntPtr.Zero) broken = true;
-        SetTimer(IntPtr.Zero, IntPtr.Zero, Lifetime, IntPtr.Zero);
+        if (lifetime > 0) SetTimer(IntPtr.Zero, IntPtr.Zero, checked((uint)lifetime), IntPtr.Zero);
         ready.Set();
         try {
             while (!broken && GetMessage(out var message, IntPtr.Zero, 0, 0) > 0) {
@@ -63,7 +62,7 @@ internal sealed class InputWatch
     {
         if (code >= 0) {
             var key = Marshal.PtrToStructure<Native.HookKey>(lp);
-            bool injected = (key.Flags & 0x10) != 0 && !(CountedTag != 0 && key.Extra == CountedTag);
+            bool injected = key.Extra == Native.OwnInputTag;
             bool activation = ActivationKey?.Invoke(key) == true;
             if (PersonInput.Counts((int)wp.ToInt64(), injected, activation)) Interlocked.Increment(ref seen);
         }
@@ -74,7 +73,7 @@ internal sealed class InputWatch
     {
         if (code >= 0) {
             var mouse = Marshal.PtrToStructure<HookMouse>(lp);
-            bool injected = (mouse.Flags & 0x01) != 0 && !(CountedTag != 0 && mouse.Extra == CountedTag);
+            bool injected = false; // Count touch, pen, and other programs as person input.
             if (PersonInput.Counts((int)wp.ToInt64(), injected, false)) Interlocked.Increment(ref seen);
         }
         return Native.CallNextHookEx(this.mouse, code, wp, lp);
@@ -91,6 +90,16 @@ internal sealed class InputWatch
         bool acted = !answered || expired || broken || Volatile.Read(ref seen) > 0;
         Stop();
         return acted;
+    }
+
+    /// Fix round 1 (W4b looks): as End, but the watch goes on and may be asked again: true when the person pressed
+    /// a key or a mouse button since Start, or when that cannot be known.
+    internal bool ActedSoFar()
+    {
+        if (asked || broken || expired || ended || threadId == 0) return true;
+        flushed.Reset();
+        bool answered = PostThreadMessage(threadId, WM_APP_FLUSH, IntPtr.Zero, IntPtr.Zero) && flushed.Wait(100);
+        return !answered || expired || broken || ended || Volatile.Read(ref seen) > 0;
     }
 
     /// Ends the watch without asking.

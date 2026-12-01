@@ -15,6 +15,7 @@ internal static partial class Program
     {
         _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         NativePreviewCard();
+        NativePreviewShows();
         NativePromptCard();
         double Luminance(Color color) {
             double Channel(byte x) { double c = x / 255.0; return c <= .04045 ? c / 12.92 : Math.Pow((c + .055) / 1.055, 2.4); }
@@ -26,7 +27,7 @@ internal static partial class Program
                 var preferences = new Preferences { Theme = theme, Palette = palette, Accent = accent, CustomAccent = accent };
                 var box = new CheckBox { Content = "Fictional setting", IsChecked = false };
                 var window = new Window { Width = 380, Height = 110, Content = box };
-                window.Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(new Uri("/pFlow;component/SettingsStyles.xaml", UriKind.Relative)));
+                window.Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(ThisCopy.Component("SettingsStyles.xaml")));
                 PeshTheme.Apply(window, preferences);
                 try {
                     window.Show(); window.UpdateLayout(); Drain();
@@ -135,6 +136,68 @@ internal static partial class Program
     /// The "couldn't type this" card and the start notice: shown without taking
     /// focus, readable in both looks, a touch-sized Copy button that is the only
     /// thing that writes the clipboard. PFLOW_SHOTS=<folder> also writes PNGs.
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] static extern IntPtr GetTopWindow(IntPtr parent);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint command);
+    /// True when `upper` comes before `lower` in the desktop's z-order (in front of it).
+    static bool InFront(IntPtr upper, IntPtr lower)
+    {
+        for (IntPtr window = GetTopWindow(IntPtr.Zero); window != IntPtr.Zero; window = GetWindow(window, 2)) {
+            if (window == upper) return true;
+            if (window == lower) return false;
+        }
+        return false;
+    }
+
+    /// W029 W10: the card shows when asked, wherever it was left: on a screen, in front of an always-on-top
+    /// window shown after it, again after being minimized, hidden and shown again with its words, and the
+    /// app's own card cannot be closed from outside (closed, it could never show again).
+    static void NativePreviewShows()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "pflow-preview-shows-fictional-" + Guid.NewGuid().ToString("N"));
+        var store = new StateStore(root);
+        var preview = new LivePreview(store) { KeepOpen = true };
+        var anchor = new Window { Width = 120, Height = 32, WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, Left = 400, Top = 700, Title = "pFlow fictional anchor" };
+        var other = new Window { Width = 600, Height = 400, WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, Topmost = true, Title = "pFlow fictional always-on-top" };
+        try {
+            anchor.Show(); Drain();
+            IntPtr anchorHandle = new WindowInteropHelper(anchor).Handle;
+            preview.Begin(); preview.ShowText("Fictional harbor lights"); preview.SetNote("Can't type here live. Words go in when you stop");
+            preview.Reveal(anchorHandle); Drain();
+            IntPtr handle = new WindowInteropHelper(preview).Handle;
+            Native.GetWindowRect(handle, out var bounds);
+            bool onScreen = System.Windows.Forms.Screen.AllScreens.Any(screen => screen.WorkingArea.Contains(bounds.Left, bounds.Top) && screen.WorkingArea.Contains(bounds.Right - 1, bounds.Bottom - 1));
+            long ex = Native.GetWindowLongPtr(handle, -20).ToInt64();
+            Check($"W10 the card shows on a screen, always on top, without focus ({bounds.Left},{bounds.Top} {bounds.Right - bounds.Left}x{bounds.Bottom - bounds.Top})", preview.IsVisible && onScreen && (ex & 0x8) != 0 && !preview.IsActive);
+            other.Left = (bounds.Left + bounds.Right) / 2 - 300; other.Top = (bounds.Top + bounds.Bottom) / 2 - 200; other.Show(); Drain();
+            IntPtr otherHandle = new WindowInteropHelper(other).Handle;
+            Check("an always-on-top window shown later sits in front of the card", InFront(otherHandle, handle));
+            preview.Reveal(anchorHandle); Drain();
+            Check("W10 revealed again, the card comes back in front of it", InFront(handle, otherHandle));
+            Native.SetWindowPos(otherHandle, new IntPtr(-1), 0, 0, 0, 0, 0x13); Drain();
+            Check("another always-on-top window raised mid-take is in front again", InFront(otherHandle, handle));
+            preview.ShowText("Fictional harbor lights glow tonight"); Drain();
+            Check("W10 new words bring the card back in front", InFront(handle, otherHandle));
+            ShowWindow(handle, 7); Drain();
+            Check("the card can be minimized from outside", IsIconic(handle));
+            preview.Reveal(anchorHandle); Drain();
+            Check("W10 revealed, a minimized card shows again without taking focus", !IsIconic(handle) && preview.IsVisible && !preview.IsActive);
+            preview.Conceal(); Drain();
+            Check("W10 hidden while words go into the app, the card keeps its words and note", !preview.IsVisible && preview.Shown.EndsWith("tonight") && preview.Note == "Can't type here live. Words go in when you stop");
+            preview.Reveal(anchorHandle); Drain();
+            Check("W10 shown again with the same words", preview.IsVisible && preview.Shown.EndsWith("tonight"));
+            preview.Close(); Drain();
+            preview.Reveal(anchorHandle); Drain();
+            Check("W10 the app's card refuses a close from outside and still shows", preview.IsVisible);
+            preview.Clear();
+            Check("the take's end hides it and starts clean", !preview.IsVisible && preview.Shown == "" && preview.Note == null);
+        } finally {
+            preview.KeepOpen = false; preview.Close(); other.Close(); anchor.Close();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
     static void words_focus(PromptCard card) { if (card.Card is Border b && b.Child is StackPanel stack) stack.Children.OfType<TextBox>().First().Focus(); }
     static void NativePromptCard()
     {

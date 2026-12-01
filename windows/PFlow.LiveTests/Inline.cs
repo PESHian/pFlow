@@ -11,7 +11,7 @@ using Forms = System.Windows.Forms;
 
 // "Type in the current app" on Windows, in the signed-in session, against
 // fields the test owns (a WinForms edit and rich edit in a separate host
-// process, a throwaway Notepad tab, a local Edge page). Transcript updates are
+// process, a throwaway Notepad tab, a local Edge page, VS Code when installed). Transcript updates are
 // scripted or come from fictional narration through the live path; no
 // microphone and no key events into other apps.
 internal static partial class Program
@@ -39,7 +39,9 @@ internal static partial class Program
         var fixer = Box("Fictional autocorrect", false);
         // An app that changes what was written: it capitalises the first letter.
         fixer.TextChanged += (_, _) => { if (fixer.Text.Length > 0 && char.IsLower(fixer.Text[0])) { int at = fixer.SelectionStart; fixer.Text = char.ToUpperInvariant(fixer.Text[0]) + fixer.Text[1..]; fixer.SelectionStart = at; } };
-        foreach (var control in new Forms.Control[] { plain, rich, secret, fixer }) { control.Name = control.AccessibleName!.Replace(" ", ""); layout.Controls.Add(control); }
+        // W029: a place pFlow cannot type into (a dialog's button).
+        var button = new Forms.Button { AccessibleName = "Fictional button", Text = "Fictional OK", Width = 160, Height = 32 };
+        foreach (var control in new Forms.Control[] { plain, rich, secret, fixer, button }) { control.Name = control.AccessibleName!.Replace(" ", ""); layout.Controls.Add(control); }
         form.Controls.Add(layout);
         int handled = 0;
         var timer = new Forms.Timer { Interval = 50 };
@@ -294,8 +296,7 @@ internal static partial class Program
 
             await Stops(host, notepad, notepadEdit);
             await Browser(directory, matrix);
-            Console.WriteLine("LIVE Electron editor NOT RUN: no VS Code, Cursor or other Electron editor is installed on this VM.");
-            matrix.Add("Electron (VS Code): absent on this VM, NOT RUN");
+            await VsCodeInline(matrix);
             await TypingWithNarration(directory, host, notepad);
             Check("live typing never touched the clipboard", Native.GetClipboardSequenceNumber() == clipboard);
             foreach (string line in matrix) Console.WriteLine("LIVE matrix: " + line);
@@ -365,7 +366,7 @@ internal static partial class Program
                 int writes = 0; string last = before; var stops = new List<LiveStop>();
                 var report = await FeedTake(take, "latency-long.wav", LiveTextModes.TypeInApp, false, whisper, store, preview, capsule,
                     eachBlock: () => { string now = Read(field); if (now != last) { writes++; last = now; } },
-                    typed: text => { if (slot.Reconcile(take, text) is LiveStop stop) stops.Add(stop); });
+                    typed: (text, committed) => { if (slot.ReconcileCommitted(take, text, committed) is LiveStop stop) stops.Add(stop); });
                 string atEnd = Read(field);
                 Check(take + " words were typed into the field before the narration ended", writes >= 2 && atEnd.Length > before.Length && atEnd.StartsWith(before, StringComparison.Ordinal));
                 Check(take + " typing never stopped", stops.Count == 0);

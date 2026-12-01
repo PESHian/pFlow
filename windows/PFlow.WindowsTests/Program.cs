@@ -67,20 +67,24 @@ internal static partial class Program
         if (args.Length == 2 && args[0] == "--update-helper") return RunUpdateHelper(args[1]);
         if (args.Length > 0 && args[0] == "--architecture-speech") return ArchitectureSpeech(args[1], args[2]).GetAwaiter().GetResult();
         if (args.Length > 0 && args[0] == "--model") return ModelChecks(args[1]);
-        if (args.Length == 0 || args[0] is "--updates-only" or "--controls-only" or "--learn-keys-only" or "--insertion-only" or "--scroll-only" or "--tray-only" or "--speech-models-only") { try { return LaunchPrivate(args.Length > 0 ? args[0] : ""); } catch (Exception error) { Console.Error.WriteLine(error); return 1; } }
+        if (args.Length == 0 || args[0] is "--updates-only" or "--controls-only" or "--templates-only" or "--learn-keys-only" or "--insertion-only" or "--scroll-only" or "--tray-only" or "--speech-models-only" or "--s3-only" or "--s4-only" or "--clipboard-only") { try { return LaunchPrivate(args.Length > 0 ? args[0] : ""); } catch (Exception error) { Console.Error.WriteLine(error); return 1; } }
         using var reportWriter = new StreamWriter(args[1]) { AutoFlush = true }; Console.SetOut(reportWriter); Console.SetError(reportWriter);
         try {
             Check("isolated window station", ObjectName(GetProcessWindowStation()) == args[2]);
             Check("isolated desktop", ObjectName(GetThreadDesktop(GetCurrentThreadId())) == "fixture");
-            if (args.Contains("--insertion-only")) { NativeInsertion(); NativeLiveTyping(); NativeReplaceEnd(); NativeRoundTwo(); NativeReports(); Console.WriteLine($"{passed} native insertion/caret checks passed."); return 0; }
-            if (args.Contains("--learn-keys-only")) { _ = Application.Current ?? new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown }; NativeHotkeys(); NativeKeyCapture(); Console.WriteLine($"{passed} native learned-key checks passed."); return 0; }
+            if (args.Contains("--insertion-only")) { NativeInsertion(); NativeLiveTyping(); NativeReplaceEnd(); NativeRoundTwo(); Console.WriteLine($"{passed} native insertion/caret checks passed."); return 0; }
+            if (args.Contains("--learn-keys-only")) { _ = Application.Current ?? new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown }; NativeHotkeys(); NativeKeyCapture(); NativeKeyRule(); Console.WriteLine($"{passed} native learned-key checks passed."); return 0; }
+            if (args.Contains("--clipboard-only")) { using var owner = new HwndSource(new HwndSourceParameters("pFlow private clipboard fixture") { Width = 10, Height = 10 }); NativeClipboardPrivacy(owner.Handle); NativeDeferredClipboard(owner.Handle); NativeClipboardLatency(); Console.WriteLine($"{passed} native clipboard return checks passed."); return 0; }
             if (args.Contains("--scroll-only")) { NativeScroll(); Console.WriteLine($"{passed} native scroll checks passed."); return 0; }
             if (args.Contains("--tray-only")) { NativeTray(); Console.WriteLine($"{passed} native tray checks passed."); return 0; }
             if (args.Contains("--speech-models-only")) { NativeSpeechModels(); Console.WriteLine($"{passed} native speech model checks passed."); return 0; }
+            if (args.Contains("--templates-only")) { NativeTemplates(); Console.WriteLine($"{passed} native template checks passed."); return 0; }
             if (args.Contains("--controls-only")) { NativeControls(); NativeHistory(); NativeDownloads(); NativeSpeechModels(); NativeScroll(); NativeTray(); NativeCapsule(); Console.WriteLine($"{passed} native settings controls checks passed."); return 0; }
             NativeUpdates();
+            if (args.Contains("--s3-only")) { NativeIdentity(); NativeCapsule(); Console.WriteLine($"{passed} native W029 S3 checks passed."); return 0; }
             if (args.Contains("--updates-only")) { Console.WriteLine($"{passed} native update checks passed."); return 0; }
-            NativeHotkeys(); NativeKeyCapture(); NativeControls(); NativeHistory(); NativeDownloads(); NativeSpeechModels(); NativeScroll(); NativeTray(); NativeCapsule(); NativeInsertion(); NativeLiveTyping(); NativeReplaceEnd(); NativeRoundTwo(); NativeReports();
+            if (args.Contains("--s4-only")) { NativeTroubleshooting(); NativeSpeechModels(); Console.WriteLine($"{passed} native W029 S4 checks passed."); return 0; }
+            NativeHotkeys(); NativeKeyCapture(); NativeKeyRule(); NativeControls(); NativeHistory(); NativeDownloads(); NativeSpeechModels(); NativeScroll(); NativeTray(); NativeCapsule(); NativeIdentity(); NativeInsertion(); NativeLiveTyping(); NativeReplaceEnd(); NativeRoundTwo(); NativeTroubleshooting();
             Check("INPUT size matches Windows ABI", Marshal.SizeOf<Native.Input>() == (IntPtr.Size == 8 ? 40 : 28));
             Check("INPUT union alignment matches Windows ABI", Marshal.OffsetOf<Native.Input>(nameof(Native.Input.Data)).ToInt32() == (IntPtr.Size == 8 ? 8 : 4));
             Check("keyboard structure matches Windows ABI", Marshal.SizeOf<Native.KeyboardInput>() == (IntPtr.Size == 8 ? 24 : 16));
@@ -181,6 +185,7 @@ internal static partial class Program
                 Check("rich clipboard restored", lease.Restore());
             }
             NativeClipboardPrivacy(window.Handle);
+            NativeDeferredClipboard(window.Handle);
             Console.WriteLine($"{passed} native private-clipboard checks passed."); return 0;
         } catch (Exception error) { Console.Error.WriteLine(error); foreach (System.Collections.DictionaryEntry data in error.Data) Console.Error.WriteLine($"Fixture detail: {data.Key}={data.Value}"); return 1; }
     }

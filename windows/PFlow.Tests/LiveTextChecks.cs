@@ -15,7 +15,7 @@ internal static class LiveTextChecks
     public static async Task<int> Run()
     {
         passed = 0;
-        TranscriptFixtures(); WindowFixtures(); Settings(); Scheduler(); Resting(); Slowness(); Recovery(); PreviewText(); Placement();
+        TranscriptFixtures(); WindowFixtures(); Settings(); Scheduler(); FirstWindow(); LoneClick(); Resting(); Slowness(); Recovery(); PreviewText(); Placement();
         await Framing();
         Console.WriteLine($"{passed} live text checks passed.");
         return passed;
@@ -88,24 +88,28 @@ internal static class LiveTextChecks
             string original = File.ReadAllText(settings);
             var store = new StateStore(directory);
             Check("settings from before Live text load as Off", store.Preferences.LiveTextMode == LiveTextModes.Off);
-            Check("loading old settings does not rewrite them", File.ReadAllText(settings) == original);
+            Check("catalog upgrade keeps the original settings backup", File.ReadAllText(Path.Combine(directory, "settings-before-custom-templates.json")) == original);
             var before = JsonNode.Parse(original)!.AsObject();
             var loaded = JsonNode.Parse(JsonSerializer.Serialize(store.Preferences, StateStore.Json))!.AsObject();
             // The AI cleanup switch was retired in 0.1.25: it is read without complaint and never written again.
-            var changed = before.Where(pair => pair.Key != "useAICleanup" && !JsonNode.DeepEquals(pair.Value, loaded[pair.Key])).Select(pair => pair.Key).ToList();
+            var changed = before.Where(pair => pair.Key is not ("useAICleanup" or "templateCatalogVersion" or "templates") && !JsonNode.DeepEquals(pair.Value, loaded[pair.Key])).Select(pair => pair.Key).ToList();
             Check("every earlier setting survives unchanged " + string.Join(",", changed), changed.Count == 0);
             Check("the retired AI cleanup switch is dropped", before.ContainsKey("useAICleanup") && !loaded.ContainsKey("useAICleanup"));
-            Check("the only new setting is Live text", loaded.Select(x => x.Key).Except(before.Select(x => x.Key)).SequenceEqual(new[] { "liveTextMode" }));
+            Check("new fields keep Live text and logs off and the old listener on Whisper",
+                loaded.Select(x => x.Key).Except(before.Select(x => x.Key)).SequenceEqual(new[] { "speechListener", "liveTextMode", "troubleshootingLog" }) && loaded["troubleshootingLog"]!.GetValue<bool>() == false && loaded["speechListener"]!.GetValue<string>() == SpeechListeners.Whisper);
             store.Preferences.LiveTextMode = "preview"; store.SavePreferences();
             Check("a saved Preview in pFlow choice loads as Type in the current app", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.TypeInApp);
             store.Preferences.LiveTextMode = LiveTextModes.TypeInApp; store.SavePreferences();
             var reopened = new StateStore(directory).Preferences;
-            Check("Type in the current app persists with other settings intact", reopened.LiveTextMode == LiveTextModes.TypeInApp && reopened.Language == "es" && reopened.Templates.Single().Name == "Garden log");
+            Check("Type in the current app persists with other settings intact", reopened.LiveTextMode == LiveTextModes.TypeInApp && reopened.Language == "es" && reopened.Templates.Any(t => t.Name == "Garden log"));
             File.WriteAllText(settings, File.ReadAllText(settings).Replace("\"liveTextMode\": \"type\"", "\"liveTextMode\": \"sideways\""));
             Check("an unknown saved Live text value loads as Off", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Off);
             Check("Type in the current app runs live words; Off and unknown values do not", LiveTextModes.ShowsPreview(LiveTextModes.TypeInApp) && !LiveTextModes.ShowsPreview(LiveTextModes.Off) && !LiveTextModes.ShowsPreview("sideways"));
-            Check("the recording control is all a take shows, whether or not typing works", !LiveTextModes.ShowsCard(LiveTextModes.TypeInApp, typingLive: true) && !LiveTextModes.ShowsCard(LiveTextModes.TypeInApp, typingLive: false)
-                && !LiveTextModes.ShowsCard("preview", false) && !LiveTextModes.ShowsCard(LiveTextModes.Off, false) && !LiveTextModes.ShowsCard("sideways", false) && LiveTextModes.All.Count == 2);
+            // W029 W10: the card shows whenever typing is not going on (0.1.28 never showed it: the owner saw live words nowhere).
+            Check("while typing works the recording control is all a take shows; when it cannot type the card shows; Off and unknown values never show it",
+                !LiveTextModes.ShowsCard(LiveTextModes.TypeInApp, LiveTypingState.Writing, 0, false) && LiveTextModes.ShowsCard(LiveTextModes.TypeInApp, LiveTypingState.NotStarted, 0, false)
+                && LiveTextModes.ShowsCard("preview", LiveTypingState.NotStarted, 0, false) && !LiveTextModes.ShowsCard(LiveTextModes.Off, LiveTypingState.NotStarted, 0, false)
+                && !LiveTextModes.ShowsCard("sideways", LiveTypingState.NotStarted, 0, false) && LiveTextModes.All.Count == 2);
         } finally { Directory.Delete(directory, true); }
     }
 
@@ -184,9 +188,9 @@ internal static class LiveTextChecks
     static void Scheduler()
     {
         var session = new LiveSession(7);
-        session.Append(Tone(900));
-        Check("no window before a second of audio", session.Next() == null);
-        session.Append(Tone(300));
+        session.Append(Tone(500));
+        Check("no window before 600 ms of speech", session.Next() == null);
+        session.Append(Tone(700));
         var first = session.Next();
         Check("first window covers the audio so far", first != null && first.StartSample == 0 && first.EndSample == 1200 * 16 && first.Samples.Length == 1200 * 16);
         session.Append(Tone(5000));
@@ -229,6 +233,100 @@ internal static class LiveTextChecks
         failing.Append(Tone(1000)); var broken = failing.Next()!;
         failing.Fail();
         Check("after a live failure nothing more is planned and the words stay", failing.Next() == null && failing.Text == "Quiet harbor" && failing.Complete(broken, [new(0, 1000, " later", .05)]) == null);
+    }
+
+    /// W029 W4a: the first window comes 600 ms after speech starts (the audio gate
+    /// decides speech), not after a second of audio; every later one after a
+    /// second of new audio, as before. Audio is appended as it would arrive.
+    static void FirstWindow()
+    {
+        Check("the gate puts the start of speech at its first loud frame",
+            LiveAudioGate.SpeechStart(Floats([.. new short[16 * 450], .. Tone(200)])) == 450 * 16 && LiveAudioGate.SpeechStart(Floats(Tone(200))) == 0);
+        Check("four loud frames are not speech, five are", LiveAudioGate.SpeechStart(Floats(Tone(120))) == -1 && LiveAudioGate.SpeechStart(Floats(Tone(150))) == 0
+            && !LiveAudioGate.HasSpeech(Floats(Tone(120))) && LiveAudioGate.HasSpeech(Floats(Tone(150))));
+
+        var take = new LiveSession(40);
+        take.Append(new short[16 * 300]); take.Append(Tone(500));
+        Check("500 ms of speech after 300 ms of silence plans nothing yet", take.Next() == null && take.Inferences == 0 && take.SilentWindows == 0);
+        take.Append(Tone(100));
+        var first = take.Next();
+        Check("600 ms after speech starts the first window covers all the audio so far", first is { Sequence: 0, StartSample: 0, EndSample: 900 * 16 } && first.Samples.Length == 900 * 16);
+        Check("a first window asked for as soon as it was due came 0 ms late", take.FirstWindowLateMs == 0);
+        take.Complete(first!, [new(0, 900, " Juniper", .05)]);
+        take.Append(Tone(600));
+        Check("the next window waits for 700 ms of new audio", take.Next() == null);
+        take.Append(Tone(100));
+        Check("then covers the newest audio", take.Next() is { Sequence: 1, StartSample: 0, EndSample: 1600 * 16 });
+
+        var late = new LiveSession(41);
+        late.Append(new short[16 * 1000]);
+        Check("a second of silence counts once as silent and plans nothing", late.Next() == null && late.SilentWindows == 1);
+        late.Append(new short[16 * 400]);
+        Check("more silence under a second plans nothing and is not counted yet", late.Next() == null && late.SilentWindows == 1 && late.Inferences == 0);
+        late.Append(Tone(500));
+        Check("speech after the silence is waited for until 600 ms of it", late.Next() == null);
+        late.Append(Tone(100));
+        Check("then the first window covers the take from its start", late.Next() is { Sequence: 0, StartSample: 0, EndSample: 2000 * 16 });
+
+        var slowLoop = new LiveSession(42);
+        slowLoop.Append(new short[16 * 300]); slowLoop.Append(Tone(400));
+        Check("no first window is late before there is one", slowLoop.Next() == null && slowLoop.FirstWindowLateMs == -1);
+        slowLoop.Append(Tone(500));
+        Check("a loop that asks 300 ms after the first window was due sees it 300 ms late", slowLoop.Next() is { EndSample: 1200 * 16 } && slowLoop.FirstWindowLateMs == 300);
+    }
+
+    static float[] Floats(short[] pcm) => pcm.Select(sample => sample / 32768f).ToArray();
+    static short[] Quiet(int milliseconds) => new short[16 * milliseconds];
+
+    /// W029 FINAL: a lone click before speech (a key's, the second tap of a double-tap) never starts the speech
+    /// clock, so the first window is not spent on a click and quiet: speech starts at the first run of four loud
+    /// frames in a row. Audio is appended as it would arrive; clicks are short loud bursts.
+    static void LoneClick()
+    {
+        // The reviewer's trace: a 30 ms click at 0 ms, quiet to 480 ms, speech from 480 ms.
+        Check("a click, quiet, then speech: speech starts where the speech does",
+            LiveAudioGate.SpeechStart(Floats([.. Tone(30, .5), .. Quiet(450), .. Tone(300)])) == 480 * 16);
+        Check("a 50 ms click across three frames does not start speech either",
+            LiveAudioGate.SpeechStart(Floats([.. Quiet(25), .. Tone(50, .5), .. Quiet(405), .. Tone(300)])) == 480 * 16);
+        var click = new LiveSession(43);
+        click.Append(Tone(30, .5)); click.Append(Quiet(450)); click.Append(Tone(150));
+        Check("a click before speech brings no window 150 ms into the speech", click.Next() == null && click.Inferences == 0);
+        click.Append(Tone(450));
+        Check("after a click the first window comes 600 ms after the speech starts, from the take's start",
+            click.Next() is { Sequence: 0, StartSample: 0, EndSample: 1080 * 16 } && click.FirstWindowLateMs == 0);
+
+        Check("two clicks (a double-tap), quiet, then speech: speech starts where the speech does",
+            LiveAudioGate.SpeechStart(Floats([.. Tone(30, .5), .. Quiet(270), .. Tone(30, .5), .. Quiet(270), .. Tone(300)])) == 600 * 16);
+        var twice = new LiveSession(44);
+        twice.Append(Tone(30, .5)); twice.Append(Quiet(270)); twice.Append(Tone(30, .5)); twice.Append(Quiet(270)); twice.Append(Tone(500));
+        Check("two clicks before speech bring no window 500 ms into the speech", twice.Next() == null && twice.Inferences == 0);
+        twice.Append(Tone(100));
+        Check("after two clicks the first window comes 600 ms after the speech starts", twice.Next() is { StartSample: 0, EndSample: 1200 * 16 } && twice.FirstWindowLateMs == 0);
+
+        var atZero = new LiveSession(45);
+        atZero.Append(Tone(500));
+        Check("speech from the first frame starts at 0 and plans nothing before 600 ms", LiveAudioGate.SpeechStart(Floats(Tone(300))) == 0 && atZero.Next() == null);
+        atZero.Append(Tone(100));
+        Check("speech from the first frame gets its first window at 600 ms", atZero.Next() is { StartSample: 0, EndSample: 600 * 16 } && atZero.FirstWindowLateMs == 0);
+
+        var silent = new LiveSession(46);
+        silent.Append(Quiet(3000));
+        Check("silence only: no speech, no window, one silent second counted",
+            LiveAudioGate.SpeechStart(Floats(Quiet(3000))) == -1 && silent.Next() == null && silent.Inferences == 0 && silent.SilentWindows == 1);
+        var lone = new LiveSession(47);
+        lone.Append(Tone(30, .5)); lone.Append(Quiet(2970));
+        Check("a click followed by quiet never starts the speech clock", lone.Next() == null && lone.Inferences == 0 && lone.SilentWindows == 1);
+
+        var brief = new LiveSession(48);
+        brief.Append(Quiet(300)); brief.Append(Tone(400)); brief.Append(Quiet(100));
+        Check("speech shorter than 600 ms plans nothing until 600 ms after it starts", brief.Next() == null);
+        brief.Append(Quiet(100));
+        Check("speech shorter than 600 ms still gets its first window 600 ms after it starts", brief.Next() is { StartSample: 0, EndSample: 900 * 16 });
+        var clickBrief = new LiveSession(49);
+        clickBrief.Append(Tone(30, .5)); clickBrief.Append(Quiet(450)); clickBrief.Append(Tone(400)); clickBrief.Append(Quiet(100));
+        Check("a click, quiet, then speech shorter than 600 ms: no window until 600 ms after the speech starts", clickBrief.Next() == null);
+        clickBrief.Append(Quiet(100));
+        Check("then one window holds all of that speech", clickBrief.Next() is { StartSample: 0, EndSample: 1080 * 16 });
     }
 
     /// Live recognition rests as long as each window took. Time comes from a
@@ -328,7 +426,7 @@ internal static class LiveTextChecks
     {
         var request = LiveWorkerProtocol.EncodeRequest(3, 4, "es", new float[] { .5f, -.25f });
         Check("live request carries its magic, version, take and window", BinaryPrimitives.ReadUInt32LittleEndian(request) == 0x31534650
-            && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(4)) == LiveWorkerProtocol.Version && LiveWorkerProtocol.Version == 4 && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(8)) == 3 && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(12)) == 4);
+            && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(4)) == LiveWorkerProtocol.Version && LiveWorkerProtocol.Version == 5 && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(8)) == 3 && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(12)) == 4);
         Check("live request carries the language and samples exactly", request.Length == 20 + 2 + 4 + 8 && Encoding.UTF8.GetString(request, 20, 2) == "es"
             && BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(22)) == 2 && BinaryPrimitives.ReadSingleLittleEndian(request.AsSpan(26)) == .5f);
         Check("cancel frame names its window", LiveWorkerProtocol.EncodeCancel(3, 4).SequenceEqual(Reply(0x31434650, LiveWorkerProtocol.Version, 3, 4, _ => { })));

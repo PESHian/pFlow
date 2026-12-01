@@ -17,9 +17,11 @@ internal static class Native
     /// The x64 AVX2 worker needs AVX2, FMA, BMI2 and F16C, with Windows saving their registers (.NET checks the OS for the first three).
     internal static bool Avx2Ready => System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported
         && System.Runtime.Intrinsics.X86.Bmi2.IsSupported && F16C;
+    internal static bool AvxReady => System.Runtime.Intrinsics.X86.Avx.IsSupported && F16C;
     static bool F16C { get { if (!System.Runtime.Intrinsics.X86.X86Base.IsSupported) return false; var (_, _, ecx, _) = System.Runtime.Intrinsics.X86.X86Base.CpuId(1, 0); return (ecx & (1 << 29)) != 0; } }
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr window, out WindowBounds bounds);
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] internal static extern bool IsWindow(IntPtr window);
     internal delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", SetLastError = true)] internal static extern IntPtr SetWindowsHookEx(int id, HookProc callback, IntPtr module, uint thread);
     [DllImport("user32.dll")] internal static extern bool UnhookWindowsHookEx(IntPtr hook);
@@ -96,8 +98,16 @@ internal static class Native
         }
         return inputs;
     }
+    internal const nuint OwnInputTag = 0x50464C50;
+    internal const nuint PersonInputTag = 0x50464C57;
+    internal static void TagOwnInput(Input[] inputs)
+    {
+        for (int i = 0; i < inputs.Length; i++)
+            if (inputs[i].Type == 1 && inputs[i].Data.Keyboard.Extra == 0) inputs[i].Data.Keyboard.Extra = OwnInputTag;
+    }
     internal static void Send(params Input[] inputs)
     {
+        TagOwnInput(inputs);
         if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length)
             throw new InvalidOperationException("Windows blocked keyboard input. Your text is in History.");
     }

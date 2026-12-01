@@ -16,12 +16,7 @@ internal static class PeshTheme
     }
     static Color Parse(string value) => (Color)ColorConverter.ConvertFromString("#" + value);
     static SolidColorBrush Brush(string value) => new(Parse(value));
-    static string AccentInk(string value) => Luminance(Parse(value)) > .179 ? "000000" : "FFFFFF";
-    public static double Luminance(Color color)
-    {
-        double Channel(byte channel) { double c = channel / 255.0; return c <= .04045 ? c / 12.92 : Math.Pow((c + .055) / 1.055, 2.4); }
-        return .2126 * Channel(color.R) + .7152 * Channel(color.G) + .0722 * Channel(color.B);
-    }
+    public static double Luminance(Color color) => AccentColors.Luminance(color.R << 16 | color.G << 8 | color.B);
     /// The least luminance a colour may have on the black capsule: 3:1 against black.
     public const double MinimumLuminanceOnBlack = .10;
     /// A colour too dark for the black capsule (a custom accent like 101010) is lifted toward
@@ -43,11 +38,16 @@ internal static class PeshTheme
     public static void Apply(Window window, Preferences preferences)
     {
         bool light = Light(preferences);
+        // W11: an accent-filled button's text colour and its hover and pressed fills, with their ink edge where needed (AccentColors).
+        int accentFill = AccentColors.Parse(preferences.Accent); var hover = AccentColors.Hover(accentFill); var pressed = AccentColors.Pressed(accentFill);
+        string ink = AccentColors.Hex(AccentColors.Ink(accentFill)), none = "00000000";
         var values = new Dictionary<string, string> {
             ["PeshBackground"] = light ? "F6F2F9" : "08070D", ["PeshText"] = light ? "20182A" : "DEDCE3",
             ["PeshMuted"] = light ? "685B74" : "A39EAD", ["PeshCard"] = light ? "C7FFFFFF" : "D91A1526",
             ["PeshInput"] = light ? "FCFAFE" : "120F1B", ["PeshBorder"] = light ? "D8CEDF" : "332D40",
-            ["PeshToggleOff"] = light ? "E3DCEB" : "55475F", ["PeshTile"] = light ? "EDE8F2" : "1A1526", ["PeshSegment"] = light ? "E3DCEB" : "2B2634", ["PeshAccentInk"] = AccentInk(preferences.Accent),
+            ["PeshToggleOff"] = light ? "E3DCEB" : "55475F", ["PeshTile"] = light ? "EDE8F2" : "1A1526", ["PeshSegment"] = light ? "E3DCEB" : "2B2634", ["PeshAccentInk"] = ink,
+            ["PeshAccentHover"] = AccentColors.Hex(hover.Fill), ["PeshAccentPressed"] = AccentColors.Hex(pressed.Fill),
+            ["PeshAccentHoverEdge"] = hover.Edge ? ink : none, ["PeshAccentPressedEdge"] = pressed.Edge ? ink : none,
             ["PeshHover"] = light ? "EFE7F7" : "2B203A", ["PeshSelection"] = light ? "EEDDFA" : "402E55", ["PeshAccent"] = preferences.Accent,
             // Floating card over other apps, and the recording dot (same red as the Mac Theme.recording).
             ["PeshFloating"] = light ? "FFFFFF" : "1A1526", ["PeshRecording"] = "E64A59"

@@ -31,7 +31,7 @@ internal static class Program
             Extract(me, zipStart, temp, window);
             window.Say("Installing pFlow for your account…");
             RunInstall(temp, desktop);
-            string installed = Path.Combine(local, "Programs", "pFlow", "pFlow.exe");
+            string installed = Path.Combine(AppIdentity.Release.InstallRoot(local)!, AppIdentity.Release.Executable);
             if (!File.Exists(installed)) throw new InvalidOperationException("The install finished without pFlow.exe in place.");
             // The first start after Setup opens Settings, so the person sees pFlow is there and how it works.
             if (launch) Process.Start(new ProcessStartInfo(installed, "--settings") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(installed) });
@@ -70,14 +70,14 @@ internal static class Program
     static bool EndRunningCopy(bool quiet, out string? previous)
     {
         previous = null;
-        var running = Process.GetProcessesByName("pFlow");
+        var running = Process.GetProcessesByName(AppIdentity.Release.ProcessName);
         if (running.Length == 0) return true;
         try { previous = running[0].MainModule?.FileName; } catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
         // Quiet (test) runs never end a copy someone is using: they stop here instead, and that copy
         // never closed, so there is nothing to open again and nothing to say about it.
         if (quiet) { previous = null; throw new InvalidOperationException("Quit pFlow before installing. Your settings and History will be kept."); }
         if (MessageBox.Show("pFlow is running. Close it now and continue?", Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return false;
-        try { using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\pFlow-by-Pesh-Windows-quit"); foreach (var _ in running) quit.Set(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        try { using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, AppIdentity.Release.QuitSignal); foreach (var _ in running) quit.Set(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         foreach (var process in running) {
             try { if (!process.WaitForExit(4000)) { process.Kill(); process.WaitForExit(5000); } } catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         }

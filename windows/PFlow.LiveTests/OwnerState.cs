@@ -55,7 +55,7 @@ internal static partial class Program
                 busy = true;
                 var report = await FeedTake(take, "latency-long.wav", store.Preferences.LiveTextMode, false, whisper, store, preview, capsule,
                     eachBlock: () => { string now = Read(edit); if (now != last) { writes++; last = now; if (firstWrite < 0) firstWrite = clock.Elapsed.TotalMilliseconds; } },
-                    typed: text => { if (slot.Reconcile(take, text) is LiveStop stop) stops.Add(stop); });
+                    typed: (text, committed) => { if (slot.ReconcileCommitted(take, text, committed) is LiveStop stop) stops.Add(stop); });
                 string audio = Path.Combine(directory, take + ".wav"); File.Copy(Path.Combine(root, "latency-long.wav"), audio, true);
                 var final = Stopwatch.StartNew();
                 var result = await pipeline.Run(audio, report.AudioMs / 1000, target, directory, owner.Handle, (_, _) => { }, CancellationToken.None, report.LiveWords,

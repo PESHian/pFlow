@@ -2,25 +2,69 @@ using PFlow.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+if (args.Contains("--parakeet-only")) { SpeechChecks.Run(); await LiveTextChecks.Run(); return; }
+await DictionarySpellingChecks.Run();
+if (args.Contains("--dictionary-only")) return;
+
+if (args.Contains("--spoken-template-only")) { SpokenTemplateChecks.Run(); return; }
+SpokenTemplateChecks.Run();
+
 if (args.Contains("--updates-network-only")) { await UpdateChecks.Network(); return; }
-if (args.Contains("--capture-only")) { KeyCaptureChecks.Run(); return; }
-if (args.Contains("--learn-keys-only")) { HotkeyChecks.Run(); KeyCaptureChecks.Run(); return; }
-if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); LiveInlineChecks.Run(); SpeechChecks.Run(); InstalledChecks.Run(); return; }
+if (args.Contains("--paste-only")) { PasteRuleChecks.Run(); return; }
+if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
+    var planner = new FinishedPiecePlanner(); var cuts = new List<long>(); var plan = new List<object>(); byte[] pcm = File.ReadAllBytes(args[1]);
+    for (int at = 0; at < pcm.Length; at += 3200) {
+        planner.Append(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(pcm.AsSpan(at, Math.Min(3200, pcm.Length - at))));
+        while (planner.Next() is { } piece) {
+            cuts.Add(piece.End); plan.Add(new { end = piece.End, ready = Math.Min(at + 3200, pcm.Length) / 2 });
+        }
+    }
+    Console.WriteLine(args[0] == "--cut-pcm" ? JsonSerializer.Serialize(cuts) : JsonSerializer.Serialize(plan)); return;
+}
+if (args.Length >= 1 && args[0] == "--fix030-only") { Fix030Checks.Run(args.ElementAtOrDefault(1)); return; }
+if (args.Contains("--settled-only")) { SettledWordsChecks.Run(); return; }
+if (args.Contains("--w035-only")) { RespacedChecks.Run(); return; }
+if (args.Contains("--w031-only")) { FieldReadChecks.Run(); LandedChecks.Run(); QuietMicChecks.Run(); return; }
+if (args.Contains("--w030-only")) { Windows030Checks.Run(); return; }
+if (args.Contains("--capture-only")) { KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
+if (args.Contains("--learn-keys-only")) { HotkeyChecks.Run(); KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
+if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); LiveInlineChecks.Run(); await WordsShownChecks.Run(); SpeechChecks.Run(); InstalledChecks.Run(); return; }
+if (args.Contains("--words-shown-only")) { await WordsShownChecks.Run(); return; }
+if (args.Contains("--clipboard-only")) { ClipboardCaptureChecks.Run(); ClipboardHoldChecks.Run(); ClipboardFormatChecks.Run(); return; }
 if (args.Contains("--installed-only")) { InstalledChecks.Run(); InsertionRuleChecks.Run(); return; }
+if (args.Contains("--w11-only")) { LibreOfficeFieldChecks.Run(); AccentColorChecks.Run(); return; }
+if (args.Contains("--w11c-only")) { TakeStartChecks.Run(); return; }
 if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideChecks.Run(); return; }
+if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); return; }
+if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
+Fix030Checks.Run();
+SettledWordsChecks.Run();
+FieldReadChecks.Run(); LandedChecks.Run(); QuietMicChecks.Run(); RespacedChecks.Run();
+Windows030Checks.Run();
 UpdateChecks.Run();
 if (!args.Contains("--hotkeys-only")) await UpdateChecks.Network();
 if (args.Contains("--updates-only")) return;
 HotkeyChecks.Run();
 KeyCaptureChecks.Run();
+ActivationKeyRuleChecks.Run();
 if (args.Contains("--hotkeys-only")) return;
 await LiveTextChecks.Run();
 LiveInlineChecks.Run();
+await WordsShownChecks.Run();
+ClipboardCaptureChecks.Run(); ClipboardHoldChecks.Run();
+ClipboardFormatChecks.Run();
 SpeechChecks.Run();
 ScrollGlideChecks.Run();
 DiagnosticChecks.Run();
 InstalledChecks.Run();
 InsertionRuleChecks.Run();
+LibreOfficeFieldChecks.Run();
+TakeStartChecks.Run();
+AccentColorChecks.Run();
+WaveformChecks.Run();
+IdentityChecks.Run();
+await TroubleshootingLogChecks.Run();
+await EditorPlaceholderChecks.Run();
 int passed = 0;
 void Check(string name, bool condition) { if (!condition) throw new Exception("FAIL: " + name); passed++; Console.WriteLine("PASS: " + name); }
 string Words(string value) => string.Join(" ", Regex.Split(value.Trim(), @"\s+"));
@@ -67,7 +111,15 @@ if (args.Contains("--statistics-only")) { Console.WriteLine($"{passed} statistic
 
 void TemplateCatalogChecks()
 {
-    Check("fresh users have no example templates", new Preferences().Templates.Count == 0);
+    var fresh = new Preferences(); fresh.Validate();
+    var general = fresh.Templates.Single();
+    Check("General notes offers every template option", general.Name == "General notes" && general.Title == "Notes" && general.HeadingStyle == "uppercase" && general.BoldHeadings == true && general.MissingText == "None mentioned." && general.Instructions.Contains("Do not add facts or advice.") && general.Sections.Count == 4 && general.Sections.All(s => s.Instructions.Length > 0) && general.Sections[0].Summarize && general.Sections[1].Bullets && general.Sections[2].IncludeFullDictation == true && general.Sections[3].Bullets);
+    foreach (string phrase in new[] { "General notes", "notes layout", "general notes template" })
+        Check("General notes voice phrase selects the example", TemplateCommand.Parse("Use " + phrase + ". Fictional Morgan will inspect the bicycle Friday.", fresh.Templates) is { } command && command.Template.Id == general.Id && command.Text == "Fictional Morgan will inspect the bicycle Friday.");
+    const string fictional = "Fictional Morgan will inspect the bicycle Friday. The rear light is loose.";
+    var formatted = RichText.RenderSections(fictional, general, ["A bicycle needs inspection.", "• The rear light is loose.", "", "• Morgan will inspect it Friday."]);
+    Check("fictional General notes report keeps all details and styled headings", formatted.Text == "Notes\n\nSUMMARY\nA bicycle needs inspection.\n\nKEY POINTS\n• The rear light is loose.\n\nDETAILS\n" + fictional + "\n\nNEXT STEPS\n• Morgan will inspect it Friday." && formatted.Rtf!.Contains(@"\b SUMMARY\b0"));
+    Check("General notes missing sections use the example text", RichText.RenderSections(fictional, general, []).Text.Contains("NEXT STEPS\nNone mentioned."));
     string directory = Path.Combine(Path.GetTempPath(), "pflow-templates-fictional-" + Guid.NewGuid()); Directory.CreateDirectory(directory);
     try {
         var examples = DictationTemplate.LegacyExamples();
@@ -77,28 +129,39 @@ void TemplateCatalogChecks()
         File.WriteAllText(Path.Combine(directory, "settings.json"), original);
         File.WriteAllText(Path.Combine(directory, "history.json"), "[]");
         var store = new StateStore(directory);
-        Check("only unchanged examples removed on existing upgrade", store.Preferences.Templates.Select(t => t.Id).SequenceEqual(new[] { custom.Id }));
+        Check("only unchanged examples removed on existing upgrade", store.Preferences.Templates.Where(t => t.Name != "General notes").Select(t => t.Id).SequenceEqual(new[] { custom.Id }));
         Check("removed active example returns to plain dictation", store.Preferences.ActiveTemplateId == null);
         Check("unrelated saved preferences remain intact", store.Preferences.Palette == "aurora" && store.Preferences.DictionaryTerms.SequenceEqual(legacy.DictionaryTerms));
         Check("raw original settings backed up before upgrade", File.ReadAllText(Path.Combine(directory, "settings-before-custom-templates.json")) == original);
-        Check("upgrade persists an empty-default catalog version", new StateStore(directory).Preferences.TemplateCatalogVersion == 1);
-        Check("custom template survives reopening", new StateStore(directory).Preferences.Templates.Single().Name == custom.Name);
+        Check("upgrade persists the offered-once catalog version", new StateStore(directory).Preferences.TemplateCatalogVersion == 2);
+        Check("custom template survives reopening", new StateStore(directory).Preferences.Templates.Any(t => t.Id == custom.Id));
         foreach (var edit in new Action<DictationTemplate>[] {
             t => t.Name += " edited", t => t.Title += " edited", t => t.Instructions += " edited", t => t.HeadingStyle = "bold", t => t.BoldHeadings = false,
             t => t.MissingText = "Unknown", t => t.VoiceTriggers!.Add("custom trigger"), t => t.Sections[0].Title = "My heading", t => t.Sections[0].Instructions = "My rules",
             t => t.Sections[0].Bullets = true, t => t.Sections[0].Summarize = true, t => t.Sections[0].IncludeFullDictation = false }) {
             var modified = DictationTemplate.LegacyExamples()[0]; edit(modified);
             var preferences = new Preferences { Templates = [modified], ActiveTemplateId = modified.Id }; preferences.Validate();
-            Check("edited example and its selection are preserved", preferences.Templates.Single().Id == modified.Id && preferences.ActiveTemplateId == modified.Id);
+            Check("edited example and its selection are preserved", preferences.Templates.Any(t => t.Id == modified.Id) && preferences.ActiveTemplateId == modified.Id);
         }
         var namedLikeExample = new DictationTemplate { Name = "Police report", Sections = [new() { Title = "My notes", IncludeFullDictation = true }] };
         var activeCustom = new Preferences { Templates = [.. DictationTemplate.LegacyExamples(), namedLikeExample], ActiveTemplateId = namedLikeExample.Id }; activeCustom.Validate();
-        Check("name matching alone never removes a user's template", activeCustom.Templates.Single().Id == namedLikeExample.Id && activeCustom.ActiveTemplateId == namedLikeExample.Id);
+        Check("name matching alone never removes a user's template", activeCustom.Templates.Any(t => t.Id == namedLikeExample.Id) && activeCustom.ActiveTemplateId == namedLikeExample.Id);
         store.Preferences.Templates.Add(DictationTemplate.LegacyExamples()[0]); store.SavePreferences();
-        Check("migration runs once and preserves later user imports", new StateStore(directory).Preferences.Templates.Count == 2);
+        Check("migration runs once and preserves later user imports", new StateStore(directory).Preferences.Templates.Count == 3);
         Check("reopening never overwrites the settings backup", File.ReadAllText(Path.Combine(directory, "settings-before-custom-templates.json")) == original);
         var clean = new StateStore(Path.Combine(directory, "new-user"));
-        Check("new installed user starts with plain dictation and no catalog", clean.Preferences.Templates.Count == 0 && clean.Preferences.ActiveTemplateId == null);
+        Check("new installed user gets General notes and plain dictation", clean.Preferences.Templates.Single().Name == "General notes" && clean.Preferences.ActiveTemplateId == null);
+        clean.Preferences.Templates.Clear(); clean.SavePreferences();
+        Check("removed General notes stays removed after restart", new StateStore(Path.Combine(directory, "new-user")).Preferences.Templates.Count == 0);
+        var existing = new DictationTemplate { Name = "GENERAL NOTES", Title = "My own" };
+        string upgrade = Path.Combine(directory, "version-one"); Directory.CreateDirectory(upgrade);
+        File.WriteAllText(Path.Combine(upgrade, "settings.json"), JsonSerializer.Serialize(new Preferences { TemplateCatalogVersion = 1, Templates = [existing, custom] }, StateStore.Json));
+        var updated = new StateStore(upgrade);
+        Check("0.1.37 existing name never duplicated or replaced", updated.Preferences.Templates.Count == 2 && updated.Preferences.Templates[0].Id == existing.Id && updated.Preferences.Templates[0].Title == "My own");
+        updated.Preferences.Templates.RemoveAt(0); updated.SavePreferences();
+        Check("0.1.37 once marker survives reopening", new StateStore(upgrade).Preferences.Templates.Single().Id == custom.Id);
+        var emptyUpgrade = new Preferences { TemplateCatalogVersion = 1 }; emptyUpgrade.Validate();
+        Check("0.1.37 empty catalog gets the example once", emptyUpgrade.Templates.Single().Name == "General notes");
     } finally { Directory.Delete(directory, true); }
 }
 TemplateCatalogChecks();

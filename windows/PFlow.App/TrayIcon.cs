@@ -37,7 +37,7 @@ internal static class TrayIcon
     public static Icon Load(int dpi, bool lightTaskbar)
     {
         int size = SizeFor(dpi);
-        var resource = Application.GetResourceStream(new Uri("pack://application:,,,/pFlow;component/Assets/" + FileFor(lightTaskbar)));
+        var resource = Application.GetResourceStream(ThisCopy.Resource("Assets/" + FileFor(lightTaskbar)));
         using var stream = resource.Stream;
         return new Icon(stream, new System.Drawing.Size(size, size));
     }
