@@ -51,6 +51,9 @@ enum InstalledCopies {
                 if samePath { resolveEqualVersion(running, other, plan: &plan) }
                 continue
             }
+            // Update helpers and test bundles run from caches. An installed
+            // app must let its update helper finish checking the new launch.
+            if isScratch(other.url) && !samePath { continue }
             switch compare(other.version, running.version) {
             case .orderedAscending?: plan.quit.append(other)
             case .orderedSame?: resolveEqualVersion(running, other, plan: &plan)
