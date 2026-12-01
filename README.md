@@ -82,9 +82,14 @@ Known: now and then, mostly on a quick second dictation, the words show in pFlow
 
 Known in 0.3.21: saying a template's name to switch to it may not work. Choose the template in **Settings › Templates** instead; it stays on until you choose Plain dictation.
 
-## Windows (testing)
+## Windows
 
-pFlow for Windows is in testing. The latest test build is `pFlow-Setup-0.1.28-testing.exe` on the [testing release](https://github.com/PESHian/pFlow/releases/tag/pflow-desktop-2026.10.19.6), for x64, ARM64 or x86 on Windows 10 1607+ or Windows 11. See the [installation steps](windows/INSTALLATION.txt) and [Windows details](windows/README.md), including what has been tested. The Windows app isn't code-signed yet. Mac and Windows use different AI formatting engines and aren't claimed to behave the same.
+[Download pFlow for Windows 0.1.42](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.12.01/pFlow-Setup-0.1.42.exe), for x64, ARM64 or x86. New installs start with Parakeet; Whisper stays as an option and fallback. Updates keep the listener you use and offer a one-time choice to switch. Install by hand for now: the in-app update feed has not moved to this version. The app is not code-signed yet. See the [installation steps](windows/INSTALLATION.txt) and [Windows details](windows/README.md).
+
+Known issues, being fixed:
+
+- Report templates such as General notes need the text model download in Settings and may not finish yet on Windows.
+- The preview while talking can stop partway in some web apps, such as NotebookLM.
 
 ## Build from source
 
