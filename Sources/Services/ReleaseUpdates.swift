@@ -132,6 +132,18 @@ enum MacUpdateInstaller {
         guard try metadata(app)["PFLOWUpdateTeamID"] as? String == expectedTeam else { throw UpdateError.invalid }
         try run("/usr/sbin/spctl", ["--assess", "--type", "execute", app.path])
     }
+    static var jobsFolder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("pFlow Updates", isDirectory: true)
+    }
+
+    static func isUpdateHelper(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.resolvingSymlinksInPath()
+        return path.lastPathComponent == "helper.app"
+            && UUID(uuidString: path.deletingLastPathComponent().lastPathComponent) != nil
+            && path.deletingLastPathComponent().deletingLastPathComponent() == jobsFolder.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
     static func copyHelper(from app: URL, to helper: URL, version: String, validate: (URL, String) throws -> Void = verify) throws {
         try validate(app, version)
         try FileManager.default.copyItem(at: app, to: helper)
@@ -238,7 +250,7 @@ final class MacUpdates: ObservableObject {
         let destination = Bundle.main.bundleURL.resolvingSymlinksInPath()
         guard fm.isWritableFile(atPath: destination.deletingLastPathComponent().path) else { message = "Move pFlow to a writable Applications folder before using in-app updates."; return }
         app.coordinator.updateInProgress = true; defer { app.coordinator.updateInProgress = false }
-        let job = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("pFlow Updates/\(UUID().uuidString)")
+        let job = MacUpdateInstaller.jobsFolder.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: job, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let stage = destination.deletingLastPathComponent().appendingPathComponent(".pflow-update-\(UUID().uuidString)")
         var helper: Process?

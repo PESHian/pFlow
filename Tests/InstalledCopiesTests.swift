@@ -93,11 +93,17 @@ struct InstalledCopiesTests {
         #expect(InstalledCopies.instancePlan(running: late, others: [early]) == .init(stepAside: true))
     }
 
-    @Test func anInstalledCopyLeavesUpdateHelpersAndTestBundlesAlone() {
+    @Test func onlyTheActualUpdateJobHelperIsLeftAlone() {
         let me = copy("/Applications/pFlow.app", "0.3.25", pid: 2)
-        let helper = copy("/Users/someone/Library/Caches/pFlowUpdates/job/helper.app", "0.3.24")
-        let test = copy("/Users/someone/Library/Caches/pFlowTests/pFlow.app", "0.3.26")
-        #expect(InstalledCopies.instancePlan(running: me, others: [helper, test]) == .init())
+        let path = MacUpdateInstaller.jobsFolder.appendingPathComponent(UUID().uuidString).appendingPathComponent("helper.app")
+        let helper = copy(path.path, "0.3.24")
+        #expect(MacUpdateInstaller.isUpdateHelper(path))
+        #expect(InstalledCopies.instancePlan(running: me, others: [helper]) == .init())
+        let trashed = copy("/Users/someone/.Trash/pFlow.app", "0.3.24")
+        let mounted = copy("/Volumes/pFlow/pFlow.app", "0.3.24")
+        let impostor = copy(MacUpdateInstaller.jobsFolder.appendingPathComponent("not-a-job/helper.app").path, "0.3.24")
+        #expect(!MacUpdateInstaller.isUpdateHelper(impostor.url))
+        #expect(InstalledCopies.instancePlan(running: me, others: [trashed, mounted, impostor]) == .init(quit: [trashed, mounted, impostor]))
     }
 
     @Test func failedRetirementHelpIsOncePerOldCopy() {
