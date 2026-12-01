@@ -4,7 +4,7 @@ pFlow is a free, open-source dictation app for macOS. Hold Right Command and tal
 
 It runs on your Mac. No account, no subscription, no word limit.
 
-**[Download pFlow for Mac 0.3.21](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.11.03.1/pFlow-Mac-0.3.21.dmg)** · Apple Silicon · macOS 27 or later · [All releases](https://github.com/PESHian/pFlow/releases)
+**[Download pFlow for Mac 0.3.25](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.11.30.1/pFlow-Mac-0.3.25.dmg)** · Apple Silicon · macOS 27 or later · [All releases](https://github.com/PESHian/pFlow/releases)
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/PESHian/pFlow/main/docs/images/demo-dark.gif"><img src="docs/images/demo.gif" alt="pFlow shows words in a Chrome message box while you talk, then puts in the finished text when you let go"></picture>
 
@@ -27,9 +27,9 @@ Paid dictation apps charge for this. Wispr Flow Pro is $15 a month, or $12 a mon
 
 ## Install on a Mac
 
-1. Download [pFlow-Mac-0.3.21.dmg](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.11.03.1/pFlow-Mac-0.3.21.dmg). You can check it against the `.sha256` file on the release page.
+1. Download [pFlow-Mac-0.3.25.dmg](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.11.30.1/pFlow-Mac-0.3.25.dmg). You can check it against the `.sha256` file on the release page.
 2. Open the disk image and drag **pFlow by Pesh** into Applications.
-3. Open pFlow. This build isn't notarized by Apple yet, so macOS may block it the first time. Go to **System Settings › Privacy & Security** and choose **Open Anyway** ([Apple's steps](https://support.apple.com/en-us/102445)).
+3. Open pFlow. This build is signed with Developer ID and notarized by Apple.
 4. pFlow's setup page opens. Allow **Microphone** and **Speech Recognition**, and press **Grant** next to **Accessibility**.
 5. For words as you talk in every app, add **pFlow Dictation** once. Press its button on the setup page, or go to **System Settings › Keyboard › Text Input › Edit… › + › English › pFlow Dictation › Add**.
 
@@ -43,7 +43,7 @@ Paid dictation apps charge for this. Wispr Flow Pro is $15 a month, or $12 a mon
 - Want another key? In Settings → Shortcut, pick Right Control, or choose **Press a key…** and press the one you want, like an F key (on a laptop, hold fn as you press it). Keys that type (Option and Shift among them) and Escape, which stops a dictation, can't be chosen.
 - At the start and end of each dictation, macOS shows a small keyboard label at the cursor. That's pFlow switching to pFlow Dictation and back to your keyboard.
 - If double-tapping opens Siri or Apple's Dictation, change its keyboard shortcut in System Settings so it doesn't use your key twice.
-- Speech engine: Apple's on-device engine is the default. You can pick Whisper (whisper.cpp, also on your Mac) in Settings; it downloads a checksum-checked model the first time.
+- Speech engine: Parakeet is the default for new installs. Apple and Whisper remain available in Settings. Existing users keep their chosen listener unless they switch.
 
 
 ## Features
@@ -59,13 +59,9 @@ Paid dictation apps charge for this. Wispr Flow Pro is $15 a month, or $12 a mon
 
 ## Update
 
-In pFlow, choose **Check for updates…** (in Settings or the menu bar). When a newer version is on GitHub, press **Download**: pFlow downloads it, checks it against GitHub's checksum and opens it. Quit pFlow, drag the new one into Applications (choose **Replace**) and open it. Your settings, history, dictionary and templates stay. On 0.3.17 or older, download the newest version from [Releases](https://github.com/PESHian/pFlow/releases) once.
+In pFlow, choose **Check for updates…**, then install the offered update. The app checks the signed update feed and download before replacing itself. Your data stays.
 
-From 0.3.21 on, pFlow is signed with its own key, so later updates keep your permissions. Coming from 0.3.20 or older, macOS asks once more: press **Grant** and turn on **pFlow by Pesh** for Accessibility again.
-
-Until pFlow is signed with an Apple Developer ID, it can't replace itself; you drag the new version in.
-
-Coming from Mac 0.3.6 or older, when the app was called PFlow? Replace it the same way. If **System Settings › Privacy & Security › Accessibility** still lists PFlow, select it, click **−**, then open pFlow and allow it again.
+For 0.3.23 or older, install this new app by hand once. Allow its permissions again. If pFlow offers Login Items help, remove the old entries there, then turn on **Open at login** in pFlow.
 
 ## Privacy
 
