@@ -1,3 +1,4 @@
+@preconcurrency import AVFoundation
 import Foundation
 import Testing
 @testable import PFlow
@@ -50,5 +51,46 @@ struct USSpellingTests {
         await coordinator.toggle()
         await coordinator.toggle()
         #expect(formatter.receivedTexts == ["colour centre grey travelled favorite"])
+    }
+}
+
+@MainActor @Suite(.serialized)
+struct USSpellingAudioTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PFLOW_US_AUDIO"] != nil))
+    func fictionalSpeech() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let audio = URL(fileURLWithPath: env["PFLOW_US_AUDIO"]!)
+        var rows: [[String: Any]] = []
+        for engine in ["parakeet", "apple", "whisper"] {
+            do {
+                let file = try AVAudioFile(forReading: audio)
+                let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+                try file.read(into: buffer)
+                let raw: String
+                if engine == "parakeet" {
+                    try await ParakeetRecognition.shared.load(progress: { _ in })
+                    let converted = try BufferConverter().convertBuffer(buffer, to: AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!)
+                    raw = try await ParakeetRecognition.shared.transcribe(Array(UnsafeBufferPointer(start: converted.floatChannelData![0], count: Int(converted.frameLength))))
+                } else {
+                    let listener: StreamingTranscriber = engine == "apple" ? TranscriptionService() : WhisperTranscriber(modelURL: URL(fileURLWithPath: env["PFLOW_WHISPER_MODEL"]!))
+                    try await listener.begin(locale: Locale(identifier: "en-US"), contextualStrings: [])
+                    listener.feed(buffer)
+                    raw = try await listener.finish()
+                }
+                let finished = USSpelling.finish(raw, language: "en-US", protected: [])
+                func counts(_ text: String, _ words: [String]) -> Int {
+                    text.lowercased().split { !$0.isLetter }.filter { words.contains(String($0)) }.count
+                }
+                let us = ["color", "center", "gray", "organize", "license", "traveled", "favorite", "neighbor"]
+                let uk = ["colour", "centre", "grey", "organise", "licence", "travelled", "favourite", "neighbour"]
+                rows.append(["engine": engine, "raw": raw, "finished": finished,
+                    "rawUS": counts(raw, us), "rawUK": counts(raw, uk), "finishedUS": counts(finished, us), "finishedUK": counts(finished, uk)])
+                #expect(counts(finished, uk) == 0)
+                #expect(counts(finished, us) == 16)
+            } catch {
+                rows.append(["engine": engine, "NOT RUN": String(describing: error)])
+            }
+        }
+        try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys]).write(to: audio.deletingLastPathComponent().appending(path: "us-audio-results.json"))
     }
 }
