@@ -27,12 +27,23 @@ internal static partial class Program
                     Check("plain dictation visibly checked", choices[0].IsChecked == true && choices[1].IsChecked == false);
                     ((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(choices[1]).GetPattern(PatternInterface.SelectionItem)).Select(); Drain();
                     Check("one click chooses and saves General notes", choices[1].IsChecked == true && new StateStore(root).Preferences.ActiveTemplateId == store.Preferences.Templates.Single().Id);
+                    var editor = Descendants<TextBox>(window).Single(x => x.AcceptsReturn);
+                    var save = Descendants<Button>(window).Single(x => x.Content as string == "Save template JSON");
+                    void SaveDraft(Guid? expected) {
+                        var draft = new DictationTemplate { Name = "Fictional roof notes", Sections = [new() { Title = "Roof" }] };
+                        editor.Text = System.Text.Json.JsonSerializer.Serialize(draft, StateStore.Json);
+                        ((IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(save).GetPattern(PatternInterface.Invoke)).Invoke(); Drain();
+                        Check("saving JSON never selects its template or changes saved choice", store.Preferences.ActiveTemplateId == expected && new StateStore(root).Preferences.ActiveTemplateId == expected);
+                    }
+                    SaveDraft(store.Preferences.ActiveTemplateId);
+                    choices = Descendants<RadioButton>(window).Where(x => x.GroupName == "ActiveTemplate").ToList();
                     var text = Descendants<TextBlock>(window).Select(x => x.Text).ToList();
                     foreach (string expected in new[] { "In use: General notes", "Title: Notes", "Summary · Summary.", "Key points · Selected details, bullet points.", "Details · Full dictation.", "Next steps · Selected details, bullet points.", "When nothing was mentioned: None mentioned." })
                         Check("preview explains " + expected, text.Any(x => x.StartsWith(expected, StringComparison.Ordinal)));
                     Console.WriteLine("Templates UIA text " + theme + "/" + updated + ": " + string.Join(" | ", text));
                     ((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(choices[0]).GetPattern(PatternInterface.SelectionItem)).Select(); Drain();
                     Check("one click restores and saves plain dictation", choices[0].IsChecked == true && new StateStore(root).Preferences.ActiveTemplateId == null && Descendants<TextBlock>(window).Any(x => x.Text == "In use: Plain dictation"));
+                    SaveDraft(null);
                 } finally { window.Close(); Drain(); }
             } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
         }

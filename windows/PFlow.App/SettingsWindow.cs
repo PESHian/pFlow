@@ -358,18 +358,21 @@ internal sealed partial class SettingsWindow : Window
             }
             preview.Children.Add(Text("When nothing was mentioned: " + selected.MissingText));
         }
+        bool refreshingChoices = false;
         void RefreshChoices() {
+            refreshingChoices = true;
             choices.Children.Clear();
             void AddChoice(string label, DictationTemplate? template) {
                 var choice = new RadioButton { Content = label, GroupName = "ActiveTemplate", Margin = new Thickness(0, 4, 0, 4), IsChecked = template == null ? store.Preferences.ActiveTemplateId == null : store.Preferences.ActiveTemplateId == template.Id };
                 choice.SetResourceReference(Control.ForegroundProperty, "PeshText");
                 System.Windows.Automation.AutomationProperties.SetName(choice, label);
-                choice.Checked += (_, _) => { store.Preferences.ActiveTemplateId = template?.Id; ShowTemplate(template); Save(); };
+                choice.Checked += (_, _) => { if (refreshingChoices) return; store.Preferences.ActiveTemplateId = template?.Id; ShowTemplate(template); Save(); };
                 choices.Children.Add(choice);
             }
             AddChoice("Plain dictation", null);
             foreach (var template in store.Preferences.Templates) AddChoice(template.Name, template);
             ShowTemplate(store.Preferences.Templates.FirstOrDefault(t => t.Id == store.Preferences.ActiveTemplateId));
+            refreshingChoices = false;
         }
         RefreshChoices(); p.Children.Add(editor);
         p.Children.Add(Button("Save template JSON", () => {
@@ -377,7 +380,7 @@ internal sealed partial class SettingsWindow : Window
                 var t = JsonSerializer.Deserialize<DictationTemplate>(editor.Text, StateStore.Json) ?? throw new InvalidDataException("Enter a template first.");
                 if (string.IsNullOrWhiteSpace(t.Name) || t.Sections == null || t.Sections.Count == 0 || t.Sections.Any(x => x == null || x.Title == null)) throw new InvalidDataException("A template needs a name and sections.");
                 int index = store.Preferences.Templates.FindIndex(x => x.Id == t.Id); if (index < 0) store.Preferences.Templates.Add(t); else store.Preferences.Templates[index] = t;
-                store.Preferences.ActiveTemplateId = t.Id; empty.Visibility = Visibility.Collapsed; RefreshChoices(); Save();
+                empty.Visibility = Visibility.Collapsed; RefreshChoices(); Save();
             } catch (Exception e) { MessageBox.Show(e.Message, "Template was not saved"); }
         }));
 

@@ -523,7 +523,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         }
         // Typed keystrokes turn a line break into Enter, which sends the message in chat apps and
         // web forms: only Win32 controls, or text without a line break, are typed. The rest is pasted.
-        bool typeable = TypingSafe(Win32, text);
+        bool typeable = own != null || TypingSafe(Win32, text);
         if (rtf == null && !keepClipboard && typeable && Win32) return await TypeUnicode(text, expected, cancel);
         ClipboardLease lease;
         try { lease = Lease(clipboardOwner, keepClipboard); }
@@ -531,7 +531,7 @@ internal sealed class InsertionTarget : IInsertionTarget
             // Unsupported clipboard formats never block plain dictation or change the clipboard.
             Log("clipboard not saved (" + error.Message + "); typing instead");
             Validate();
-            string fallback = await TypeUnicode(text, expected, cancel);
+            string fallback = await TypeFallback(text, expected, cancel);
             return fallback == "Inserted" && rtf != null ? PlainOnly : fallback;
         }
         bool busy = false; IntPtr app = control != IntPtr.Zero ? control : foreground;
@@ -542,9 +542,19 @@ internal sealed class InsertionTarget : IInsertionTarget
                 expected = latest.Expected;
                 return latest;
             } : null, typeable ? async current => {
-                string status = await TypeUnicode(current, expected, cancel);
+                string status = await TypeFallback(current, expected, cancel);
                 return status == "Inserted" && richWords != null ? PlainOnly : status;
             } : null);
+    }
+    async Task<string> TypeFallback(string text, string expected, CancellationToken cancel)
+    {
+        if (own != null && !Win32 && !TypingSafe(false, text)) {
+            text = OneLine(text);
+            expected = State.Inserted(text);
+            string status = await TypeUnicode(text, expected, cancel);
+            return status == "Inserted" ? "Inserted. Line breaks arrived as spaces." : status;
+        }
+        return await TypeUnicode(text, expected, cancel);
     }
     /// The one paste: checks before and after the clipboard is set, Ctrl+V, the result's own check, then the
     /// person's clipboard back (one rule: ClipboardReturn): kept words when they asked for them; when `keepOurs`

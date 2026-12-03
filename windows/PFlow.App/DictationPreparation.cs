@@ -51,9 +51,10 @@ internal sealed partial class DictationPipeline
         if (preferences.Cleanup) text = TextProcessing.RemoveFillers(text, preferences.DictionaryTerms, preferences.Language);
         if (preferences.Paragraphs) text = TextProcessing.Paragraphs(text);
         var template = spoken?.Template ?? preferences.Templates.FirstOrDefault(x => x.Id == preferences.ActiveTemplateId);
+        InsertionLog.Record("take template: " + (spoken != null ? "spoken command" : template != null ? "saved default" : "none"));
         bool needsDownload = template?.NeedsAI == true && !textModel.FilesPresent;
         if (string.IsNullOrWhiteSpace(text)) return new Prepared("", null, 0, false, needsDownload);
-        bool unavailable = template?.NeedsAI == true && !needsDownload;
+        bool unavailable = template?.NeedsAI == true;
         string? rtf = null;
         if (template != null && localReady && template.NeedsAI) {
             state(Phase.Processing, "Formatting");

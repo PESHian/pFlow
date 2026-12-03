@@ -25,6 +25,7 @@ if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
     Console.WriteLine(args[0] == "--cut-pcm" ? JsonSerializer.Serialize(cuts) : JsonSerializer.Serialize(plan)); return;
 }
 if (args.Length >= 1 && args[0] == "--fix030-only") { Fix030Checks.Run(args.ElementAtOrDefault(1)); return; }
+if (args.Contains("--w044-only")) { SpokenTemplateChecks.Run(); return; }
 if (args.Contains("--settled-only")) { SettledWordsChecks.Run(); return; }
 if (args.Contains("--w035-only")) { RespacedChecks.Run(); return; }
 if (args.Contains("--w031-only")) { FieldReadChecks.Run(); LandedChecks.Run(); QuietMicChecks.Run(); return; }
@@ -425,8 +426,8 @@ Check("observed insertion normalizes line endings only", TextProcessing.SameText
 var catalog = DictationTemplate.LegacyExamples();
 Check("spoken template command", TemplateCommand.Parse("Please write this as an initial report. I arrived at 14:30.", catalog)?.Text == "I arrived at 14:30.");
 Check("report mention inside narrative is not a command", TemplateCommand.Parse("I read a police report yesterday.", catalog) == null);
-Check("template command preserves signed number", TemplateCommand.Parse("Use police report -12 degrees.", catalog)?.Text == "-12 degrees.");
-Check("template command preserves decimal", TemplateCommand.Parse("Use police report .5 liters.", catalog)?.Text == ".5 liters.");
+Check("template command preserves signed number", TemplateCommand.Parse("Use police report. -12 degrees.", catalog)?.Text == "-12 degrees.");
+Check("template command preserves decimal", TemplateCommand.Parse("Use police report. .5 liters.", catalog)?.Text == ".5 liters.");
 try {
     var store = new StateStore(directory);
     Check("clipboard defaults off", !store.Preferences.CopyDictationToClipboard);

@@ -13,7 +13,7 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
         foreach (var template in catalog) foreach (var alias in new[] { template.Name }.Concat(template.VoiceTriggers ?? []).Distinct(StringComparer.OrdinalIgnoreCase)) {
             string phrase = string.Join(@"[\s\-\u2011\u2013\u2014]+", Regex.Split(alias.Trim(), @"[\s\-\u2011\u2013\u2014]+").Select(Regex.Escape));
             if (phrase.Length == 0) continue;
-            string pattern = @"^\s*(?:(?:okay|ok|please)[,.:]?\s+)?(?:(?:write|format)\s+(?:this\s+)?(?:as\s+)?|use\s+|this\s+is\s+)(?:(?:a|an|the)\s+)?" + phrase + @"(?![\p{L}\p{N}_])(?:\s+template\b)?";
+            string pattern = @"^\s*(?:(?:okay|ok|please)[,.:]?\s+)?(?:(?:write|format)\s+(?:this\s+)?(?:as\s+)?|use\s+|this\s+is\s+)(?:(?:a|an|the)\s+)?" + phrase + @"(?![\p{L}\p{N}_])(?:\s+template\b)?(?=\s*(?:[!?…]|\.(?!\d)|$))";
             var match = Regex.Match(source, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (match.Success) matches.Add((template, match.Length, alias == template.Name));
         }
@@ -22,11 +22,7 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
         if (best.Any(x => x.Exact)) best = best.Where(x => x.Exact).ToList();
         if (best.Select(x => x.Template.Id).Distinct().Count() != 1) return null;
         string text = source[end..].Trim();
-        if (text.Length > 0 && ".,:;!?…\u2014\u2013-".Contains(text[0])) {
-            string rest = text[1..].TrimStart();
-            bool number = rest.Length > 0 && (char.IsDigit(rest[0]) || rest.Length > 1 && ".,".Contains(rest[0]) && char.IsDigit(rest[1]));
-            if (!(number && ".,\u2013-".Contains(text[0]))) text = text[1..].TrimStart();
-        }
+        if (text.Length > 0 && ".!?…".Contains(text[0])) text = text[1..].TrimStart();
         return new(best[0].Template, text);
     }
     static string[] Words(string value) => Regex.Matches(value.ToLowerInvariant(), @"[\p{L}\p{N}]+").Select(m => m.Value).ToArray();

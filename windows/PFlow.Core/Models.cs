@@ -131,6 +131,7 @@ public sealed class Preferences
             if (!Templates.Any(template => string.Equals(template?.Name, "General notes", StringComparison.OrdinalIgnoreCase))) Templates.Add(DictationTemplate.GeneralNotes());
             TemplateCatalogVersion = 2;
         }
+        if (ActiveTemplateId.HasValue && !Templates.Any(t => t.Id == ActiveTemplateId)) ActiveTemplateId = null;
         LiveTextMode = LiveTextModes.Resolve(LiveTextMode);
         Language = string.IsNullOrWhiteSpace(Language) || Language.Equals("auto", StringComparison.OrdinalIgnoreCase) ? "en" : Language.Trim().ToLowerInvariant();
     }

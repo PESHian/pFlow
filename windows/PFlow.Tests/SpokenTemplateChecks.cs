@@ -58,6 +58,10 @@ static class SpokenTemplateChecks
             Check("numeric name narrative boundary " + number, TemplateCommand.Parse("Template level " + number + " degrees was recorded.", [level]) is { } measurement && measurement.Template.Id == level.Id && measurement.Text == number + " degrees was recorded.");
         foreach (string phrase in new[] { "Template General notes.", "Template notes.", "Use General notes.", "This is General notes.", "Write as General notes.", "Format as General notes." })
             Check("page example or existing opening " + phrase, TemplateCommand.Parse(phrase + " " + body, [general]) is { } c && c.Template.Id == general.Id && c.Text == body);
+        foreach (string narration in new[] { "Use the notes from Monday to call Sam.", "This is a report on the roof.", "Write this as an email to Sam about the roof.", "Use notes from the meeting.", "Please format this as a report about rain.", "This is an email from Sam.", "Use notes, then call Sam.", "Use notes .5 liters." })
+            Check("ordinary opening retains every word " + narration, TemplateCommand.Parse(narration, [Make("Notes"), Make("Report"), Make("Email")]) == null);
+        foreach (string opening in new[] { "Use General notes", "Use General notes!", "Use General notes?", "Use General notes…" })
+            Check("whole command " + opening, TemplateCommand.Parse(opening, [general])?.Template.Id == general.Id);
         string directory = Path.Combine(Path.GetTempPath(), "pflow-template-choice-" + Guid.NewGuid());
         try {
             var fresh = new StateStore(directory); var example = fresh.Preferences.Templates.Single();
