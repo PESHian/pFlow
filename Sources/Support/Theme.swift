@@ -170,17 +170,15 @@ private struct PeshButtonFace: ViewModifier {
 /// macOS draws an "on" switch grey whenever its window is not in front, which
 /// in dark mode looks exactly like "off". This one looks the same either way.
 struct PeshSwitchStyle: ToggleStyle {
+    let title: String
     func makeBody(configuration: Configuration) -> some View {
-        PeshSwitch(configuration: configuration)
+        PeshSwitch(configuration: configuration, title: title)
     }
-}
-
-extension ToggleStyle where Self == PeshSwitchStyle {
-    static var peshSwitch: PeshSwitchStyle { PeshSwitchStyle() }
 }
 
 private struct PeshSwitch: View {
     let configuration: ToggleStyleConfiguration
+    let title: String
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.labelsVisibility) private var labels
@@ -194,7 +192,8 @@ private struct PeshSwitch: View {
                 .buttonStyle(.plain)
         }
         .accessibilityRepresentation {
-            Toggle(isOn: configuration.$isOn) { configuration.label }
+            Toggle(title, isOn: configuration.$isOn)
+                .accessibilityLabel(title)
         }
     }
 

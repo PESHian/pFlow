@@ -516,7 +516,7 @@ struct SettingsToggleRow: View {
         SettingsDetailRow(title: title, detail: subtitle) {
             Toggle(title, isOn: $isOn)
                 .labelsHidden()
-                .toggleStyle(.peshSwitch)
+                .toggleStyle(PeshSwitchStyle(title: title))
         }
     }
 }
