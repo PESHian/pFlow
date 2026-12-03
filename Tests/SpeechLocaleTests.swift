@@ -42,6 +42,13 @@ struct SpeechLocaleTests {
         #expect(SpeechLocale.bestMatch(for: Locale(identifier: "ja-JP"), in: english) == nil)
     }
 
+    @Test func exactExtensionWinsBeforeBaseRegionAndOtherLanguagesNeverMatch() {
+        let extended = Locale(identifier: "en_US@rg=eszzzz")
+        #expect(SpeechLocale.bestMatch(for: extended, in: english + [extended])?.identifier(.bcp47) == extended.identifier(.bcp47))
+        #expect(SpeechLocale.bestMatch(for: Locale(identifier: "fr-CA"), in: english) == nil)
+        #expect(SpeechLocale.bestMatch(for: Locale(identifier: "en-GB"), in: [Locale(identifier: "en-US"), Locale(identifier: "en-GB")])?.identifier(.bcp47) == "en-GB")
+    }
+
     @Test func emptyCandidatesHaveNoMatch() {
         #expect(SpeechLocale.bestMatch(for: Locale(identifier: "en-US"), in: [Locale]()) == nil)
     }

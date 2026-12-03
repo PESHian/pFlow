@@ -1,45 +1,27 @@
 import AppKit
-import Foundation
 
-/// `createsNewApplicationInstance` is mandatory: without it, opening your own
-/// bundle is a no-op because LaunchServices just reactivates the running
-/// instance. Termination happens only inside the completion handler, once the
-/// replacement process exists — ordering, not sleeping, is what avoids the race.
 @MainActor
 enum AppRelauncher {
+    // Permissions changes use the same checked executable launch as updates.
+    // A failed restart leaves the current app alive so its words stay available.
     static func relaunch() {
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        configuration.activates = false // don't yank focus out of System Settings
-        configuration.addsToRecentItems = false
+        restart(launch: { try MacUpdateInstaller.launchAndVerify(Bundle.main.bundleURL) },
+                quit: { NSApp.terminate(nil) },
+                reportFailure: { _ in
+            let notice = NSAlert()
+            notice.messageText = "pFlow couldn't reopen"
+            notice.informativeText = "Your current pFlow is still open. Quit and open pFlow again to finish."
+            notice.addButton(withTitle: "OK")
+            notice.runModal()
+        })
+    }
 
-        NSWorkspace.shared.openApplication(
-            at: Bundle.main.bundleURL,
-            configuration: configuration
-        ) { app, error in
-            Task { @MainActor in
-                guard error == nil, app != nil else {
-                    NSLog("pFlow: relaunch failed (\(error?.localizedDescription ?? "unknown")), falling back")
-                    relaunchViaOpenTool()
-                    return
-                }
-                NSApp.terminate(nil)
-            }
+    static func restart(launch: () throws -> Void, quit: () -> Void, reportFailure: (Error) -> Void) {
+        do {
+            try launch()
+            quit()
+        } catch {
+            reportFailure(error)
         }
     }
-
-    /// Fallback. `-n` is required while we're still alive, or `open` just
-    /// reactivates this instance instead of starting a new one.
-    private static func relaunchViaOpenTool() {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        task.arguments = ["-n", Bundle.main.bundlePath]
-        try? task.run()
-        NSApp.terminate(nil)
-    }
-
-    /// Both relaunch paths briefly leave two instances alive — two status items,
-    /// two hotkey registrations. The new instance settles that at launch through
-    /// `InstalledCopies.retireOtherInstances()`, which also keeps an older copy
-    /// from quitting a newer one.
 }

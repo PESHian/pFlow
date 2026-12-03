@@ -149,20 +149,32 @@ enum MacUpdateInstaller {
         try FileManager.default.copyItem(at: app, to: helper)
         try validate(helper, version)
     }
+    // Start the checked executable itself. Launch Services can still associate
+    // this path with the old bundle immediately after a replacement.
     static func launchAndVerify(_ app: URL) throws {
-        try run("/usr/bin/open", ["-n", app.path])
+        let child = Process()
+        child.executableURL = try executable(app)
+        child.standardOutput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        try child.run()
         let deadline = Date().addingTimeInterval(10)
-        var launched: NSRunningApplication?
-        while launched == nil, Date() < deadline {
-            launched = NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow").first { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == app.resolvingSymlinksInPath() }
-            if launched == nil { Thread.sleep(forTimeInterval: 0.1) }
-        }
-        guard let launched else { throw UpdateError.failed }
-        let stable = Date().addingTimeInterval(2)
-        while Date() < stable {
-            guard kill(launched.processIdentifier, 0) == 0 else { throw UpdateError.failed }
+        while Date() < deadline {
+            guard child.isRunning else { throw UpdateError.failed }
+            if let running = NSRunningApplication(processIdentifier: child.processIdentifier),
+               running.bundleURL?.resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path {
+                let stable = Date().addingTimeInterval(2)
+                while Date() < stable {
+                    guard child.isRunning else { throw UpdateError.failed }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                return
+            }
             Thread.sleep(forTimeInterval: 0.1)
         }
+        // An unregistered process must not outlive a failed handoff.
+        kill(child.processIdentifier, SIGKILL)
+        child.waitUntilExit()
+        throw UpdateError.failed
     }
     // The previous application is retained, including when launch fails.
     static func replace(source: URL, destination: URL, launch: () throws -> Void) throws {
@@ -212,6 +224,27 @@ enum MacUpdateInstaller {
             try? Data("Update failed. The previous application was kept.".utf8).write(to: job.appendingPathComponent("result"), options: .atomic)
             return 1
         }
+    }
+}
+
+enum MacUpdateNotice {
+    // A job becomes successful only after the new process survives its launch
+    // check. The claim directory makes the notice once-only across processes.
+    static func take(version: String, app: URL, jobs: URL = MacUpdateInstaller.jobsFolder) -> Bool {
+        let fm = FileManager.default
+        for job in (try? fm.contentsOfDirectory(at: jobs, includingPropertiesForKeys: nil)) ?? [] {
+            guard UUID(uuidString: job.lastPathComponent) != nil,
+                  (try? String(contentsOf: job.appendingPathComponent("result"), encoding: .utf8)) == "installed",
+                  let data = try? Data(contentsOf: job.appendingPathComponent("plan.json")),
+                  let plan = try? JSONDecoder().decode(MacUpdatePlan.self, from: data),
+                  plan.version == version,
+                  plan.destination.resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path else { continue }
+            do {
+                try fm.createDirectory(at: job.appendingPathComponent("notice-shown"), withIntermediateDirectories: false)
+                return true
+            } catch { continue }
+        }
+        return false
     }
 }
 

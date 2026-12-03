@@ -118,6 +118,40 @@ struct ReleaseUpdatesTests {
         #expect(!UpdateNetwork.allowed(URL(string: "http://github.com/fixture")!))
         #expect(!UpdateNetwork.allowed(URL(string: "https://github.com.attacker.example/fixture")!))
     }
+    @Test func onlyASuccessfulUpdateToThisCopyShowsOnce() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("pflow-update-notice-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let job = root.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: job, withIntermediateDirectories: false)
+        let app = root.appendingPathComponent("pFlow.app")
+        let plan = MacUpdatePlan(source: root.appendingPathComponent("stage.app"), destination: app, version: "0.3.27", pid: 123, started: 1)
+        try JSONEncoder().encode(plan).write(to: job.appendingPathComponent("plan.json"))
+        func take(_ version: String = "0.3.27", _ copy: URL? = nil) -> Bool {
+            MacUpdateNotice.take(version: version, app: copy ?? app, jobs: root)
+        }
+        #expect(!take())
+        for result in ["ready", "Update failed. The previous application was kept."] {
+            try Data(result.utf8).write(to: job.appendingPathComponent("result"))
+            #expect(!take())
+        }
+        try Data("installed".utf8).write(to: job.appendingPathComponent("result"))
+        #expect(!take("0.3.25"))
+        #expect(!take("0.3.27", root.appendingPathComponent("other.app")))
+        #expect(take())
+        #expect(!take())
+        // The on-disk claim survives a fresh app process; no defaults flag can
+        // suppress a later update to another version.
+        #expect(fm.fileExists(atPath: job.appendingPathComponent("notice-shown").path))
+        let next = root.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: next, withIntermediateDirectories: false)
+        let nextPlan = MacUpdatePlan(source: plan.source, destination: app, version: "0.3.29", pid: 123, started: 1)
+        try JSONEncoder().encode(nextPlan).write(to: next.appendingPathComponent("plan.json"))
+        try Data("installed".utf8).write(to: next.appendingPathComponent("result"))
+        #expect(take("0.3.29"))
+        #expect(!take("0.3.29"))
+    }
     @Test func replacementKeepsDataAndRollsBackFailedLaunch() throws {
         let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent("pflow-update-fictional-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: false); defer { try? fm.removeItem(at: root) }

@@ -76,3 +76,30 @@ struct AudioLevelTests {
         #expect(loudSpeech - quietSpeech > 0.3)
     }
 }
+
+struct BufferConverterTests {
+    @Test func identicalFormatReturnsTheOwnedBuffer() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        let input = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 128))
+        input.frameLength = 128
+        #expect(try BufferConverter().convertBuffer(input, to: format) === input)
+    }
+
+    @Test func resamplingPreservesDurationAndSoundAcrossInputFormatChanges() throws {
+        let converter = BufferConverter()
+        let outputFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        for rate in [48000.0, 44100.0, 48000.0] {
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
+            let frames = AVAudioFrameCount(rate / 10)
+            let input = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+            input.frameLength = frames
+            let samples = try #require(input.floatChannelData?[0])
+            for i in 0..<Int(frames) { samples[i] = Float(sin(Double(i) * 2 * .pi * 440 / rate)) * 0.2 }
+            let output = try converter.convertBuffer(input, to: outputFormat)
+            #expect(output.format == outputFormat)
+            #expect(abs(Int(output.frameLength) - 1600) < 50)
+            let converted = try #require(output.floatChannelData?[0])
+            #expect((0..<Int(output.frameLength)).contains { abs(converted[$0]) > 0.1 })
+        }
+    }
+}

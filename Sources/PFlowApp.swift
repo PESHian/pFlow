@@ -119,6 +119,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !app.permissions.allGranted {
             app.openOnboarding()
         }
+        Task { @MainActor in
+            // The helper records success after checking this process stayed up.
+            for _ in 0..<80 {
+                if MacUpdateNotice.take(version: MacUpdates.current, app: Bundle.main.bundleURL) {
+                    app.openMain(page: .settings)
+                    NSApp.activate(ignoringOtherApps: true)
+                    let notice = NSAlert()
+                    notice.messageText = "Updated to pFlow \(MacUpdates.current)"
+                    notice.informativeText = "Your update is ready. Your settings and words are still here."
+                    notice.addButton(withTitle: "OK")
+                    notice.runModal()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
