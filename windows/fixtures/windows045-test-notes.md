@@ -14,25 +14,33 @@ Template General notes and Template notes retain no-pause and command-only behav
 VoiceTriggers remain compatible saved settings and now work after Template. Use stays narration.
 Failure output and saved-default behavior are unchanged. Version stays 0.1.45.
 
-## Passed for Round D fix 1
+## Passed for Round D fix 2
 
-- Focused spoken-template suite: 199 PASS assertions (includes shared initial checks).
-- Full Core: 2,835 PASS lines plus final 244-check base count.
-- Full pipeline: 84 production delivery checks and 46 fresh/update routing checks,
-  plus report failure, cancellation, listener and model readiness cases.
-- Mutants: structural eligibility, attached hyphen, competing article, voice phrase,
-  computed spoken name, required pause, voice-fragment guard and complete-prefix
-  boundary each go RED when removed.
-- GPU57 carried forward from 0.1.44, unchanged code; NOT RUN again in Round D.
-- Package results and SHA-256 are recorded beside the installer and in the ledger.
-- Earlier 0.1.44 native checks are historical only; no native run for Round D fix 1.
-- Numeric preservation fixture now says the full Level 5 name before dictated numbers;
-  partial Level without a pause is intentionally no longer a command. For the fixture named
-  Use of force report with voice phrase force, Template force report selects through force
-  and keeps Report in dictation: two of four name words are not a majority. A complete
-  spoken name/phrase stays accepted when the next word belongs to a longer alias.
+- Focused production spoken-template suite: 217 PASS assertions including shared checks.
+- Full Core: 2,853 PASS lines plus final 244-check base count.
+- Full pipeline: 84 production delivery and 46 routing checks, plus failure,
+  cancellation, listener and readiness checks.
+- Six mutants RED: longest name run, real pause, voice fragment, punctuated article,
+  apostrophe token and distinct majority. Each removes only its production fix.
+- Restored both original force-report body expectations: a completed voice phrase
+  extends through the longest contiguous run of the template name, consuming report.
+  Command-only Template force report. has no body.
+- Kept full Level 5 before numeric dictation: the Round D rule requires a pause for
+  a half-name partial. Added original partial numeric inputs as narration tests.
+- Kept notes summary selecting Short summary: it is its complete explicit voice phrase,
+  supported by the Round D rule. The old General notes expectation discarded that phrase.
+- A dot requires following whitespace to be a pause; .5 and general.json are narration.
+  Em/en dashes permit paused partials. A real pause may precede numeric dictation.
+- A partial voice-phrase suffix cannot block another template's majority.
+- Articles after comma/colon work with competing names.
+- Apostrophes stay inside words (straight/curly equivalent); majority counts distinct
+  name words so Sam's and repeated one alone remain narration.
+- GPU57 carried unchanged from 0.1.44; NOT RUN again.
+- Fresh package checks and SHA-256 are beside the installer and in the ledger.
 
 ## NOT RUN
+
+- Round D fix 2 native checks: SSH to utm-windows timed out. All native items below remain NOT RUN.
 
 - Round 3 PFlow.WindowsTests RoundOneChecks native run: SSH to utm-windows timed out; NOT RUN.
 - Round 2 native browser execution: SSH to utm-windows timed out; no live-take browser check.

@@ -24,8 +24,8 @@ static class SpokenTemplateChecks
             ("Template notes general update.", general, "General update."),
             ("Template notes General Motors called about the recall.", general, "General Motors called about the recall."),
             ("Template notes general Smith arrived at noon.", general, "General Smith arrived at noon."),
-            ("Template force report the suspect ran.", force, "Report the suspect ran."),
-            ("Template force report use of force was necessary.", force, "Report use of force was necessary."),
+            ("Template force report the suspect ran.", force, "The suspect ran."),
+            ("Template force report use of force was necessary.", force, "Use of force was necessary."),
             ("Template detailed notes fine.", detailed, "Fine."),
             ("Template notes the roof leaks again.", general, "The roof leaks again."),
             ("Template notes the layout is wrong.", general, "The layout is wrong."),
@@ -80,6 +80,22 @@ static class SpokenTemplateChecks
         Check("partial pause with body", TemplateCommand.Parse("Template up. " + body, regressionCatalog)?.Template.Id == follow.Id);
         Check("article competing catalog", TemplateCommand.Parse("Template the general notes. " + body, [general, Make("End of the day")])?.Template.Id == general.Id);
         Check("possessive competing catalog", TemplateCommand.Parse("Template my notes. " + body, [general, Make("My daily log")])?.Template.Id == general.Id);
+        Check("extended voice command alone", TemplateCommand.Parse("Template force report.", [force])?.Text == "");
+        foreach (string narration in new[] { "Template level .5 degrees was recorded.", "Template level ,5 degrees was recorded.", "Template level -5 degrees was recorded.", "Template general.json is corrupt.", "Template report.pdf is late.", "Template report .5 liters is wrong." })
+            Check("dot is not pause " + narration, TemplateCommand.Parse(narration, [general, level, follow]) == null);
+        foreach (string dash in new[] { "—", "–" })
+            Check("dash pause " + dash, TemplateCommand.Parse("Template general " + dash + " " + body, [general])?.Text == body);
+        foreach (var (opening, name) in new[] { ("layout plan", "Site layout plan"), ("template review", "Daily template review") }) {
+            var target = Make(name);
+            Check("voice fragment cannot block majority " + opening, TemplateCommand.Parse("Template " + opening + ". " + body, [general, target]) is { } c && c.Template.Id == target.Id && c.Text == body);
+        }
+        foreach (string punctuation in new[] { ",", ":" })
+            Check("punctuated competing article " + punctuation, TemplateCommand.Parse("Template" + punctuation + " the tuning note: " + body, [tuning, Make("End of the day")]) is { } c && c.Template.Id == tuning.Id && c.Text == body);
+        foreach (string apostrophe in new[] { "'", "’" })
+            Check("possessive is one word " + apostrophe, TemplateCommand.Parse("Template Sam" + apostrophe + "s are in the drawer.", [Make("Sam's notes")]) == null);
+        Check("curly possessive full name", TemplateCommand.Parse("Template Sam’s notes. " + body, [Make("Sam's notes")])?.Text == body);
+        Check("paused partial allows numeric dictation", TemplateCommand.Parse("Template general. 5 calls were made.", [general])?.Text == "5 calls were made.");
+        Check("repeated name words count once", TemplateCommand.Parse("Template one is enough.", [Make("One on one")]) == null);
         string directory = Path.Combine(Path.GetTempPath(), "pflow-template-choice-" + Guid.NewGuid());
         try {
             var fresh = new StateStore(directory); var example = fresh.Preferences.Templates.Single();
