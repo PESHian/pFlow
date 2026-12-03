@@ -1,7 +1,7 @@
 # Windows 0.1.44 test notes
 
-Saving template JSON keeps the current default. Spoken commands other than the explicit
-Template opening must end after the template name. Browser live replacement sends plain
+Saving template JSON keeps the current default. Spoken commands use the explicit Template opening or Use followed by the whole name
+or voice phrase. This is / write as / format as openings remain narration. Browser live replacement sends plain
 text; if its clipboard cannot be saved, a checked typing fallback uses spaces for line breaks.
 History keeps the complete finished text. A template that cannot run leaves plain dictation
 and one notice; finishing a take no longer opens Settings for a model download.
@@ -9,7 +9,13 @@ and one notice; finishing a take no longer opens Settings for a model download.
 ## Passed
 
 - Linux Core: 244 checks passed, plus the spoken-template fixture assertions.
-- Spoken-template focused run: 287 assertions, including eight ordinary sentence openings.
+- Round 1 full Core run: 2,761 PASS assertions (including the 244-check base suite).
+- Round 1 pipeline: 36 production delivery checks plus 18 preparation routing checks and
+  readiness/failure/cancel/listener cases. Production DictationPipeline and the extracted
+  InsertionTarget.Delivery partial run directly; OS capture, clipboard, send and read-back
+  boundaries are fictional substitutes. Saved and spoken templates produce different text.
+- Round 1 eight mutants RED: lease transfer, already-finished no-op, owned-word typing,
+  pipeline Ready eligibility, pipeline refusal choice, flattening, ellipsis, legacy commands.
 - Production preparation pipeline: 18 fresh/update/default/spoken/stale routing checks;
   model missing, disabled, ready and worker-error cases; cancellation and listener routing.
 - GPU: 57 checks passed.
@@ -22,6 +28,8 @@ and one notice; finishing a take no longer opens Settings for a model download.
 
 ## NOT RUN
 
+- Round 1 native execution: VM SSH returned No route to host; prior native results below
+  carry only for unchanged code. Current native tests cross-compile; no current native run.
 - Interactive Chrome/Edge Gmail, Docs and Chat style fields, including clicks, typing,
   app switches and a missing/busy clipboard: the shared VM console was active with no idle
   time. No interactive test took over that session.
@@ -30,6 +38,7 @@ and one notice; finishing a take no longer opens Settings for a model download.
   those Windows architectures was available for this task.
 - In-app update, installation and restart: no installation on the owner's machine is allowed.
 - agent/verify.sh: absent in this product checkout (exit 127).
+- Signed-feed read and three-minute model timeout: no native session; not exercised.
 - Independent review: the orchestrator runs the requested review after this handoff.
 
 Existing valid saved defaults remain selected. Version 0.1.43 stored no record of whether

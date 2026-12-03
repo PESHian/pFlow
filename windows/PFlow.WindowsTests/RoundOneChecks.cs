@@ -201,7 +201,7 @@ internal static partial class Program
             foreach (string choice in new[] { "none", "saved", "spoken" }) {
                 var (field, slot) = Typed("template-" + choice);
                 var target = new ReplaceTarget { Outcome = "Inserted", RejectRich = true };
-                var payload = choice == "none" ? prepared : prepared with { Text = "Notes\nHarbor lights glow tonight.", Rtf = "fictional rich text" };
+                var payload = choice == "none" ? prepared : prepared with { Text = (choice == "saved" ? "Saved notes" : "Spoken notes") + "\nHarbor lights glow tonight.", Rtf = "fictional rich text" };
                 string take = "template-" + choice;
                 var result = Wait(pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default,
                     new LiveTyping(t => slot.Finalize(take, t), () => slot.Typed(take), () => slot.Cancel(take), () => slot.Collapse(take), () => slot.Selection(take))));

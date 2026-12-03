@@ -1,0 +1,103 @@
+// Only OS boundaries are substituted: production Deliver, InsertOverSelection, Lease,
+// TypeFallback, preparation and pipeline routing execute unchanged on Linux.
+using PFlow.Core;
+using PFlow.Windows;
+internal static class DeliveryChecks
+{
+    internal static async Task Run(string root)
+    {
+        int checks = 0;
+        void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL delivery: " + name); checks++; }
+        foreach (string route in new[] { "none", "saved", "spoken" }) foreach (bool ready in new[] { false, true }) {
+            var store = new StateStore(Path.Combine(root, "delivery-" + route + ready));
+            store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false; store.Preferences.CopyDictationToClipboard = false;
+            store.Preferences.Templates.Clear();
+            var template = new DictationTemplate { Name = route == "saved" ? "Saved layout" : "Spoken layout", Sections = [new() { IncludeFullDictation = true }] };
+            // Render fixture distinguishes the two template outputs; Shape selects the template.
+            store.Preferences.Templates.Add(template);
+            store.Preferences.ActiveTemplateId = route == "saved" ? template.Id : null;
+            var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+            var payload = await pipeline.Shape(route == "spoken" ? "Use Spoken layout. Harbor lights." : "Harbor lights.", root, (_, _) => {}, default);
+            Check(payload.Text == (route == "none" ? "Harbor lights." : template.Name + "\nHarbor lights."), route + " actual preparation");
+            var target = new InsertionTarget("harbor lights");
+            ClipboardLease.NextReady = ready ? new ClipboardLease() : null; ClipboardLease.NewReads = 0; ClipboardLease.Used = null;
+            var result = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default,
+                new LiveTyping(_ => (LiveFinal.Replace, null), () => true, () => (LiveCancel.Removed, null), () => true, () => new OwnedWords(0, "harbor lights")));
+            Check(result.Prompt == null && result.Status.StartsWith("Inserted"), route + " no card");
+            Check(target.Next!.Value == InsertionTarget.OneLine(payload.Text) && target.Next.Types == 1, route + " finished text once");
+            Check(ClipboardLease.NewReads == 0 && (!ready || ReferenceEquals(ClipboardLease.NextReady, ClipboardLease.Used)), "selection retained prepared clipboard (including null)");
+            Check(ClipboardLease.LastTypeable, "live multiline may type after clipboard timeout");
+        }
+        foreach (string text in new[] { "Already finished.", "- First item\n- Second item", "First paragraph.\n\nSecond paragraph." }) {
+            var target = new InsertionTarget(InsertionTarget.OneLine(text));
+            target.ClipboardPrepared = true;
+            var status = await target.InsertOverSelection(text, new OwnedWords(0, target.Value), IntPtr.Zero, false, default);
+            Check(status.StartsWith("Inserted") && target.Next!.Types == 0, "already finished is success without retype");
+            target = new InsertionTarget(InsertionTarget.OneLine(text)) { Changed = true, ClipboardPrepared = true };
+            try { await target.InsertOverSelection(text, new OwnedWords(0, target.Value), IntPtr.Zero, false, default); throw new Exception("Changed field accepted"); }
+            catch (InvalidOperationException) { Check(true, "changed field still refused"); }
+        }
+        Console.WriteLine($"delivery: {checks} production path checks passed");
+    }
+}
+namespace System.Windows.Automation {
+    internal sealed class ValuePattern { internal static readonly object Pattern = new(); internal ValuePattern Current => this; internal bool IsReadOnly => false; }
+}
+namespace PFlow.Windows {
+    internal interface IInsertionTarget {
+        bool CanInsert { get; } string ApplicationName { get; } string ApplicationId { get; }
+        Task<string> Insert(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null);
+        Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null);
+    }
+    internal sealed partial class InsertionTarget(string initial) : IInsertionTarget {
+        internal string Value = initial; internal int Types; internal bool Changed; internal InsertionTarget? Next;
+        internal ClipboardLease? PreparedClipboard; internal bool ClipboardPrepared;
+        internal bool CanType(string text) => TypingSafe(false, text);
+        readonly string before = initial; readonly int start = 0, length = initial.Length; readonly bool readable = true, cut = false, placeholder = false;
+        readonly object? weak = null; readonly int[] runtimeId = [1]; readonly IntPtr control = IntPtr.Zero, foreground = IntPtr.Zero;
+        readonly bool Win32 = false; readonly FakeElement element = new();
+        OwnedWords? own; EditorPlaceholder.Start? emptyEditor; bool emptyEditorRead;
+        EditorPlaceholder.Start? EmptyEditor => emptyEditorRead ? emptyEditor : null;
+        FieldState State => new(0, 0, "1", before, start, length);
+        public bool CanInsert => true; public string ApplicationName => "Fictional browser"; public string ApplicationId => "fictional"; internal string Kind => "fixture";
+        internal static Action<bool>? Landing { get; set; }
+        internal const string SavedToHistory = "Saved to History", Unreachable = "Unreachable", Unconfirmed = "Unconfirmed", PlainOnly = "Inserted as plain text";
+        internal static bool WentInUnchecked(string status) => false;
+        internal InsertionTarget Capture() => Next = new(Value) { Changed = Changed };
+        bool SameWindow(InsertionTarget other) => true;
+        void Validate() { if (Changed || own?.Mismatch(Value, start, length) != null) throw new InvalidOperationException("Field changed"); }
+        void Ready(bool keys) => Validate();
+        void Log(string message) { }
+        FieldState ValidatePaste() => State;
+        void ValidateFocus() => Validate();
+        string Read() => Value;
+        static bool Answers(IntPtr app, uint ms) => true;
+        static bool ApplyPlainValue(FakeElement e, System.Windows.Automation.ValuePattern p, string value, int caret, Action validate) => throw new Exception("Unexpected Win32 path");
+        string Unmatched(string a, string b) => "Unmatched";
+        public Task<string> Insert(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null) => Deliver(text, owner, keep, cancel, rtf);
+        Task<string> TypeUnicode(string text, string expected, CancellationToken cancel) {
+            Validate(); Types++; Value = expected;
+            // Production ReadBack rejects unchanged text. The no-op success must happen before here.
+            return Task.FromResult(expected == before ? "Nothing landed" : "Inserted");
+        }
+        Task<(string Status, bool Late)> Confirm(string expected, int ms, bool pasted, string beforeText) => Task.FromResult(("Inserted", false));
+        async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keep, string log,
+            Func<Task<string>> confirm, Func<bool> busy, Func<bool> answers, CancellationToken cancel,
+            Func<Payload>? refresh, Func<string, Task<string>>? fallback) {
+            ClipboardLease.Used = lease;
+            // A clipboard changed after Ready. Exercise the real delivery fallback callback.
+            if (fallback == null) throw new InvalidOperationException("No safe fallback");
+            return await fallback(text);
+        }
+    }
+    internal sealed class FakeElement { internal bool TryGetCurrentPattern(object pattern, out object value) { value = null!; return false; } }
+    internal sealed class ClipboardLease : IDisposable {
+        internal static ClipboardLease? NextReady, Used; internal static bool LastTypeable; internal static int NewReads;
+        internal ClipboardLease() { }
+        internal ClipboardLease(IntPtr owner, bool restore) { NewReads++; throw new InvalidOperationException("Unexpected synchronous clipboard read"); }
+        internal static ClipboardCapture<ClipboardLease>? BeginCapture(bool skip) => null;
+        internal static Task<ClipboardLease?> Ready(IntPtr owner, bool keep, bool typeable, ClipboardCapture<ClipboardLease>? capture, CancellationToken cancel) { LastTypeable = typeable; return Task.FromResult(typeable ? NextReady : null); }
+        internal static void KeepCopy(IntPtr owner, string text) { }
+        public void Dispose() { }
+    }
+}

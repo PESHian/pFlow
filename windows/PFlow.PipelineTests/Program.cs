@@ -42,6 +42,7 @@ try {
         try { await pipeline.Shape("Template notes. Call Sam.", root, (_, _) => {}, canceled.Token); throw new Exception("Canceled report completed"); }
         catch (OperationCanceledException) { }
     }
+    await DeliveryChecks.Run(root);
     int routingChecks = 0;
     foreach (bool updated in new[] { false, true }) {
         var store = new StateStore(Path.Combine(root, "ordinary-" + updated));
@@ -72,7 +73,7 @@ try {
 namespace PFlow.Windows {
     // Only external workers and rendering are faked. Prepare, Shape, SpeechListeners
     // and DictionarySpelling above are the exact production implementations.
-    internal sealed partial class DictationPipeline(StateStore store, Whisper whisper, LocalTextModel textModel) { }
+
     internal sealed class Whisper {
         internal string FinishedEngine { get; set; } = "";
         internal int Calls;
@@ -95,6 +96,6 @@ namespace PFlow.Windows {
             ReportCalls++; if (FailReport) throw new IOException("Fictional failed worker"); return Task.FromResult<(string Text, string Rtf)?>(($"Notes: {text}", "fictional RTF"));
         }
     }
-    internal static class RichText { internal static (string Text, string Rtf) Render(string text, DictationTemplate template) => throw new Exception("No rendering expected"); }
-    internal static class InsertionLog { internal static string? Last; internal static void Record(string line) { Last = line; } }
+    internal static class RichText { internal static (string Text, string Rtf) Render(string text, DictationTemplate template) => (template.Name + "\n" + text, "fictional " + template.Name); }
+    internal static class InsertionLog { internal static string? Last; internal static string Length(string value) => value.Length.ToString(); internal static string Reason(Exception error) => error.GetType().Name; internal static void Record(string line) { Last = line; } }
 }
