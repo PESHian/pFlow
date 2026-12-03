@@ -517,6 +517,7 @@ struct SettingsToggleRow: View {
             Toggle(title, isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(PeshSwitchStyle(title: title))
+                .accessibilityLabel(title)
         }
     }
 }

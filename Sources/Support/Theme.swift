@@ -193,6 +193,7 @@ private struct PeshSwitch: View {
         }
         .accessibilityRepresentation {
             Toggle(title, isOn: configuration.$isOn)
+                .toggleStyle(.switch)
                 .accessibilityLabel(title)
         }
     }
