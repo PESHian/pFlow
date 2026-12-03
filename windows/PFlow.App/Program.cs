@@ -139,7 +139,7 @@ internal sealed partial class Program : Application
                             }
                             button.IsEnabled = false;
                             try { await whisper.ParakeetModelDownload.Verify(CancellationToken.None); }
-                            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { button.IsEnabled = true; MessageBox.Show("The Parakeet model could not be checked. Your current listener is still selected.", "pFlow"); return; }
+                            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { button.IsEnabled = true; MessageBox.Show("The Parakeet model could not be checked. Your current listener is still selected.", "pFlow"); return; }
                             try { store.SwitchToParakeet(); }
                             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { button.IsEnabled = true; MessageBox.Show("Your listener choice could not be saved. Your current listener is still selected.", "pFlow"); return; }
                             notice.Close(); settings?.Close(); OpenSettings(); return;

@@ -97,6 +97,11 @@ internal static partial class Program
                 var stopped = refused == null ? slot.ReconcileCommitted(session, words, words) : null;
                 await Task.Delay(waitMs);
                 string raw = pattern.DocumentRange.GetText(-1);
+                if (variant == "layout043") {
+                    Check(tag + " delayed placeholder appeared after first confirmed write", stopped == null && raw.StartsWith("\u200B", StringComparison.Ordinal));
+                    stopped = slot.ReconcileCommitted(session, words + " continue safely", words + " continue safely");
+                    Check(tag + " preview keeps typing after delayed layout", stopped == null);
+                }
                 if (variant == "mail-r1") {
                     string split = Environment.GetEnvironmentVariable("PFLOW_R1_P7") == "1" ? "meet to day" : "lunch time";
                     Check(tag + " R1 fixture split word", raw.Contains(split, StringComparison.Ordinal));

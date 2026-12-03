@@ -8,14 +8,18 @@ public sealed class ParakeetDownload(string root, string packaged)
 {
     const string Source = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/";
     readonly SemaphoreSlim gate = new(1);
+    readonly IReadOnlyList<SpeechModel> files = ParakeetModel.Files;
+    readonly HttpMessageHandler? handler;
+    internal ParakeetDownload(string root, string packaged, IReadOnlyList<SpeechModel> files, HttpMessageHandler handler) : this(root, packaged)
+    { this.files = files; this.handler = handler; }
     string Own => Path.Combine(root, ParakeetModel.Folder);
-    static bool Present(string directory) => ParakeetModel.Files.All(f => File.Exists(Path.Combine(directory, f.FileName)) && new FileInfo(Path.Combine(directory, f.FileName)).Length == f.Bytes);
+    bool Present(string directory) => files.All(f => File.Exists(Path.Combine(directory, f.FileName)) && new FileInfo(Path.Combine(directory, f.FileName)).Length == f.Bytes);
     public string DirectoryPath => Present(Own) ? Own : packaged;
     public bool FilesPresent => Present(DirectoryPath);
     public async Task Verify(CancellationToken cancel)
     {
         string directory = DirectoryPath;
-        foreach (var file in ParakeetModel.Files) await VerifyFile(Path.Combine(directory, file.FileName), file, cancel);
+        foreach (var file in files) await VerifyFile(Path.Combine(directory, file.FileName), file, cancel);
     }
     static async Task VerifyFile(string path, SpeechModel file, CancellationToken cancel)
     {
@@ -29,9 +33,9 @@ public sealed class ParakeetDownload(string root, string packaged)
         string staging = Path.Combine(root, ParakeetModel.Folder + ".download-" + Guid.NewGuid().ToString("N"));
         try {
             Directory.CreateDirectory(staging);
-            using var http = new HttpClient { Timeout = TimeSpan.FromHours(2) };
-            long total = ParakeetModel.Files.Sum(f => f.Bytes), received = 0;
-            foreach (var file in ParakeetModel.Files) {
+            using var http = new HttpClient(handler ?? new SocketsHttpHandler()) { Timeout = TimeSpan.FromHours(2) };
+            long total = files.Sum(f => f.Bytes), received = 0;
+            foreach (var file in files) {
                 using var response = await http.GetAsync(Source + file.FileName, HttpCompletionOption.ResponseHeadersRead, cancel); response.EnsureSuccessStatusCode();
                 await using (var input = await response.Content.ReadAsStreamAsync(cancel))
                 await using (var output = new FileStream(Path.Combine(staging, file.FileName), FileMode.CreateNew, FileAccess.Write)) {

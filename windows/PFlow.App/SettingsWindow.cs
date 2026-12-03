@@ -243,7 +243,7 @@ internal sealed partial class SettingsWindow : Window
             if (value == SpeechListeners.Parakeet) {
                 listener.IsEnabled = false;
                 try { await whisper.ParakeetModelDownload.Verify(CancellationToken.None); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) {
                     listener.SelectedValue = SpeechListeners.Resolve(store.Preferences.SpeechListener);
                     MessageBox.Show("Download Parakeet below before switching. Whisper is still available.", "pFlow"); return;
                 } finally { listener.IsEnabled = !busy(); }
