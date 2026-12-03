@@ -13,7 +13,7 @@ if((Get-FileHash $archive -Algorithm SHA256).Hash -ne $hashes[$arch]) {throw 'Te
 Expand-Archive $archive "$cache\unpacked" -Force
 $destination="$root\text-engine\win-$arch"
 New-Item -ItemType Directory -Force $destination | Out-Null
-Get-ChildItem "$cache\unpacked" -File -Recurse | Where-Object {$_.Extension -eq '.dll' -or $_.Name -eq 'llama-completion.exe' -or $_.Name -like '*LICENSE*' -or $_.Name -like '*NOTICE*'} | Copy-Item -Destination $destination -Force
+Get-ChildItem "$cache\unpacked" -File -Recurse | Where-Object {($_.Extension -eq '.dll' -and ($_.Name -in @('llama-completion-impl.dll','llama-common.dll','llama.dll','ggml.dll','ggml-base.dll','libomp.dll') -or $_.Name -like 'ggml-cpu*')) -or $_.Name -eq 'llama-completion.exe' -or $_.Name -like '*LICENSE*' -or $_.Name -like '*NOTICE*'} | Copy-Item -Destination $destination -Force
 if(!(Test-Path "$destination\llama-completion.exe")) {throw 'The text engine archive layout was not recognized.'}
 # The upstream CPU DLLs need Microsoft's CRT even on PCs without Visual Studio.
 $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'

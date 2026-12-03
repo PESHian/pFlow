@@ -131,10 +131,17 @@ internal sealed partial class Program : Application
                 panel.Children.Add(new System.Windows.Controls.TextBlock { Text = "It can pick words by their meaning. Switch to it, or keep your current listener. You can change this in Settings any time.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 16) });
                 foreach (var label in new[] { "Switch to the new listener", "Keep my current listener" }) {
                     var button = new System.Windows.Controls.Button { Content = label, IsDefault = label == "Switch to the new listener", IsCancel = label == "Keep my current listener", Margin = new Thickness(0, 4, 0, 4), Padding = new Thickness(12, 8, 12, 8) };
-                    button.Click += (_, _) => {
+                    button.Click += async (_, _) => {
                         if (label == "Switch to the new listener") {
+                            if (!whisper.ParakeetFilesPresent) {
+                                MessageBox.Show("In Settings, under Speech listener, download Parakeet. Whisper keeps working while it downloads. Then choose Parakeet to switch.", "Download Parakeet before switching");
+                                notice.Close(); return;
+                            }
+                            button.IsEnabled = false;
+                            try { await whisper.ParakeetModelDownload.Verify(CancellationToken.None); }
+                            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { button.IsEnabled = true; MessageBox.Show("The Parakeet model could not be checked. Your current listener is still selected.", "pFlow"); return; }
                             try { store.SwitchToParakeet(); }
-                            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { MessageBox.Show("Your listener choice could not be saved. Your current listener is still selected.", "pFlow"); return; }
+                            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { button.IsEnabled = true; MessageBox.Show("Your listener choice could not be saved. Your current listener is still selected.", "pFlow"); return; }
                             notice.Close(); settings?.Close(); OpenSettings(); return;
                         }
                         notice.Close();

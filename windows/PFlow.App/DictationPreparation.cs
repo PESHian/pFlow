@@ -43,7 +43,8 @@ internal sealed partial class DictationPipeline
     {
         var preferences = store.Preferences;
         bool localReady = preferences.UseLocalAI && textModel.FilesPresent;
-        string text = await DictionarySpelling.Resolve(raw, preferences.DictionaryReplacements,
+        string recognized = USSpelling.Finish(raw, preferences.Language, preferences.DictionaryReplacements.SelectMany(x => new[] { x.Heard, x.Replacement }).Concat(preferences.RecognitionTerms));
+        string text = await DictionarySpelling.Resolve(recognized, preferences.DictionaryReplacements,
             localReady ? (source, candidates, token) => textModel.DictionaryChoices(source, candidates, folder, token) : null, cancel, parakeet: parakeet, log: InsertionLog.Record);
         var spoken = TemplateCommand.Parse(text, preferences.Templates);
         if (spoken != null) text = spoken.Text;
@@ -52,7 +53,7 @@ internal sealed partial class DictationPipeline
         var template = spoken?.Template ?? preferences.Templates.FirstOrDefault(x => x.Id == preferences.ActiveTemplateId);
         bool needsDownload = template?.NeedsAI == true && !textModel.FilesPresent;
         if (string.IsNullOrWhiteSpace(text)) return new Prepared("", null, 0, false, needsDownload);
-        bool unavailable = template?.NeedsAI == true;
+        bool unavailable = template?.NeedsAI == true && !needsDownload;
         string? rtf = null;
         if (template != null && localReady && template.NeedsAI) {
             state(Phase.Processing, "Formatting");

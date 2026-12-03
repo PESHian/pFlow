@@ -64,6 +64,7 @@ internal static partial class Program
     }
     [STAThread] static int Main(string[] args)
     {
+        if (args.Length == 5 && args[0] == "--w043-engine") return Windows043(args[1], args[2], args[3], args[4]).GetAwaiter().GetResult();
         if (args.Length == 2 && args[0] == "--update-helper") return RunUpdateHelper(args[1]);
         if (args.Length > 0 && args[0] == "--architecture-speech") return ArchitectureSpeech(args[1], args[2]).GetAwaiter().GetResult();
         if (args.Length > 0 && args[0] == "--model") return ModelChecks(args[1]);

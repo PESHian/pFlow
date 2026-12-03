@@ -102,6 +102,22 @@ for architecture, machine in machines.items():
     for name in ('install-windows.ps1', 'WindowsArchitecture.ps1'):
         shutil.copyfile(scripts / name, dest / name)
     assert len(list((dest / 'Licenses').glob('*'))) >= 9
+    # Keep the completion entry point, its import closure and dynamically loaded CPU backends.
+    text_engine = dest / 'text-engine'
+    if text_engine.exists():
+        files = {p.name.lower(): p for p in text_engine.iterdir() if p.suffix.lower() in ('.dll', '.exe')}
+        needed = {'llama-completion.exe'} | {n for n in files if n == 'ggml-cpu.dll' or n.startswith('ggml-cpu-')}
+        pending = list(needed)
+        while pending:
+            name = pending.pop()
+            for dependency in pe(files[name])[1]:
+                if dependency in files and dependency not in needed:
+                    needed.add(dependency)
+                    pending.append(dependency)
+        for name, path in files.items():
+            if name not in needed:
+                path.unlink()
+        assert 'ggml-rpc.dll' not in needed and 'llama-server-impl.dll' not in needed
     # Microsoft's ARM64 CRT folder also carries an unused ARM64EC/x64 companion.
     # Never relax native architecture validation to include that companion.
     companion = dest / 'text-engine/vcruntime140_1.dll'
@@ -189,6 +205,24 @@ result = {'file': archive.name, 'bytes': archive.stat().st_size, 'sha256': diges
           'architectures': list(machines), 'entries': len(entries) + 1,
           'unchanged_tested_assemblies': True, 'native_dependency_check': True,
           'full_crc_and_manifest': True, 'owner_paths_absent': True}
+# The 0.1.15 updater accepts at most 512 MiB ZIP / 256 MiB entry. Models remain
+# in the existing installation; Parakeet downloads separately after the update.
+for architecture in machines:
+    payload = stage / 'payloads' / ('win-' + architecture)
+    update_files = {p.relative_to(payload).as_posix(): p for p in payload.rglob('*') if p.is_file() and 'models' not in p.relative_to(payload).parts}
+    for name in ('install-windows.ps1', 'update-install.ps1', 'WindowsArchitecture.ps1'):
+        update_files[name] = scripts / name
+    manifest = [{'path': name, 'sha256': sha(path)} for name, path in sorted(update_files.items())]
+    update = args.output / f'pFlow-Windows-{architecture}-{version}-update.zip'
+    with zipfile.ZipFile(update, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for name, path in sorted(update_files.items()):
+            assert path.stat().st_size <= 268435456, name
+            z.write(path, name)
+        z.writestr('package-hashes.json', json.dumps(manifest, indent=2) + '\n')
+    assert update.stat().st_size <= 536870912
+    assert sum(i.file_size for i in zipfile.ZipFile(update).infolist()) <= 1073741824
+    update.with_suffix('.zip.sha256').write_text(sha(update) + '  ' + update.name + '\n')
+
 if args.setup_stub:
     # pFlow Setup.exe = the x86 setup program, the ZIP above unchanged, then the 16-byte trailer
     # (PFlow.Core SetupPackage.Trailer: "PFLOWSET" + little-endian offset of the ZIP).

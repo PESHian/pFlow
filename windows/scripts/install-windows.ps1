@@ -28,8 +28,7 @@ if ($SharedModelDirectory) {
     }
     if (Test-Path -LiteralPath "$staging\parakeet-engine\pflow-parakeet.exe") {
         $parakeet = Join-Path $SharedModelDirectory 'parakeet-v3-int8'
-        if (!(Test-Path -LiteralPath $parakeet)) { throw 'The faster speech model is missing. Your installed app was not changed.' }
-        Copy-Item -LiteralPath $parakeet -Destination "$staging\models\parakeet-v3-int8" -Recurse
+        if (Test-Path -LiteralPath $parakeet) { Copy-Item -LiteralPath $parakeet -Destination "$staging\models\parakeet-v3-int8" -Recurse }
     }
 }
 } catch {

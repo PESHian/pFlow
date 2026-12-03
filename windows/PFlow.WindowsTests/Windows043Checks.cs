@@ -1,0 +1,35 @@
+using System.IO;
+using System.Text.Json;
+using PFlow.Core;
+using PFlow.Windows;
+
+internal static partial class Program
+{
+    static async Task<int> Windows043(string mode, string assets, string root, string audio)
+    {
+        Directory.CreateDirectory(root);
+        var model = new LocalTextModel(root, assets);
+        var speech = new ParakeetDownload(root, Path.Combine(assets, "models", ParakeetModel.Folder));
+        if (mode == "download") {
+            if (!model.FilesPresent) await model.Download(new Progress<double>(), default);
+            await model.Prewarm();
+            if (!speech.FilesPresent) await speech.Download(new Progress<double>(p => File.WriteAllText(Path.Combine(root, "parakeet-progress.txt"), p.ToString(System.Globalization.CultureInfo.InvariantCulture))), default);
+            await speech.Verify(default);
+            Console.WriteLine("PASS pinned Qwen and Parakeet downloads verified"); return 0;
+        }
+        var outputs = new Dictionary<string, object>();
+        foreach (string listener in new[] { SpeechListeners.Parakeet, SpeechListeners.Whisper }) {
+            await using var whisper = new Whisper(root, assets) { SelectedEngine = () => listener };
+            string raw = await whisper.Transcribe(audio, "en", [], default);
+            if (string.IsNullOrWhiteSpace(raw)) throw new Exception("Empty fictional recognition");
+            if (listener == SpeechListeners.Parakeet && !whisper.FinishedEngine.StartsWith("Parakeet")) throw new Exception("Parakeet fell back in its own proof");
+            string finished = USSpelling.Finish(raw, "en", []);
+            outputs[listener] = new { raw, finished, engine = whisper.FinishedEngine };
+        }
+        var report = await model.Report("The fictional meeting is at the gray center. We will organize the license records tomorrow.", DictationTemplate.GeneralNotes(), root, default);
+        if (report == null || !report.Value.Text.Contains("gray center", StringComparison.Ordinal)) throw new Exception("General notes did not keep the fictional facts");
+        outputs["report"] = new { completed = true, text = report.Value.Text };
+        File.WriteAllText(Path.Combine(root, "043-engine-results.json"), JsonSerializer.Serialize(outputs, new JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine("PASS actual Parakeet, Whisper and General notes report"); return 0;
+    }
+}

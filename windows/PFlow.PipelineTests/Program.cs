@@ -25,9 +25,9 @@ try {
         var model = new LocalTextModel { Ready = ready };
         var pipeline = new DictationPipeline(store, new Whisper(), model);
         var result = await pipeline.Shape("Template notes. Call Sam about the roof.", root, (_, _) => {}, default);
-        if (result.Text.Contains("Template", StringComparison.OrdinalIgnoreCase)
+        if (result.Text != (ready && enabled ? "Notes: Call Sam about the roof." : "Call Sam about the roof.")
             || result.TemplateNeedsDownload != !ready || model.ReportCalls != (ready && enabled ? 1 : 0)
-            || result.ReportUnavailable != !(ready && enabled)) throw new Exception("Template readiness or command routing failed");
+            || result.ReportUnavailable != (ready && !enabled)) throw new Exception("Template readiness or command routing failed");
         if (!ready && (!store.TakeTemplateDownloadNotice() || new StateStore(store.DirectoryPath).TakeTemplateDownloadNotice())) throw new Exception("Template download notice must be once");
         var empty = await pipeline.Shape("Template notes.", root, (_, _) => {}, default);
         if (empty.Text.Contains("Template", StringComparison.OrdinalIgnoreCase)) throw new Exception("Command-only take leaked command");

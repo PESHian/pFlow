@@ -70,6 +70,7 @@ internal sealed class SpeechWorker : IDisposable, IFinalWorker
                 catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException) { liveLease?.Dispose(); liveLease = null; liveModel = null; LiveModelRejected = true; }
             }
             var info = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            EngineEnvironment.Offline(info.Environment);
             worker = new(lease, liveLease, Process.Start(info) ?? throw new SpeechWorkerLost("The speech engine could not start."));
             // A windowless background process may be put in efficiency mode, which on a processor with
             // efficiency cores can leave it too slow for live words: the worker asks to run at full speed.

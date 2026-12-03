@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 
 ListenerDefaultChecks.Run();
+if (args.Contains("--w043-only")) { Windows043Checks.Run(); return; }
 if (args.Contains("--listener-default-only")) return;
 if (args.Contains("--parakeet-only")) { SpeechChecks.Run(); await LiveTextChecks.Run(); return; }
 await DictionarySpellingChecks.Run();
@@ -39,6 +40,7 @@ if (args.Contains("--w11c-only")) { TakeStartChecks.Run(); return; }
 if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideChecks.Run(); return; }
 if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); return; }
 if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
+Windows043Checks.Run();
 Fix030Checks.Run();
 SettledWordsChecks.Run();
 FieldReadChecks.Run(); LandedChecks.Run(); QuietMicChecks.Run(); RespacedChecks.Run();
