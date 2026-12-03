@@ -480,7 +480,7 @@ struct RecordingCoordinatorTests {
 }
 
 extension RecordingCoordinatorTests {
-    @Test(arguments: [InjectionOutcome.leftOnClipboard, .blockedBySecureInput])
+    @Test(arguments: [InjectionOutcome.leftOnClipboard, .blockedBySecureInput(nil)])
     func clipboardFallbackExplainsWhereTheWordsWent(_ outcome: InjectionOutcome) async {
         let display = FakeHUD(), insertion = FakeInjector()
         insertion.outcome = outcome
