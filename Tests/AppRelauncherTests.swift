@@ -36,3 +36,26 @@ extension AppRelauncherTests {
         #expect(quit)
     }
 }
+
+@MainActor
+struct ApplicationLaunchDeadlineTests {
+    @Test func missingReplyFailsAndLateCopyIsRetired() async {
+        var callback: (@Sendable (Result<Int, Error>) -> Void)?
+        var retired: [Int] = []
+        let opening = ApplicationLaunchDeadline<Int>(timeout: .milliseconds(5)) { retired.append($0) }
+        do {
+            _ = try await opening.wait { callback = $0 }
+            Issue.record("A silent launch must reach its deadline")
+        } catch { #expect(error is UpdateError) }
+        callback?(.success(77))
+        while retired.isEmpty { await Task.yield() }
+        #expect(retired == [77])
+    }
+
+    @Test func timelyReplyReturnsTheLaunchedCopy() async throws {
+        var retired: [Int] = []
+        let opening = ApplicationLaunchDeadline<Int>(timeout: .seconds(1)) { retired.append($0) }
+        let pid = try await opening.wait { $0(.success(81)) }
+        #expect(pid == 81 && retired.isEmpty)
+    }
+}

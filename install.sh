@@ -19,7 +19,12 @@ if ! command -v xcodegen >/dev/null; then
 fi
 xcodegen generate
 log=$(mktemp -t pflow-build.XXXXXX)
-trap 'rm -f "$log"' EXIT
+staged=''
+cleanup() {
+    rm -f "$log"
+    if [[ -n "$staged" && -d "$staged" ]]; then rm -rf "$staged"; fi
+}
+trap cleanup EXIT
 if ! xcodebuild -scheme PFlow -project PFlow.xcodeproj -destination 'platform=macOS' \
     -derivedDataPath build -configuration "$configuration" build >"$log" 2>&1; then
     tail -40 "$log" >&2

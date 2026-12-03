@@ -151,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         InputMethodLink.shared.end()
     }
 
-    /// PFlow is a background dictation tool — closing a window must not quit it.
+    // Settings may close while the shortcut listener stays available.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }

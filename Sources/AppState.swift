@@ -80,7 +80,6 @@ final class AppState {
         }
     }
 
-    /// With this and `showInDock` both off, PFlow runs on the shortcut alone and puts
     var showInMenuBar: Bool {
         didSet { savePreference(showInMenuBar, "showInMenuBar") }
     }

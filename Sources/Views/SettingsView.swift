@@ -447,16 +447,14 @@ struct SettingsContent: View {
 
     private var permissionsBanner: some View {
         Button(action: model.reviewPermissions) {
-            SettingsDetailRow(title: "Some permissions are missing",
-                detail: "pFlow needs them to hear you and paste into other apps. Review permissions.") {
-                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-            }
-            .overlay(alignment: .leading) {
+            HStack(alignment: .top, spacing: Theme.s3) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Self.warning)
-                    .offset(x: -20)
+                    .peshText(15).foregroundStyle(Self.warning)
+                SettingsDetailRow(title: "Some permissions are missing",
+                    detail: "pFlow needs them to hear you and paste into other apps. Review permissions.") {
+                    Image(systemName: "chevron.right").peshText(12).foregroundStyle(.tertiary)
+                }
             }
-            .padding(.leading, 24)
             .padding(Theme.s4)
             .modifier(PeshSurface(fill: Self.warning.opacity(0.08), border: Self.warning.opacity(0.35)))
             .contentShape(Rectangle())
@@ -516,9 +514,9 @@ struct SettingsToggleRow: View {
 
     var body: some View {
         SettingsDetailRow(title: title, detail: subtitle) {
-            Toggle(isOn: $isOn) { EmptyView() }
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
                 .toggleStyle(.peshSwitch)
-                .accessibilityLabel(title)
         }
     }
 }

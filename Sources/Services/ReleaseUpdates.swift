@@ -162,8 +162,12 @@ enum MacUpdateInstaller {
             do { try await openCheckedApplication(app); result.store(.success(())) }
             catch { result.store(.failure(error)) }
         }
-        while result.read() == nil { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
-        try result.read()!.get()
+        let deadline = Date().addingTimeInterval(13)
+        while result.read() == nil && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        guard let completed = result.read() else { throw UpdateError.failed }
+        try completed.get()
     }
 
     @MainActor static func openCheckedApplication(_ app: URL, retiringPID: Int32? = nil) async throws {
@@ -171,24 +175,42 @@ enum MacUpdateInstaller {
         let checkedURL = app.standardizedFileURL.resolvingSymlinksInPath()
         let options = NSWorkspace.OpenConfiguration()
         options.createsNewApplicationInstance = true
-        if let retiringPID { options.arguments = ["--pflow-restart-parent", String(retiringPID)] }
-        let launched: NSRunningApplication = try await withCheckedThrowingContinuation { continuation in
+        if let retiringPID {
+            options.activates = false
+            options.arguments = ["--pflow-restart-parent", String(retiringPID)]
+        }
+        let pending = ApplicationLaunchDeadline<NSRunningApplication>(timeout: .seconds(10)) { copy in
+            retireFailedLaunch(copy)
+        }
+        let launched = try await pending.wait { reply in
             NSWorkspace.shared.openApplication(at: checkedURL, configuration: options) { application, error in
-                if let error { continuation.resume(throwing: error) }
-                else if let application { continuation.resume(returning: application) }
-                else { continuation.resume(throwing: UpdateError.failed) }
+                if let error { reply(.failure(error)) }
+                else if let application { reply(.success(application)) }
+                else { reply(.failure(UpdateError.failed)) }
             }
         }
         guard launched.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               launched.bundleURL?.standardizedFileURL.resolvingSymlinksInPath() == checkedURL else {
+            retireFailedLaunch(launched)
             throw UpdateError.failed
         }
         // Keep this exact PID alive through startup before committing the handoff.
-        for _ in 0..<20 {
-            guard !launched.isTerminated, kill(launched.processIdentifier, 0) == 0 else { throw UpdateError.failed }
-            try await Task.sleep(for: .milliseconds(100))
+        do {
+            for _ in 0..<20 {
+                guard !launched.isTerminated, kill(launched.processIdentifier, 0) == 0 else { throw UpdateError.failed }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard !launched.isTerminated else { throw UpdateError.failed }
+        } catch {
+            retireFailedLaunch(launched)
+            throw error
         }
-        guard !launched.isTerminated else { throw UpdateError.failed }
+    }
+
+    @MainActor private static func retireFailedLaunch(_ copy: NSRunningApplication) {
+        guard copy.processIdentifier != ProcessInfo.processInfo.processIdentifier, !copy.isTerminated else { return }
+        // A failed handoff must leave only the original app accepting the shortcut.
+        if !copy.forceTerminate() { _ = copy.terminate() }
     }
     // The previous application is retained, including when launch fails.
     static func replace(source: URL, destination: URL, launch: () throws -> Void) throws {

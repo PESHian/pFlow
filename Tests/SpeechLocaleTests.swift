@@ -20,8 +20,10 @@ extension SpeechLocaleTests {
         let requests: [(String, String?)] = [("en-US", "en-US"), ("en_US@rg=dezzzz", "en-US"),
             ("en-NZ", "en-GB"), ("it-IT", nil)]
         for (request, expected) in requests {
-            let chosen = SpeechLocale.bestMatch(for: Locale(identifier: request), in: candidates)
-            #expect(chosen?.identifier(.bcp47) == expected)
+            for order in [candidates, Array(candidates.reversed()), [candidates[2], candidates[0], candidates[1]]] {
+                let chosen = SpeechLocale.bestMatch(for: Locale(identifier: request), in: order)
+                #expect(chosen?.identifier(.bcp47) == expected)
+            }
         }
         #expect(SpeechLocale.bestMatch(for: .current, in: []) == nil)
     }

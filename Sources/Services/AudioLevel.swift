@@ -28,6 +28,6 @@ enum AudioLevel {
     static func normalized(rms: Float) -> Float {
         guard rms > pow(10, -45.0 / 20) else { return 0 }
         guard rms < 1 else { return 1 }
-        return pow(1 + log10(rms) / 2.25, 1.5)
+        return pow(max(0, 1 + log10(rms) / 2.25), 1.5)
     }
 }

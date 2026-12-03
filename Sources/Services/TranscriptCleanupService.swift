@@ -198,7 +198,6 @@ final class TranscriptCleanupService: TranscriptCleaning {
         }
     }
 
-    /// the input. Dictionary names cannot be introduced. A low ratio means the model answered the transcript
     nonisolated static func isFaithful(input: String, output: String, vocabulary: [String] = [], preserveWording: Bool = true) -> Bool {
         func numbers(in passage: String) -> [String] {
             guard let scanner = try? NSRegularExpression(pattern: #"\p{Nd}+"#) else { return [] }
