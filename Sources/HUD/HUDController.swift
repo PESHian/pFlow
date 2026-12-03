@@ -4,7 +4,7 @@ import AppKit
 final class HUDController: HUDControlling {
     let model = HUDModel()
     private var panel: HUDPanel?
-    private var hideTask: Task<Void, Never>?
+    private var hideTimer: Timer?
     /// Where Copy writes; tests pass a private pasteboard.
     private let pasteboard: NSPasteboard
     /// Where the capsule's saved spot lives; tests pass a scratch domain.
@@ -49,7 +49,7 @@ final class HUDController: HUDControlling {
     }
 
     func offerCopy(_ text: String) {
-        hideTask?.cancel()
+        hideTimer?.invalidate()
         model.partial = text
         model.copyOffer = text
         model.copied = false
@@ -80,26 +80,10 @@ final class HUDController: HUDControlling {
     }
 
     func show(device: String?, livePreview: Bool) {
-        hideTask?.cancel()
+        hideTimer?.invalidate()
 
-        // Reset state BEFORE the panel is on screen, so no stale frame from the previous session is ever visible.
-        model.device = device
-        // Every card can be closed, the reason-only ones included.
+        model.begin(device: device, preview: livePreview)
         model.onClose = { [weak self] in self?.hide(after: 0) }
-        model.partial = ""
-        model.liveNote = nil
-        model.copyOffer = nil
-        model.copied = false
-        model.reason = nil
-        model.needsAccessibility = false
-        model.templateName = nil
-        model.livePreview = livePreview
-        model.colorScheme = AppearanceSettings.shared.mode.colorScheme
-        model.waveformStyle = AppearanceSettings.shared.waveformStyle
-        model.palette = AppearanceSettings.shared.palette
-        model.level = 0
-        model.levels = Array(repeating: 0, count: HUDModel.waveformSampleCount)
-        model.phase = .listening
         smoothedLevel = 0
 
         prepare()
@@ -154,12 +138,7 @@ final class HUDController: HUDControlling {
     func setLevel(_ level: Float) {
         // Follow consonants and pauses instead of holding each peak over them.
         smoothedLevel = AudioLevel.smoothWaveform(previous: smoothedLevel, input: level)
-        model.level = smoothedLevel
-
-        var samples = model.levels
-        samples.removeFirst()
-        samples.append(smoothedLevel)
-        model.levels = samples
+        model.appendLevel(smoothedLevel)
     }
 
     func setPartial(_ text: String) {
@@ -206,28 +185,22 @@ final class HUDController: HUDControlling {
     }
 
     func hide(after seconds: Double) {
-        hideTask?.cancel()
-        guard seconds > 0 else {
+        hideTimer?.invalidate()
+        hideTimer = nil
+        if seconds <= 0 {
             close()
-            return
-        }
-        hideTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self?.close()
+        } else {
+            let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.close() }
+            }
+            hideTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
         }
     }
 
-    // Dictated words do not stay on screen or in memory after the take.
     private func close() {
         panel?.orderOut(nil)
-        model.partial = ""
-        model.copyOffer = nil
-        model.copied = false
-        model.liveNote = nil
-        model.reason = nil
-        model.needsAccessibility = false
-        model.templateName = nil
+        model.clearTakeText()
     }
 
     var panelForTesting: HUDPanel? { panel }

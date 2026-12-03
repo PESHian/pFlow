@@ -158,12 +158,12 @@ struct RecordingHUDView: View {
     static let shadowInsets = EdgeInsets()
 
     private var isRecordingPhase: Bool {
-        model.phase == .listening || model.phase == .confirmCancel
+        model.phase.recordsSpeech
     }
 
     // Working states with no waveform, so a spinner shows they're still running.
     private var isProcessingPhase: Bool {
-        model.phase == .transcribing || model.phase == .cleaning || model.phase == .confirmStop
+        model.phase.processesSpeech
     }
 
     private var title: String {
@@ -389,7 +389,7 @@ private struct LivePreviewCard<Status: View>: View {
     }
 
     private var isProcessingPhase: Bool {
-        model.phase == .transcribing || model.phase == .cleaning || model.phase == .confirmStop
+        model.phase.processesSpeech
     }
 
     // A fixed box of whole lines, filled from the bottom: the newest words stay
@@ -530,28 +530,41 @@ private struct RecordingDot: View {
 private struct HUDButton: View {
     let systemName: String
     var tint: Color = .secondary
-    var prominent: Bool = false
+    var prominent = false
     let action: () -> Void
 
-    @State private var hovering = false
+    var body: some View {
+        Button(action: action, label: { Image(systemName: systemName) })
+            .buttonStyle(HUDCircleStyle(tint: tint, prominent: prominent))
+    }
+}
+
+private struct HUDCircleStyle: ButtonStyle {
+    var tint: Color
+    var prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HUDCircleFace(label: configuration.label, tint: tint, prominent: prominent)
+    }
+}
+
+private struct HUDCircleFace<Label: View>: View {
+    var label: Label
+    var tint: Color
+    var prominent: Bool
+    @State private var isHovered = false
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(prominent ? Color.white : tint)
-                .frame(width: 24, height: 24)
-                .background {
-                    Circle().fill(
-                        prominent
-                            ? Theme.success.opacity(hovering ? 1.0 : 0.9)
-                            : Color.primary.opacity(hovering ? 0.14 : 0.08)
-                    )
-                }
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        let fill: Color = prominent
+            ? Theme.success.opacity(isHovered ? 1 : 0.9)
+            : Color.primary.opacity(isHovered ? 0.14 : 0.08)
+        label.font(.system(size: 11, weight: .bold))
+            .foregroundStyle(prominent ? .white : tint)
+            .frame(width: 24, height: 24)
+            .background(fill, in: Circle())
+            .onHover { inside in
+                withAnimation(.easeOut(duration: 0.12)) { isHovered = inside }
+            }
     }
 }
 

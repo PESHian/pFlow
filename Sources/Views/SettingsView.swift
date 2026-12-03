@@ -216,47 +216,27 @@ struct SettingsContent: View {
     }
 
     private var shortcutSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
-            SectionLabel("Shortcut")
-            Card(padding: Theme.s2) {
-                VStack(spacing: 0) {
-                    HStack(spacing: Theme.s3) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Activation key").peshText(13, .medium)
-                            Text("Hold \(model.activationKey.wrappedValue.name) to dictate. Release to insert. Double-tap it for continuous recording; tap again to finish.")
-                                .peshText(12).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: Theme.s3)
-                        Picker("", selection: model.activationKey) {
-                            ForEach(keyChoices) { key in Text(key.name).tag(key) }
-                        }
-                        .labelsHidden()
-                        .frame(width: 168)
-                        .disabled(!model.idle || model.learningKey)
-                    }
-                    .padding(.horizontal, Theme.s3)
-                    .padding(.vertical, Theme.s2 + 2)
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                    HStack(spacing: Theme.s3) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(model.learningKey ? "Press the key you want to use" : "Use another key").peshText(13, .medium)
-                            Text(model.learningKey
-                                 ? model.learningNote ?? "Press it and let go. On a laptop, hold fn for an F key. Escape cancels."
-                                 : "Press a key that doesn't type, like an F key, and pFlow learns it.")
-                                .peshText(12).foregroundStyle(model.learningNote == nil ? .secondary : .primary)
-                        }
-                        Spacer(minLength: Theme.s3)
-                        if model.learningKey {
-                            Button("Cancel", action: model.cancelLearning)
-                        } else {
-                            Button("Press a key…", action: model.learnKey)
-                                .disabled(!model.idle)
-                        }
-                    }
-                    .padding(.horizontal, Theme.s3)
-                    .padding(.vertical, Theme.s2 + 2)
+        SettingsGroup(title: "Shortcut", padding: Theme.s2) {
+            VStack(spacing: 0, content: {
+                SettingsDetailRow(title: "Activation key",
+                    detail: "Hold \(model.activationKey.wrappedValue.name) to dictate. Release to insert. Double-tap it for continuous recording; tap again to finish.") {
+                    Picker("", selection: model.activationKey, content: {
+                        ForEach(keyChoices) { key in Text(key.name).tag(key) }
+                    }).labelsHidden().frame(width: 168).disabled(!model.idle || model.learningKey)
                 }
-            }
+                Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
+                SettingsDetailRow(title: model.learningKey ? "Press the key you want to use" : "Use another key",
+                    detail: model.learningKey
+                        ? model.learningNote ?? "Press it and let go. On a laptop, hold fn for an F key. Escape cancels."
+                        : "Press a key that doesn't type, like an F key, and pFlow learns it.",
+                    emphasizeDetail: model.learningNote != nil) {
+                    if model.learningKey {
+                        Button("Cancel", action: model.cancelLearning)
+                    } else {
+                        Button("Press a key…", action: model.learnKey).disabled(!model.idle)
+                    }
+                }
+            })
         }
     }
 
@@ -273,39 +253,23 @@ struct SettingsContent: View {
     }
 
     private var languageSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
-            SectionLabel("Language")
-            Card(padding: Theme.s2) {
-                HStack(spacing: Theme.s3) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Dictation language").peshText(13, .medium)
-                        Text("Dictate in a language other than your system's.")
-                            .peshText(12).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: Theme.s3)
-                    Picker("", selection: model.language) {
-                        Text("System default").tag(AppState.systemLanguage)
-                        if !model.locales.isEmpty {
-                            Divider()
-                            ForEach(model.locales, id: \.identifier) { locale in
-                                Text(AppState.languageName(for: locale))
-                                    .tag(locale.identifier(.bcp47))
-                            }
+        SettingsGroup(title: "Language", padding: Theme.s2) {
+            SettingsDetailRow(title: "Dictation language", detail: "Dictate in a language other than your system's.") {
+                Picker("", selection: model.language, content: {
+                    Text("System default").tag(AppState.systemLanguage)
+                    if !model.locales.isEmpty {
+                        Divider()
+                        ForEach(model.locales, id: \.identifier) { locale in
+                            Text(AppState.languageName(for: locale)).tag(locale.identifier(.bcp47))
                         }
                     }
-                    .labelsHidden()
-                    .frame(width: 168)
-                }
-                .padding(.horizontal, Theme.s3)
-                .padding(.vertical, Theme.s2 + 2)
+                }).frame(width: 168).labelsHidden()
             }
         }
     }
 
     private var generalSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
-            SectionLabel("General")
-            Card(padding: Theme.s2) {
+        SettingsGroup(title: "General", padding: Theme.s2) {
                 VStack(spacing: 0) {
                     SettingsToggleRow(
                         title: "Launch at login",
@@ -351,7 +315,6 @@ struct SettingsContent: View {
                     .disabled(!model.cleanupAvailable)
                 }
             }
-        }
     }
 
     private var intelligenceSection: some View {
@@ -440,21 +403,14 @@ struct SettingsContent: View {
     }
 
     private var inputSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
-            SectionLabel("Microphone")
-            Card {
-                HStack(spacing: Theme.s3) {
-                    Image(systemName: "waveform")
-                        .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.inputName ?? "Default microphone")
-                            .peshText(13, .medium)
-                        Text("pFlow uses your system default input automatically.")
-                            .peshText(12).foregroundStyle(.secondary)
-                    }
-                    Spacer()
+        SettingsGroup(title: "Microphone") {
+            HStack(spacing: Theme.s3, content: {
+                Image(systemName: "waveform").foregroundStyle(.secondary)
+                SettingsDetailRow(title: model.inputName ?? "Default microphone",
+                                  detail: "pFlow uses your system default input automatically.", inset: false) {
+                    EmptyView()
                 }
-            }
+            })
         }
     }
 
@@ -511,11 +467,7 @@ struct SettingsContent: View {
             }
             .padding(Theme.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Self.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                    .strokeBorder(Self.warning.opacity(0.35), lineWidth: 1)
-            )
+            .modifier(PeshSurface(fill: Self.warning.opacity(0.08), border: Self.warning.opacity(0.35)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -560,11 +512,7 @@ struct SettingsLinkRow: View {
             }
             .padding(Theme.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
-            )
+            .modifier(PeshSurface())
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -579,18 +527,9 @@ struct SettingsToggleRow: View {
     @Binding var isOn: Bool
 
     var body: some View {
-        HStack(alignment: .center, spacing: Theme.s3) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).peshText(13, .medium)
-                Text(subtitle).peshText(12).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: Theme.s3)
-            Toggle(title, isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(.peshSwitch)
+        SettingsDetailRow(title: title, detail: subtitle) {
+            Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.peshSwitch)
         }
-        .padding(.horizontal, Theme.s3)
-        .padding(.vertical, Theme.s2 + 2)
     }
 }
 
@@ -630,5 +569,40 @@ struct LiveTextPicker: View {
             note += " With Whisper, words show about a second behind, and the finished text can differ a little from the words typed as you talk."
         }
         return note
+    }
+}
+
+/// The same title, explanation and right-side control geometry on every settings row.
+private struct SettingsDetailRow<Accessory: View>: View {
+    var title: String
+    var detail: String
+    var emphasizeDetail = false
+    var inset = true
+    @ViewBuilder var accessory: Accessory
+
+    var body: some View {
+        HStack(spacing: Theme.s3, content: {
+            VStack(alignment: .leading, spacing: 2, content: {
+                Text(title).peshText(13, .medium)
+                Text(detail).peshText(12).foregroundStyle(emphasizeDetail ? .primary : .secondary)
+            })
+            Spacer(minLength: Theme.s3)
+            accessory
+        })
+        .padding(.horizontal, inset ? Theme.s3 : 0)
+        .padding(.vertical, inset ? Theme.s2 + 2 : 0)
+    }
+}
+
+private struct SettingsGroup<Contents: View>: View {
+    var title: String
+    var padding: CGFloat = Theme.s4
+    @ViewBuilder var contents: Contents
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.s3, content: {
+            SectionLabel(title)
+            Card(padding: padding, content: { contents })
+        })
     }
 }

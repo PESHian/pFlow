@@ -45,4 +45,29 @@ final class HUDModel {
     /// The template formatting this take (or just turned on by voice): the capsule shows its name.
     var templateName: String?
     var onGrantAccessibility: (() -> Void)?
+
+    /// A new take starts with no words or status from the previous one.
+    func begin(device: String?, preview: Bool) {
+        self.device = device
+        livePreview = preview
+        clearTakeText()
+        phase = .listening
+        level = 0
+        levels = .init(repeating: 0, count: Self.waveformSampleCount)
+        let appearance = AppearanceSettings.shared
+        colorScheme = appearance.mode.colorScheme
+        waveformStyle = appearance.waveformStyle
+        palette = appearance.palette
+    }
+
+    func clearTakeText() {
+        (partial, copyOffer, liveNote, reason, templateName) = ("", nil, nil, nil, nil)
+        copied = false
+        needsAccessibility = false
+    }
+
+    func appendLevel(_ sample: Float) {
+        level = sample
+        levels = Array((levels + [sample]).suffix(Self.waveformSampleCount))
+    }
 }

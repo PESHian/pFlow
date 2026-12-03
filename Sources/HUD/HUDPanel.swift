@@ -65,10 +65,11 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
         // Anchor to the screen holding the app being dictated into. Fall back to
         // the mouse's screen, then the main one, so the widget still lands
         // somewhere sensible when no focused window can be resolved.
-        guard let screen = FocusedWindow.screen()
-            ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
-            ?? NSScreen.main else { return }
-        let visible = screen.visibleFrame
+        let candidates = [FocusedWindow.screen(),
+                          NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) },
+                          NSScreen.main]
+        guard let placementScreen = candidates.compactMap({ $0 }).first else { return }
+        let visible = placementScreen.visibleFrame
         if model.livePreview {
             // Narrow screens get a narrower card instead of one that runs off the edge.
             model.previewMaxWidth = max(160, min(HUDModel.previewWidth, visible.width - 2 * Theme.s4))

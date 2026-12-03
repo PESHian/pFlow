@@ -26,6 +26,21 @@ enum HUDPhase: Equatable {
     case typingStopped
     // Cancelled, but the app changed, so words pFlow typed were left in place.
     case typedTextLeft
+
+    var recordsSpeech: Bool {
+        switch self {
+        case .listening, .confirmCancel: return true
+        default: return false
+        }
+    }
+
+    var processesSpeech: Bool {
+        switch self {
+        case .transcribing, .cleaning, .confirmStop: return true
+        default: return false
+        }
+    }
+
 }
 
 // Behind a protocol so the coordinator can be tested without a real window.

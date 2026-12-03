@@ -6,153 +6,126 @@ struct HistoryView: View {
     @Query(sort: \Transcript.createdAt, order: .reverse) private var transcripts: [Transcript]
     @State private var search = ""
     var onBack: (() -> Void)?
-    /// The History file could not be opened this launch: said at the top, in plain words.
     var unavailableNote: String?
 
-    private var filtered: [Transcript] {
-        guard !search.isEmpty else { return transcripts }
-        return transcripts.filter { $0.text.localizedCaseInsensitiveContains(search) }
+    private var matches: [Transcript] {
+        transcripts.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let onBack {
-                PageHeader(title: "History", onBack: onBack)
-                Divider().overlay(Theme.hairline)
+        VStack(spacing: 0, content: {
+            if let goBack = onBack {
+                PageHeader(title: "History", onBack: goBack)
+                separator
             }
-            if let unavailableNote {
-                Label(unavailableNote, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Theme.s4)
-                    .padding(.vertical, Theme.s3)
-                    .accessibilityIdentifier("historyUnavailable")
-                Divider().overlay(Theme.hairline)
-            }
-            toolbar
-            Divider().overlay(Theme.hairline)
-
-            if filtered.isEmpty {
-                emptyState
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: Theme.s2) {
-                        ForEach(filtered) { transcript in
-                            TranscriptRow(transcript: transcript) {
-                                context.delete(transcript)
-                                try? context.save()
-                            }
-                        }
-                    }
-                    .padding(Theme.s4)
-                }
-            }
-        }
+            if let note = unavailableNote { unavailable(note); separator }
+            searchBar
+            separator
+            history
+        })
     }
 
-    private var toolbar: some View {
-        HStack(spacing: Theme.s3) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
-                .foregroundStyle(.tertiary)
-            TextField("Search transcripts", text: $search)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-            Spacer()
+    private var separator: some View { Divider().overlay(Theme.hairline) }
+
+    private func unavailable(_ note: String) -> some View {
+        Label(note, systemImage: "exclamationmark.triangle")
+            .foregroundStyle(.orange).font(.system(size: 12))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(EdgeInsets(top: Theme.s3, leading: Theme.s4, bottom: Theme.s3, trailing: Theme.s4))
+            .accessibilityIdentifier("historyUnavailable")
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: Theme.s3, content: {
+            Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
+            TextField("Search transcripts", text: $search).font(.system(size: 13)).textFieldStyle(.plain)
+            Spacer(minLength: 0)
             if !transcripts.isEmpty {
-                Button("Clear all") {
-                    for transcript in transcripts { context.delete(transcript) }
-                    try? context.save()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                Button("Clear all", action: { remove(transcripts) })
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
             }
-        }
-        .padding(.horizontal, Theme.s4)
-        .padding(.vertical, Theme.s3)
+        })
+        .font(.system(size: 12))
+        .padding(.vertical, Theme.s3).padding(.horizontal, Theme.s4)
     }
 
-    private var emptyState: some View {
-        VStack(spacing: Theme.s3) {
-            Image(systemName: "text.bubble")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text(search.isEmpty ? "No transcripts yet" : "No matches")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
-            if search.isEmpty {
-                Text("Press your shortcut and start talking.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.tertiary)
-            }
+    @ViewBuilder private var history: some View {
+        if matches.isEmpty {
+            VStack(spacing: Theme.s3, content: {
+                Image(systemName: "text.bubble").font(.system(size: 30, weight: .light)).foregroundStyle(.tertiary)
+                Text(search.isEmpty ? "No transcripts yet" : "No matches")
+                    .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
+                if search.isEmpty {
+                    Text("Press your shortcut and start talking.").font(.system(size: 12)).foregroundStyle(.tertiary)
+                }
+            }).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView(content: {
+                LazyVStack(spacing: Theme.s2, content: {
+                    ForEach(matches) { transcript in
+                        HistoryEntry(transcript: transcript, remove: { remove([transcript]) })
+                    }
+                }).padding(Theme.s4)
+            })
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func remove(_ entries: [Transcript]) {
+        for entry in entries { context.delete(entry) }
+        try? context.save()
     }
 }
 
-private struct TranscriptRow: View {
-    let transcript: Transcript
-    let onDelete: () -> Void
-
-    @State private var hovering = false
-    @State private var copied = false
+private struct HistoryEntry: View {
+    var transcript: Transcript
+    var remove: () -> Void
+    @State private var isHovered = false
+    @State private var copyAcknowledged = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.s2) {
-            Text(transcript.text)
-                .font(.system(size: 13))
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-
-            HStack(spacing: Theme.s2) {
-                Text(transcript.createdAt, format: .relative(presentation: .named))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                if let device = transcript.inputDeviceName {
-                    Text("·").foregroundStyle(.tertiary)
-                    Text(device).font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1)
-                }
-                Spacer()
-
-                if hovering || copied {
-                    Button(action: copy) {
-                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .labelStyle(.titleAndIcon)
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(copied ? Theme.success : .secondary)
-
-                    Button(action: onDelete) {
-                        Image(systemName: "trash").font(.system(size: 11))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                }
-            }
-        }
+        VStack(alignment: .leading, spacing: Theme.s2, content: {
+            Text(transcript.text).textSelection(.enabled)
+                .font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
+            metadata
+        })
         .padding(Theme.s3)
-        .background(hovering ? Theme.surfaceHover : Theme.surface,
-                    in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                .strokeBorder(Theme.hairline, lineWidth: 1)
-        )
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .modifier(PeshSurface(fill: isHovered ? Theme.surfaceHover : Theme.surface))
+        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { isHovered = inside } }
+        .task(id: copyAcknowledged) {
+            guard copyAcknowledged else { return }
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            copyAcknowledged = false
+        }
+    }
+
+    private var metadata: some View {
+        HStack(spacing: Theme.s2, content: {
+            Text(transcript.createdAt, format: .relative(presentation: .named))
+                .foregroundStyle(.tertiary)
+            if let input = transcript.inputDeviceName {
+                Text("·").foregroundStyle(.tertiary)
+                Text(input).foregroundStyle(.tertiary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if isHovered || copyAcknowledged { actions }
+        }).font(.system(size: 11))
+    }
+
+    private var actions: some View {
+        Group {
+            Button(action: copy, label: {
+                Label(copyAcknowledged ? "Copied" : "Copy", systemImage: copyAcknowledged ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11, weight: .medium))
+            }).foregroundStyle(copyAcknowledged ? Theme.success : .secondary)
+            Button(action: remove, label: { Image(systemName: "trash") }).foregroundStyle(.secondary)
+        }.buttonStyle(.plain)
     }
 
     private func copy() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(transcript.text, forType: .string)
-        copied = true
-        Task {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            copied = false
-        }
+        let clipboard = NSPasteboard.general
+        clipboard.clearContents()
+        copyAcknowledged = clipboard.setString(transcript.text, forType: .string)
     }
 }

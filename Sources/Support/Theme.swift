@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A shadcn-like design token set.
+/// Shared colors and dimensions for pFlow windows.
 enum Theme {
     static let radiusLarge: CGFloat = 16
     static let radius: CGFloat = 12
@@ -30,30 +30,42 @@ enum Theme {
     static let s6: CGFloat = 28
 }
 
+/// The fill and border travel together on cards, text fields and row controls.
+struct PeshSurface: ViewModifier {
+    var radius: CGFloat = Theme.radius
+    var fill: Color = Theme.surface
+    var border: Color = Theme.hairline
+    var borderWidth: CGFloat = 1
+
+    func body(content: Content) -> some View {
+        let outline = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content.background { outline.fill(fill) }
+            .overlay { outline.strokeBorder(border, lineWidth: borderWidth) }
+    }
+}
+
 struct Card<Content: View>: View {
-    var padding: CGFloat = Theme.s4
-    @ViewBuilder var content: Content
+    private let inset: CGFloat
+    private let contents: Content
+
+    init(padding: CGFloat = Theme.s4, @ViewBuilder content: () -> Content) {
+        inset = padding
+        contents = content()
+    }
 
     var body: some View {
-        content
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 0.75)
-            )
+        contents.padding(inset).frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(PeshSurface(borderWidth: 0.75))
     }
 }
 
 struct SectionLabel: View {
-    let text: String
-    init(_ text: String) { self.text = text }
+    private let caption: String
+    init(_ text: String) { caption = text.uppercased() }
+
     var body: some View {
-        Text(text.uppercased())
-            .peshText(10, .medium, design: .monospaced)
-            .tracking(2)
-            .foregroundStyle(.tertiary)
+        Text(caption).foregroundStyle(.tertiary)
+            .peshText(10, .medium, design: .monospaced).tracking(2)
     }
 }
 
@@ -127,31 +139,29 @@ struct ChoiceTile: View {
 
 struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .peshText(13, .semibold)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
-            .foregroundStyle(Color(nsColor: .windowBackgroundColor))
-            .background(Color.primary.opacity(configuration.isPressed ? 0.75 : 0.9),
-                        in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
-            .contentShape(Rectangle())
+        configuration.label.modifier(PeshButtonFace(solid: true, pressed: configuration.isPressed))
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
 struct GhostButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .peshText(13, .medium)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
-            .foregroundStyle(.primary)
-            .background(configuration.isPressed ? Theme.surfaceHover : Theme.surface,
-                        in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
-            )
+        configuration.label.modifier(PeshButtonFace(solid: false, pressed: configuration.isPressed))
+    }
+}
+
+private struct PeshButtonFace: ViewModifier {
+    var solid: Bool
+    var pressed: Bool
+
+    func body(content: Content) -> some View {
+        let color: Color = solid ? .primary.opacity(pressed ? 0.75 : 0.9)
+            : (pressed ? Theme.surfaceHover : Theme.surface)
+        content.peshText(13, solid ? .semibold : .medium)
+            .frame(maxWidth: .infinity).padding(.vertical, 9)
+            .foregroundStyle(solid ? Color(nsColor: .windowBackgroundColor) : .primary)
+            .modifier(PeshSurface(radius: Theme.radiusSmall, fill: color,
+                                  border: solid ? .clear : Theme.hairline))
             .contentShape(Rectangle())
     }
 }

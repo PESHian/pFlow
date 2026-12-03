@@ -1,60 +1,54 @@
 import AppKit
 import SwiftUI
 
-/// Opens and reuses standalone SwiftUI windows for a menu-bar (agent) app, where
-/// SwiftUI's `Window`/`Settings` scenes are awkward to drive programmatically.
 @MainActor
 final class WindowManager {
     static let shared = WindowManager()
-    private var windows: [String: NSWindow] = [:]
+    private var controllers = [String: NSWindowController]()
 
     func updateAppearance() {
-        let mode = AppearanceSettings.shared.mode
-        let appearance: NSAppearance? = mode == .system ? nil : NSAppearance(named: mode == .dark ? .darkAqua : .aqua)
-        for window in windows.values { window.appearance = appearance }
+        let choice = AppearanceSettings.shared.mode
+        let selected: NSAppearance?
+        switch choice {
+        case .system: selected = nil
+        case .dark: selected = NSAppearance(named: .darkAqua)
+        case .light: selected = NSAppearance(named: .aqua)
+        }
+        controllers.values.forEach { $0.window?.appearance = selected }
     }
 
-    func show<Content: View>(
-        id: String,
-        title: String,
-        size: NSSize,
-        minSize: NSSize? = nil,
-        resizable: Bool = true,
-        @ViewBuilder content: () -> Content
-    ) {
-        if let existing = windows[id] {
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
+    func show<Content: View>(id: String, title: String, size: NSSize,
+                            minSize: NSSize? = nil, resizable: Bool = true,
+                            @ViewBuilder content: () -> Content) {
+        let controller: NSWindowController
+        if let cached = controllers[id] {
+            controller = cached
+        } else {
+            controller = NSWindowController(window: Self.makeWindow(
+                title: title, size: size, minSize: minSize, resizable: resizable, content: content))
+            controllers[id] = controller
         }
-
-        let window = Self.makeWindow(title: title, size: size, minSize: minSize, resizable: resizable, content: content)
-        windows[id] = window
         updateAppearance()
-        window.makeKeyAndOrderFront(nil)
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// The window as `show` opens it, not yet on screen.
-    static func makeWindow<Content: View>(
-        title: String, size: NSSize, minSize: NSSize?, resizable: Bool, @ViewBuilder content: () -> Content
-    ) -> NSWindow {
-        let hosting = NSHostingController(rootView: content().modifier(PeshAppearance()))
-        let window = NSWindow(contentViewController: hosting)
-        window.title = title
-        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        if resizable { style.insert(.resizable) }
-        window.styleMask = style
-        window.setContentSize(size)
-        // The hosting view does not stop the window shrinking under its
-        // content, so the window's own minimum carries the content's minimum.
-        window.contentMinSize = minSize ?? (resizable ? .zero : size)
-        // A settings window has no full-screen mode: entering it would hide
-        // the menu bar and stretch the page across the screen.
-        window.collectionBehavior = [.fullScreenNone]
-        window.isReleasedWhenClosed = false
-        window.titlebarAppearsTransparent = true
-        window.center()
-        return window
+    static func makeWindow<Content: View>(title: String, size: NSSize, minSize: NSSize?,
+                                         resizable: Bool, @ViewBuilder content: () -> Content) -> NSWindow {
+        let styles: NSWindow.StyleMask = resizable
+            ? [.resizable, .miniaturizable, .closable, .titled]
+            : [.miniaturizable, .closable, .titled]
+        let result = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: styles, backing: .buffered, defer: false)
+        result.contentViewController = NSHostingController(rootView: content().modifier(PeshAppearance()))
+        result.setContentSize(size)
+        result.contentMinSize = minSize ?? (resizable ? NSSize.zero : size)
+        result.title = title
+        result.collectionBehavior = .fullScreenNone
+        result.titlebarAppearsTransparent = true
+        result.isReleasedWhenClosed = false
+        result.center()
+        return result
     }
 }
