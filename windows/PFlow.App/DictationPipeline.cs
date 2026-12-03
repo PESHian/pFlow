@@ -63,11 +63,15 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
                 // Without pFlow's own words to hold the selection to, nothing goes over it.
                 try { result = typing.Selection?.Invoke() is { } own ? await Measure("insertionMs", () => originalTarget.InsertOverSelection(text, own, owner, preferences.CopyDictationToClipboard, cancel, null)) : "The field changed. Your text is in History."; }
                 catch (Exception error) when (error is not OperationCanceledException) { result = error.Message; InsertionLog.Record("replace failed: " + InsertionLog.Reason(error)); }
+                finally {
+                    // Select ended over our words: finish the selection on success, refusal and cancellation.
+                    bool collapsed = typing.Collapse?.Invoke() ?? true;
+                    if (!collapsed) InsertionLog.Record("live typing final: selection could not be ended");
+                }
                 if (result == "Inserted" && rtf != null) result = InsertionTarget.PlainOnly;
                 if (InsertionPrompt.Needed(result, false)) {
                     // Nothing went over the live words: the selection ends without a key, the words stay, the card offers the text.
-                    bool collapsed = typing.Collapse?.Invoke() ?? true;
-                    InsertionLog.Record("live typing final: replace refused (" + result + "); live words left" + (collapsed ? "" : "; selection could not be ended"));
+                    InsertionLog.Record("live typing final: replace refused (" + result + "); live words left");
                     result = LiveInlineText.LiveLeft;
                 }
             }

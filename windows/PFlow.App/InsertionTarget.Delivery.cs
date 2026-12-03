@@ -81,7 +81,7 @@ internal sealed partial class InsertionTarget
             expected = EditorPlaceholder.Seen(State, EmptyEditor).Inserted(text);
         }
         // ReadBack requires a change. Already-finished owned words need no write.
-        if (own != null && expected == before) {
+        if (own != null && ReadBack.Shows(before, expected, EmptyEditor != null) != null) {
             Validate(); cancel.ThrowIfCancellationRequested(); Ready(keys: true);
             Landing?.Invoke(true);
             return flattened ? "Inserted. Line breaks arrived as spaces." : "Inserted";

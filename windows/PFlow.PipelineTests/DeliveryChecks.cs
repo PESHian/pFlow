@@ -37,6 +37,40 @@ internal static class DeliveryChecks
             try { await target.InsertOverSelection(text, new OwnedWords(0, target.Value), IntPtr.Zero, false, default); throw new Exception("Changed field accepted"); }
             catch (InvalidOperationException) { Check(true, "changed field still refused"); }
         }
+        foreach (string residue in new[] { "", "\n", "\u200B" }) foreach (bool nbsp in new[] { false, true }) {
+            const string finished = "- First item\n- Second item";
+            string shown = InsertionTarget.OneLine(finished).Replace(' ', nbsp ? '\u00A0' : ' ') + residue;
+            var target = new InsertionTarget(shown);
+            if (residue.Length > 0) target.BeganEmpty();
+            var store = new StateStore(Path.Combine(root, "finished-" + checks));
+            store.Preferences.CopyDictationToClipboard = false;
+            var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+            ClipboardLease.NextReady = null;
+            int collapsed = 0; bool selected = false;
+            var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+            var result = await pipeline.Deliver(payload with { Text = finished, Rtf = null }, 3, target, IntPtr.Zero, (_, _) => {}, default,
+                new LiveTyping(_ => (LiveFinal.Replace, null), () => true, () => (LiveCancel.Removed, null),
+                    () => { collapsed++; selected = false; return true; },
+                    () => { selected = true; return new OwnedWords(0, shown); }));
+            Check(result.Prompt == null && result.Status.StartsWith("Inserted"), "finished residue/nbsp no card");
+            Check(target.Next!.Types == 0 && target.Next.Value == shown, "finished residue/nbsp no retype");
+            Check(collapsed == 1 && !selected, "successful no-op ends owned selection");
+        }
+        foreach (bool canceled in new[] { false, true }) {
+            var store = new StateStore(Path.Combine(root, "selection-end-" + canceled));
+            var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+            var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+            var target = new InsertionTarget("live words") { Changed = true };
+            int collapsed = 0;
+            try {
+                await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default,
+                    new LiveTyping(_ => (LiveFinal.Replace, null), () => true, () => (LiveCancel.Removed, null),
+                        () => { collapsed++; return true; },
+                        () => canceled ? throw new OperationCanceledException() : new OwnedWords(0, "live words")));
+                Check(!canceled, "cancellation propagated");
+            } catch (OperationCanceledException) { Check(canceled, "cancellation propagated"); }
+            Check(collapsed == 1, "refusal/cancellation ends owned selection");
+        }
         Console.WriteLine($"delivery: {checks} production path checks passed");
     }
 }
@@ -63,7 +97,8 @@ namespace PFlow.Windows {
         internal static Action<bool>? Landing { get; set; }
         internal const string SavedToHistory = "Saved to History", Unreachable = "Unreachable", Unconfirmed = "Unconfirmed", PlainOnly = "Inserted as plain text";
         internal static bool WentInUnchecked(string status) => false;
-        internal InsertionTarget Capture() => Next = new(Value) { Changed = Changed };
+        internal InsertionTarget Capture() => Next = new(Value) { Changed = Changed, emptyEditor = emptyEditor, emptyEditorRead = emptyEditorRead };
+        internal void BeganEmpty() { emptyEditor = new EditorPlaceholder.Start(null); emptyEditorRead = true; }
         bool SameWindow(InsertionTarget other) => true;
         void Validate() { if (Changed || own?.Mismatch(Value, start, length) != null) throw new InvalidOperationException("Field changed"); }
         void Ready(bool keys) => Validate();

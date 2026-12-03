@@ -26,8 +26,18 @@ and one notice; finishing a take no longer opens Settings for a model download.
   replacement, stale default and missing-model status each produced their expected failure.
 - Release app and native test harness cross-compile on Linux.
 
+## Round 2
+
+- Production ReadBack.Shows compares both finished and existing words, including empty-editor
+  residue and browser no-break spaces; 58 delivery checks pass through production delivery.
+- Production Deliver ends owned selection in finally on success, refusal and cancellation.
+- Ordinary-opening fixtures include General notes; write-as and format-as cannot pass vacuously.
+- Three mutants RED: normalized comparison, selection collapse, restored write/format-as commands.
+- Full Core and pipeline suites pass; GPU57 carried forward on unchanged code.
+
 ## NOT RUN
 
+- Round 2 native browser execution: SSH to utm-windows timed out; no live-take browser check.
 - Round 1 native execution: VM SSH returned No route to host; prior native results below
   carry only for unchanged code. Current native tests cross-compile; no current native run.
 - Interactive Chrome/Edge Gmail, Docs and Chat style fields, including clicks, typing,
