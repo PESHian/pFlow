@@ -81,8 +81,8 @@ struct USSpellingAudioTests {
                 func counts(_ text: String, _ words: [String]) -> Int {
                     text.lowercased().split { !$0.isLetter }.filter { words.contains(String($0)) }.count
                 }
-                let us = ["color", "center", "gray", "organize", "license", "traveled", "favorite", "neighbor"]
-                let uk = ["colour", "centre", "grey", "organise", "licence", "travelled", "favourite", "neighbour"]
+                let us = Array(Set(USSpelling.rules.pairs.values))
+                let uk = Array(USSpelling.rules.pairs.keys)
                 rows.append(["engine": engine, "raw": raw, "finished": finished,
                     "rawUS": counts(raw, us), "rawUK": counts(raw, uk), "finishedUS": counts(finished, us), "finishedUK": counts(finished, uk)])
                 #expect(counts(finished, uk) == 0)
