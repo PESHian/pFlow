@@ -17,7 +17,7 @@ internal static class DeliveryChecks
             store.Preferences.Templates.Add(template);
             store.Preferences.ActiveTemplateId = route == "saved" ? template.Id : null;
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
-            var payload = await pipeline.Shape(route == "spoken" ? "Use Spoken layout. Harbor lights." : "Harbor lights.", root, (_, _) => {}, default);
+            var payload = await pipeline.Shape(route == "spoken" ? "Template Spoken layout. Harbor lights." : "Harbor lights.", root, (_, _) => {}, default);
             Check(payload.Text == (route == "none" ? "Harbor lights." : template.Name + "\nHarbor lights."), route + " actual preparation");
             var target = new InsertionTarget("harbor lights");
             ClipboardLease.NextReady = ready ? new ClipboardLease() : null; ClipboardLease.NewReads = 0; ClipboardLease.Used = null;

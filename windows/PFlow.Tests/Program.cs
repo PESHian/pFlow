@@ -121,7 +121,7 @@ void TemplateCatalogChecks()
     var general = fresh.Templates.Single();
     Check("General notes offers every template option", general.Name == "General notes" && general.Title == "Notes" && general.HeadingStyle == "uppercase" && general.BoldHeadings == true && general.MissingText == "None mentioned." && general.Instructions.Contains("Do not add facts or advice.") && general.Sections.Count == 4 && general.Sections.All(s => s.Instructions.Length > 0) && general.Sections[0].Summarize && general.Sections[1].Bullets && general.Sections[2].IncludeFullDictation == true && general.Sections[3].Bullets);
     foreach (string phrase in new[] { "General notes", "notes layout", "general notes template" })
-        Check("General notes voice phrase selects the example", TemplateCommand.Parse("Use " + phrase + ". Fictional Morgan will inspect the bicycle Friday.", fresh.Templates) is { } command && command.Template.Id == general.Id && command.Text == "Fictional Morgan will inspect the bicycle Friday.");
+        Check("General notes voice phrase after Use stays narration", TemplateCommand.Parse("Use " + phrase + ". Fictional Morgan will inspect the bicycle Friday.", fresh.Templates) == null);
     const string fictional = "Fictional Morgan will inspect the bicycle Friday. The rear light is loose.";
     var formatted = RichText.RenderSections(fictional, general, ["A bicycle needs inspection.", "• The rear light is loose.", "", "• Morgan will inspect it Friday."]);
     Check("fictional General notes report keeps all details and styled headings", formatted.Text == "Notes\n\nSUMMARY\nA bicycle needs inspection.\n\nKEY POINTS\n• The rear light is loose.\n\nDETAILS\n" + fictional + "\n\nNEXT STEPS\n• Morgan will inspect it Friday." && formatted.Rtf!.Contains(@"\b SUMMARY\b0"));
@@ -424,10 +424,10 @@ Check("long Unicode insertion preserves prefix and suffix", original.Inserted(lo
 string directory = Path.Combine(Path.GetTempPath(), "pflow-fictional-" + Guid.NewGuid());
 Check("observed insertion normalizes line endings only", TextProcessing.SameText("李\r\n\r\n123", "李\n\n123") && !TextProcessing.SameText("李\n123", "李\n124"));
 var catalog = DictationTemplate.LegacyExamples();
-Check("spoken template command", TemplateCommand.Parse("Use initial report. I arrived at 14:30.", catalog)?.Text == "I arrived at 14:30.");
+Check("spoken template command", TemplateCommand.Parse("Use initial report. I arrived at 14:30.", catalog) == null);
 Check("report mention inside narrative is not a command", TemplateCommand.Parse("I read a police report yesterday.", catalog) == null);
-Check("template command preserves signed number", TemplateCommand.Parse("Use police report. -12 degrees.", catalog)?.Text == "-12 degrees.");
-Check("template command preserves decimal", TemplateCommand.Parse("Use police report. .5 liters.", catalog)?.Text == ".5 liters.");
+Check("template command preserves signed number", TemplateCommand.Parse("Template police report. -12 degrees.", catalog)?.Text == "-12 degrees.");
+Check("template command preserves decimal", TemplateCommand.Parse("Template police report. .5 liters.", catalog)?.Text == ".5 liters.");
 try {
     var store = new StateStore(directory);
     Check("clipboard defaults off", !store.Preferences.CopyDictationToClipboard);

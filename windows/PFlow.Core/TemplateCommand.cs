@@ -8,22 +8,8 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
     public static TemplateCommand? Parse(string source, IEnumerable<DictationTemplate> templates)
     {
         var catalog = templates.ToList();
-        if (Regex.IsMatch(source, @"^\s*(?:template|templar|templet)(?![\p{L}\p{N}_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return ParseTemplate(source, catalog);
-        var matches = new List<(DictationTemplate Template, int End, bool Exact)>();
-        foreach (var template in catalog) foreach (var alias in new[] { template.Name }.Concat(template.VoiceTriggers ?? []).Distinct(StringComparer.OrdinalIgnoreCase)) {
-            string phrase = string.Join(@"[\s\-\u2011\u2013\u2014]+", Regex.Split(alias.Trim(), @"[\s\-\u2011\u2013\u2014]+").Select(Regex.Escape));
-            if (phrase.Length == 0) continue;
-            string pattern = @"^\s*use\s+" + phrase + @"(?![\p{L}\p{N}_])(?=\s*(?:[!?…]|\.(?!\d)|$))";
-            var match = Regex.Match(source, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            if (match.Success) matches.Add((template, match.Length, alias == template.Name));
-        }
-        if (matches.Count == 0) return null;
-        int end = matches.Max(x => x.End); var best = matches.Where(x => x.End == end).ToList();
-        if (best.Any(x => x.Exact)) best = best.Where(x => x.Exact).ToList();
-        if (best.Select(x => x.Template.Id).Distinct().Count() != 1) return null;
-        string text = source[end..].Trim();
-        text = text.TrimStart(".!?…".ToCharArray()).TrimStart();
-        return new(best[0].Template, text);
+        if (Regex.IsMatch(source, @"^\s*(?:template|templar|templet)(?![\p{L}\p{N}_'\u2019])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return ParseTemplate(source, catalog);
+        return null;
     }
     static string[] Words(string value) => Regex.Matches(value.ToLowerInvariant(), @"[\p{L}\p{N}]+").Select(m => m.Value).ToArray();
     static bool Same(string a, string b) {
@@ -36,8 +22,8 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
 
     static TemplateCommand? ParseTemplate(string source, List<DictationTemplate> templates)
     {
-        int start = Regex.Match(source, @"^\s*(?:template|templar|templet)(?![\p{L}\p{N}_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Length;
-        // The explicit Template command uses names only; Use commands also accept voice triggers.
+        int start = Regex.Match(source, @"^\s*(?:template|templar|templet)(?![\p{L}\p{N}_'\u2019])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Length;
+        // The explicit Template command uses names only.
         var names = templates.Select(t => new[] { t.Name }.Concat(t.Name.Equals("General notes", StringComparison.OrdinalIgnoreCase) ? new[] { "notes" } : Array.Empty<string>()).Select(Words).ToArray()).ToArray();
         var vocab = names.Select(ns => {
             var words = new List<string>();
@@ -66,7 +52,7 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
             if (adds) { said.Add(word); end = previous; }
             else if (said.Count > 0 || !new[] { "a", "an", "the", "my", "our" }.Contains(word)) break;
         }
-        if (said.Count == 0) return null;
+        if (said.Count == 0 || said.All(w => new[] { "a", "an", "the", "my", "our", "of" }.Contains(w))) return null;
         var ranked = templates.Select((t, i) => new {
             Template = t, Score = vocab[i].Count(k => said.Any(w => Same(w, k))),
             Exact = names[i].Any(n => Covers(said, n)) ? 1 : 0,

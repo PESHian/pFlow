@@ -49,9 +49,11 @@ try {
         var store = new StateStore(Path.Combine(root, "ordinary-" + updated));
         store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
         foreach (string name in new[] { "Notes", "Report", "Email" }) store.Preferences.Templates.Add(new() { Name = name });
+        store.Preferences.Templates.Add(new() { Name = "Use of force report", VoiceTriggers = ["force"] });
+        store.Preferences.Templates.Add(new() { Name = "Sam's notes" });
         store.SavePreferences(); if (updated) store = new StateStore(store.DirectoryPath);
         var model = new LocalTextModel(); var pipeline = new DictationPipeline(store, new Whisper(), model);
-        foreach (string source in new[] { "Use the notes from Monday to call Sam.", "This is a report on the roof.", "Write this as an email to Sam about the roof.", "Use notes from Tuesday.", "Please format this as a report about rain.", "This is an email from Sam." }) {
+        foreach (string source in new[] { "Use General notes. Call Sam about the roof.", "Use force. Call Sam about the roof.", "Template of the month goes to Sam.", "Template's notes are in the drawer.", "Use the notes from Monday to call Sam.", "This is a report on the roof.", "Write this as an email to Sam about the roof.", "Use notes from Tuesday.", "Please format this as a report about rain.", "This is an email from Sam." }) {
             var result = await pipeline.Shape(source, root, (_, detail) => { if (detail == "Formatting") throw new Exception("Unexpected formatting"); }, default);
             if (result.Text != source || result.Rtf != null || result.ReportUnavailable || result.TemplateNeedsDownload || model.ReportCalls != 0 || InsertionLog.Last != "take template: none") throw new Exception("Ordinary narration selected template");
             routingChecks++;
@@ -59,7 +61,7 @@ try {
         store.Preferences.ActiveTemplateId = store.Preferences.Templates[0].Id;
         var saved = await pipeline.Shape("Call Sam about the roof.", root, (_, _) => {}, default);
         if (model.ReportCalls != 1 || saved.Rtf == null || InsertionLog.Last != "take template: saved default") throw new Exception("Saved default lost");
-        var spoken = await pipeline.Shape("Use General notes. Call Sam about the roof.", root, (_, _) => {}, default);
+        var spoken = await pipeline.Shape("Template General notes. Call Sam about the roof.", root, (_, _) => {}, default);
         if (model.ReportCalls != 2 || InsertionLog.Last != "take template: spoken command") throw new Exception("Spoken choice lost");
         routingChecks += 2;
         store.Preferences.ActiveTemplateId = Guid.NewGuid(); store.SavePreferences(); store = new StateStore(store.DirectoryPath);
