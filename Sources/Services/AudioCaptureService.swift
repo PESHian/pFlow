@@ -47,7 +47,7 @@ final class AudioCaptureService {
         engine = AVAudioEngine()
         observeGraph()
         var swiftFailure: Error?
-        let exception = PFlowRunCatchingExceptions { [self] in
+        let exception = AudioExceptionBoundary.run { [self] in
             let input = engine.inputNode
             input.removeTap(onBus: 0)
             let current = input.outputFormat(forBus: 0)

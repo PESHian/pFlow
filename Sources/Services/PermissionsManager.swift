@@ -245,23 +245,21 @@ final class PermissionsManager {
     /// Runs off the main actor: a press of Grant during a take must not
     /// stop the waveform or the live words while tccutil finishes.
     private static func resetOwnAccessibilityRow() async -> Bool {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return false }
-        return await Task.detached(priority: .userInitiated) {
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-            task.arguments = ["reset", "Accessibility", bundleID]
-            do {
-                try task.run()
-                task.waitUntilExit()
-                if task.terminationStatus != 0 {
-                    NSLog("pFlow: tccutil reset exited \(task.terminationStatus)")
-                }
-                return task.terminationStatus == 0
-            } catch {
-                NSLog("pFlow: tccutil reset failed: \(error.localizedDescription)")
-                return false
+        guard let identifier = Bundle.main.bundleIdentifier else { return false }
+        let outcome = await Task.detached(priority: .userInitiated) { () -> Result<Int32, Error> in
+            Result {
+                let command = try Process.run(URL(fileURLWithPath: "/usr/bin/tccutil"),
+                                              arguments: ["reset", "Accessibility", identifier])
+                command.waitUntilExit()
+                return command.terminationStatus
             }
         }.value
+        switch outcome {
+        case .success(0): return true
+        case .success(let status): NSLog("pFlow: tccutil reset exited \(status)")
+        case .failure(let failure): NSLog("pFlow: tccutil reset failed: \(failure.localizedDescription)")
+        }
+        return false
     }
 
     private static func promptForAccessibility() {

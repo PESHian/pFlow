@@ -13,14 +13,10 @@ struct InputMethodSetupRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: Theme.s3) {
-            ZStack {
-                RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
-                    .fill(Theme.surface)
-                    .frame(width: 36, height: 36)
-                Image(systemName: "keyboard")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.primary)
-            }
+            Image(systemName: "keyboard")
+                .peshText(15, .medium)
+                .frame(width: 36, height: 36)
+                .modifier(PeshSurface(radius: Theme.radiusSmall, borderWidth: 0))
             VStack(alignment: .leading, spacing: 2) {
                 Text(Self.title).font(.system(size: 13, weight: .semibold))
                 Text(enabled ? Self.doneDetail : Self.steps)
@@ -40,11 +36,7 @@ struct InputMethodSetupRow: View {
             }
         }
         .padding(Theme.s3)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                .strokeBorder(Theme.hairline, lineWidth: 1)
-        )
+        .modifier(PeshSurface())
         // Checked only while the row is on screen.
         .onReceive(timer) { _ in
             let now = InputMethodInstall.enabled

@@ -6,26 +6,26 @@ protocol SoundPlaying {
 }
 
 final class SystemSoundPlayer: SoundPlaying {
-    /// Evaluated at call time so the setting can be toggled live.
+    enum Cue: String { case start, stop }
     var enabled: () -> Bool = { true }
+    private let play: (Cue) -> Void
 
-    // Original, softly enveloped 90 ms cues, preloaded once and played asynchronously.
-    private let start = Bundle.main.url(forResource: "dictation-start", withExtension: "wav")
-        .flatMap { NSSound(contentsOf: $0, byReference: false) }
-    private let stop = Bundle.main.url(forResource: "dictation-stop", withExtension: "wav")
-        .flatMap { NSSound(contentsOf: $0, byReference: false) }
-
-    func playStart() {
-        guard enabled() else { return }
-        start?.volume = 0.18
-        start?.stop()
-        start?.play()
+    init(play: ((Cue) -> Void)? = nil) {
+        if let play { self.play = play; return }
+        let loaded: [Cue: NSSound] = [Cue.start, .stop].reduce(into: [:]) { sounds, cue in
+            guard let url = Bundle.main.url(forResource: "dictation-" + cue.rawValue, withExtension: "wav"),
+                  let sound = NSSound(contentsOf: url, byReference: false) else { return }
+            sounds[cue] = sound
+        }
+        self.play = { cue in
+            guard let sound = loaded[cue] else { return }
+            sound.volume = 0.18
+            sound.stop()
+            sound.play()
+        }
     }
 
-    func playStop() {
-        guard enabled() else { return }
-        stop?.volume = 0.18
-        stop?.stop()
-        stop?.play()
-    }
+    private func emit(_ cue: Cue) { if enabled() { play(cue) } }
+    func playStart() { emit(.start) }
+    func playStop() { emit(.stop) }
 }

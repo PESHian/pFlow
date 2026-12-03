@@ -35,12 +35,21 @@ final class RecordingCoordinator {
     static let cleanupLimit: Duration = .seconds(60)
     private(set) var lastOutcome: InjectionOutcome?
 
-    private let session: DictationSessioning
-    private let injector: TextInjecting
-    private let history: HistoryStoring
-    private let hud: HUDControlling
-    private let sounds: SoundPlaying
-    private let cleaner: TranscriptCleaning
+    private struct Services {
+        let session: DictationSessioning
+        let injector: TextInjecting
+        let history: HistoryStoring
+        let hud: HUDControlling
+        let sounds: SoundPlaying
+        let cleaner: TranscriptCleaning
+    }
+    private let services: Services
+    private var session: DictationSessioning { services.session }
+    private var injector: TextInjecting { services.injector }
+    private var history: HistoryStoring { services.history }
+    private var hud: HUDControlling { services.hud }
+    private var sounds: SoundPlaying { services.sounds }
+    private var cleaner: TranscriptCleaning { services.cleaner }
     private let cleanupEnabled: () -> Bool
     private let vocabulary: () -> [String]
     private let replacements: () -> [DictionaryReplacement]
@@ -330,12 +339,8 @@ final class RecordingCoordinator {
         typingRetryDeadline: TimeInterval = 2,
         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
-        self.session = session
-        self.injector = injector
-        self.history = history
-        self.hud = hud
-        self.sounds = sounds
-        self.cleaner = cleaner
+        services = Services(session: session, injector: injector, history: history,
+                            hud: hud, sounds: sounds, cleaner: cleaner)
         self.cleanupEnabled = cleanupEnabled
         self.vocabulary = vocabulary
         self.replacements = replacements
@@ -349,26 +354,43 @@ final class RecordingCoordinator {
         self.typingRetryEvery = typingRetryEvery
         self.typingRetryDeadline = typingRetryDeadline
 
-        session.onLevel = { [weak self] level in self?.hud.setLevel(level) }
-        session.onTranscript = { [weak self] update in self?.receive(update) }
+        connectSessionAndCard()
+    }
+
+    private func connectSessionAndCard() {
+        session.onLevel = { [weak self] in self?.hud.setLevel($0) }
+        session.onTranscript = { [weak self] in self?.receive($0) }
         session.onLiveStopped = { [weak self] in self?.liveStopped() }
         session.onMicrophoneLost = { [weak self] in self?.microphoneStopped() }
+        hud.setActions(onConfirm: { [weak self] in self?.schedule(.confirm) },
+                       onCancel: { [weak self] in self?.schedule(.discard) })
+    }
 
-        hud.setActions(
-            onConfirm: { [weak self] in Task { await self?.toggle() } },
-            onCancel: { [weak self] in Task { await self?.cancel() } }
-        )
+    private enum CardAction { case confirm, discard }
+
+    private func schedule(_ action: CardAction) {
+        Task { [weak self] in
+            switch action {
+            case .confirm: await self?.toggle()
+            case .discard: await self?.cancel()
+            }
+        }
+    }
+
+    private func finishCapture(discard: Bool) {
+        disarmCancel()
+        stopAwaitingTyping()
+        if discard { transcript.cancel() }
+        state = .transcribing
+        sounds.playStop()
+        if discard { hideAfterLiveTyping() }
+        else { hud.setPhase(.transcribing) }
+        pauseCapture(true)
     }
 
     func cancel() async {
-        guard state == .recording else { return }
-        disarmCancel()
-        stopAwaitingTyping()
-        transcript.cancel()
-        state = .transcribing
-        sounds.playStop()
-        hideAfterLiveTyping()
-        pauseCapture(true)
+        if state != .recording { return }
+        finishCapture(discard: true)
         await startTask?.value
         startFailed = nil
         await session.cancel()
@@ -376,25 +398,34 @@ final class RecordingCoordinator {
         state = .idle
     }
 
-    // Two-step cancel: first press arms it, a second press within the window discards. Prevents a stray Escape (dismissing a menu, say) from destroying a dictation in progress.
     func handleEscape() {
-        if state == .transcribing, waitingOnModel { armStopWaiting(); return }
-        guard state == .recording else { return }
-
-        if cancelArmed {
+        switch state {
+        case .transcribing where waitingOnModel:
+            armStopWaiting()
+        case .recording where cancelArmed:
             disarmCancel()
-            Task { await cancel() }
-            return
+            schedule(.discard)
+        case .recording:
+            askBeforeDiscarding()
+        default: break
         }
+    }
 
+    private func askBeforeDiscarding() {
         cancelArmed = true
         hud.setPhase(.confirmCancel)
         cancelArmTask = Task { [weak self] in
-            try? await Task.sleep(for: self?.cancelArmWindow ?? .milliseconds(2500))
-            guard !Task.isCancelled, let self, self.cancelArmed else { return }
-            self.cancelArmed = false
-            if self.state == .recording { self.hud.setPhase(.listening) }
+            let window = self?.cancelArmWindow ?? .milliseconds(2500)
+            do { try await Task.sleep(for: window) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.cancelConfirmationExpired()
         }
+    }
+
+    private func cancelConfirmationExpired() {
+        guard cancelArmed else { return }
+        cancelArmed = false
+        if state == .recording { hud.setPhase(.listening) }
     }
 
     /// Escape while Apple Intelligence works on a take: the first press asks, a second one stops the
@@ -438,36 +469,25 @@ final class RecordingCoordinator {
     }
 
     private func disarmCancel() {
-        cancelArmTask?.cancel()
-        cancelArmTask = nil
+        let timer = cancelArmTask
         cancelArmed = false
+        cancelArmTask = nil
+        timer?.cancel()
     }
 
     func toggle() async {
-        switch state {
-        case .idle:
-            await startRecording()
-        case .recording:
-            await stopRecording()
-        case .transcribing, .inserting:
-            // Pressed while the last take is finished: a take starts once it is done (pressed again: none).
-            if startFailed == nil { pendingStart.toggle() }
+        if state == .idle {
+            begin()
+            await startTask?.value
+            return
         }
-    }
-
-    private func startRecording() async {
-        begin()
-        await startTask?.value
+        if state == .recording { await stopRecording(); return }
+        if startFailed == nil { pendingStart = !pendingStart }
     }
 
     private func stopRecording() async {
         let duration = startedAt.map { max(0, clock() - $0) }
-        disarmCancel()
-        stopAwaitingTyping()
-        state = .transcribing
-        sounds.playStop()
-        hud.setPhase(.transcribing)
-        pauseCapture(true)
+        finishCapture(discard: false)
         await startTask?.value
         startTask = nil
         if let failed = startFailed, failed == take {
