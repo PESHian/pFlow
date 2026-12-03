@@ -156,9 +156,6 @@ final class PermissionsManager {
         watch.follow(trusted: accessibility)
     }
 
-    /// Three signals, because none alone is dependable: the (undocumented)
-    /// system accessibility-change notification for latency, app activation
-    /// (Apple DTS's suggested mechanism), and a sparse poll as the backstop.
     func startObserving() {
         let privacy = DistributedNotificationCenter.default()
         let activation = NSWorkspace.shared.notificationCenter

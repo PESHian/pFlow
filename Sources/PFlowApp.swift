@@ -1,8 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Under the test harness, run a bare idle app so the full stack never boots —
-/// unit tests bring their own isolated model containers.
+/// Tests supply their own services; this entry point only hosts their run loop.
 @main
 enum PFlowMain {
     @MainActor
@@ -30,9 +29,8 @@ enum PFlowMain {
         }
         #endif
         if RuntimeMode.isTesting {
-            let app = NSApplication.shared
-            app.setActivationPolicy(.prohibited)
-            app.run()
+            NSApplication.shared.setActivationPolicy(.prohibited)
+            NSApplication.shared.run()
         } else {
             do { try LegacyIdentity.run() }
             catch {
@@ -142,8 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppState.shared.launchAtLogin.refresh()
     }
 
-    /// PFlow has no default window, so opening it from the Dock or Finder would
-    /// otherwise look like nothing happened.
+    /// Finder and Dock reopen requests show the appropriate pFlow window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         AppState.shared.presentMainWindow()
         return true

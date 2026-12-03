@@ -1,7 +1,6 @@
 import Foundation
 import SwiftData
 
-/// Behind a protocol so the coordinator can be unit-tested with a fake.
 @MainActor
 protocol HistoryStoring: AnyObject {
     func save(text: String, duration: Double?, device: String?, spokenWordCount: Int?, applicationName: String?, applicationBundleID: String?)

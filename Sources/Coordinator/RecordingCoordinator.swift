@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 
-// System dependencies are injected as protocols so this logic can be unit-tested with fakes.
 @MainActor
 @Observable
 final class RecordingCoordinator {
@@ -445,14 +444,19 @@ final class RecordingCoordinator {
             ReasonLog.note("escape twice while Apple Intelligence works: it stops, every word is kept")
             return
         }
-        cancelArmed = true
         hud.setPhase(.confirmStop)
+        cancelArmed = true
+        let window = cancelArmWindow
         cancelArmTask = Task { [weak self] in
-            try? await Task.sleep(for: self?.cancelArmWindow ?? .milliseconds(2500))
-            guard !Task.isCancelled, let self, self.cancelArmed else { return }
-            self.cancelArmed = false
-            if self.state == .transcribing, self.waitingOnModel { self.hud.setPhase(.cleaning) }
+            do { try await Task.sleep(for: window) } catch { return }
+            self?.expireStopConfirmation()
         }
+    }
+
+    private func expireStopConfirmation() {
+        guard cancelArmed else { return }
+        disarmCancel()
+        if waitingOnModel && state == .transcribing { hud.setPhase(.cleaning) }
     }
 
     private func lastTakeDone(quiet: Bool) {
@@ -542,7 +546,6 @@ final class RecordingCoordinator {
                 return
             }
 
-            // Deterministic passes first: instant, on device, no model needed.
             text = FillerRemoval.strip(text)
             let terms = vocabulary()
             let rules = replacements()
@@ -554,7 +557,6 @@ final class RecordingCoordinator {
                 text = DictionaryCorrection.correctFirstLetterMisses(in: text, terms: learned, excluding: rules.map(\.heard))
             }
 
-            // Removing fillers can empty a transcript that was only "um uh".
             guard !text.isEmpty else {
                 hideAfterLiveTyping()
                 state = .idle

@@ -40,7 +40,6 @@ final class HUDController: HUDControlling {
         model.onGrantAccessibility = action
     }
 
-    // Fast attack so speech registers immediately, slower release so bars glide back instead of snapping to zero between words.
     private var smoothedLevel: Float = 0
 
     func setActions(onConfirm: @escaping () -> Void, onCancel: @escaping () -> Void) {
@@ -70,13 +69,15 @@ final class HUDController: HUDControlling {
         panel.reposition(avoidingCaret: true)
     }
 
-    // Built ahead of time: creating it on first use rendered an unlaid-out window for a frame — a flicker before "Listening" appeared.
+    private func makePanel() -> HUDPanel {
+        let created = HUDPanel(model: model, defaults: defaults)
+        created.alphaValue = 0
+        created.reposition()
+        return created
+    }
+
     func prepare() {
-        guard panel == nil else { return }
-        let panel = HUDPanel(model: model, defaults: defaults)
-        panel.alphaValue = 0
-        panel.reposition()
-        self.panel = panel
+        if panel == nil { panel = makePanel() }
     }
 
     func show(device: String?, livePreview: Bool) {
@@ -94,13 +95,14 @@ final class HUDController: HUDControlling {
         panel.reposition(avoidingCaret: livePreview)
         panel.orderFrontRegardless()
         keepOnActiveSpace()
-        guard let shown = self.panel else { return }
+        if let activePanel = self.panel { reveal(activePanel) }
+    }
 
-        // Short fade covers any residual first-frame layout settling.
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.12
-            shown.animator().alphaValue = 1
-        }
+    private func reveal(_ window: HUDPanel) {
+        NSAnimationContext.runAnimationGroup({ animation in
+            animation.duration = 0.12
+            window.animator().alphaValue = 1
+        }, completionHandler: nil)
     }
 
     /// The panel is built once and reused for days. macOS can stop keeping it on

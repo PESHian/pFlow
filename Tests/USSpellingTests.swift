@@ -81,16 +81,30 @@ struct USSpellingAudioTests {
                 func counts(_ text: String, _ words: [String]) -> Int {
                     text.lowercased().split { !$0.isLetter }.filter { words.contains(String($0)) }.count
                 }
-                let us = Array(Set(USSpelling.rules.pairs.values))
-                let uk = Array(USSpelling.rules.pairs.keys)
+                let us = Array(Set(USSpelling.rules!.pairs.values))
+                let uk = Array(USSpelling.rules!.pairs.keys)
                 rows.append(["engine": engine, "raw": raw, "finished": finished,
                     "rawUS": counts(raw, us), "rawUK": counts(raw, uk), "finishedUS": counts(finished, us), "finishedUK": counts(finished, uk)])
                 #expect(counts(finished, uk) == 0)
                 #expect(counts(finished, us) == 16)
             } catch {
-                rows.append(["engine": engine, "NOT RUN": String(describing: error)])
+                rows.append(["engine": engine, "FAILED": String(describing: error)])
+                Issue.record("Listener \(engine) failed: \(error)")
             }
         }
         try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys]).write(to: audio.deletingLastPathComponent().appending(path: "us-audio-results.json"))
+    }
+}
+
+extension USSpellingTests {
+    @Test func missingResourceLeavesListenerTextIntact() {
+        let recognition = "The colour catalogue is organised."
+        #expect(USSpelling.finish(recognition, language: "en-US", protected: [], rules: nil) == recognition)
+    }
+    @Test func listenerShapedUKTextActuallyConverts() {
+        let recognition = "We travelled to the centre. Please organise the colour licence records."
+        let final = USSpelling.finish(recognition, language: "en-US", protected: [])
+        #expect(final == "We traveled to the center. Please organize the color license records.")
+        #expect(final != recognition)
     }
 }

@@ -35,9 +35,9 @@ extension DictationSessioning {
 /// Where a take's audio comes from: the microphone in the app, a recording
 /// played in real time in timing runs.
 protocol AudioCapturing: AnyObject {
-    /// Called on the audio thread for each captured buffer.
+    /// Audio callbacks borrow these buffers on the capture thread.
     var onBuffer: ((AVAudioPCMBuffer) -> Void)? { get set }
-    /// Called on the audio thread with a normalized 0...1 level.
+    /// Capture-thread meter values use the closed interval from zero to one.
     var onLevel: ((Float) -> Void)? { get set }
     func start() throws
     func stop()
@@ -76,14 +76,9 @@ final class DictationSession: DictationSessioning {
         if paused { capture.pause() } else { try capture.resume() }
     }
 
-    /// The user's dictionary, read fresh at the start of each dictation so edits
-    /// take effect on the next press with no restart.
     var contextualStrings: () -> [String] = { [] }
     var selectedEngine: () -> TranscriptionEngine = { .apple }
 
-    /// The locale the on-device transcriber will actually run, resolved from the
-    /// user's locale. `.unsupported` means no on-device model covers it. We stop
-    /// there rather than fall back to anything that would leave the device.
     enum Resolution {
         case supported(Locale)
         case unsupported

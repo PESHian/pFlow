@@ -4,40 +4,6 @@ import Testing
 struct FillerRemovalTests {
     private func strip(_ text: String) -> String { FillerRemoval.strip(text) }
 
-    @Test func removesLeadingFillerAndCapitalizes() {
-        #expect(strip("um so I think") == "So I think")
-    }
-
-    @Test func removesMidSentenceFiller() {
-        #expect(strip("I think um we should go") == "I think we should go")
-    }
-
-    @Test func removesFillerWithCommas() {
-        #expect(strip("so, um, yeah") == "So, yeah")
-    }
-
-    @Test func removesSeveralDifferentFillers() {
-        #expect(strip("uh hello uhh there hmm") == "Hello there")
-    }
-
-    @Test func isCaseInsensitive() {
-        #expect(strip("Um okay UH sure") == "Okay sure")
-    }
-
-    @Test func leavesRealWordsThatContainFillerLetters() {
-        // "human" contains "um", "summary" contains "umm" — both must survive, and
-        // with no filler removed the text is returned untouched (not re-capitalized).
-        #expect(strip("the human summary") == "the human summary")
-    }
-
-    @Test func capitalizesAfterSentenceEnd() {
-        #expect(strip("yeah. um okay") == "Yeah. Okay")
-    }
-
-    @Test func doesNotLowercaseExistingCapitals() {
-        #expect(strip("um I met Anna today") == "I met Anna today")
-    }
-
     /// A unit after a number is never a filler: dropping it silently changes the number (hunt H1).
     @Test func keepsUnitsAfterNumbers() {
         #expect(strip("the bolt is 10 mm long") == "the bolt is 10 mm long")
@@ -61,7 +27,13 @@ struct FillerRemovalTests {
         #expect(strip("hmm, um, ready? uh, yes!") == "Ready? Yes!")
     }
 
-    @Test func allFillerBecomesEmpty() {
-        #expect(strip("um uh hmm") == "")
+}
+
+extension FillerRemovalTests {
+    @Test func hesitationBoundariesAndEmptyResult() {
+        let cases = [("uh, send um the file", "Send the file"),
+                     ("umm hmm uh", ""), ("human summer humming", "human summer humming"),
+                     ("UM, I use HTTP", "I use HTTP"), ("ready. uh send it", "Ready. Send it")]
+        for (speech, edited) in cases { #expect(FillerRemoval.strip(speech) == edited) }
     }
 }

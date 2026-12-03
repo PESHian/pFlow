@@ -445,32 +445,22 @@ struct SettingsContent: View {
         }
     }
 
-    // Shown only when something is missing. Tapping it reopens onboarding, which
-    // is where permissions are actually granted, so Settings stays uncluttered
-    // once everything is in place.
     private var permissionsBanner: some View {
         Button(action: model.reviewPermissions) {
-            HStack(spacing: Theme.s3) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .peshText(15)
-                    .foregroundStyle(Self.warning)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Some permissions are missing")
-                        .peshText(13, .medium)
-                    Text("pFlow needs them to hear you and paste into other apps. Review permissions.")
-                        .peshText(12).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .peshText(11, .semibold)
-                    .foregroundStyle(.tertiary)
+            SettingsDetailRow(title: "Some permissions are missing",
+                detail: "pFlow needs them to hear you and paste into other apps. Review permissions.") {
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
             }
+            .overlay(alignment: .leading) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Self.warning)
+                    .offset(x: -20)
+            }
+            .padding(.leading, 24)
             .padding(Theme.s4)
-            .frame(maxWidth: .infinity, alignment: .leading)
             .modifier(PeshSurface(fill: Self.warning.opacity(0.08), border: Self.warning.opacity(0.35)))
             .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        }.buttonStyle(.plain)
     }
 
     private static let warning = Color(red: 0.95, green: 0.64, blue: 0.16)
@@ -519,8 +509,6 @@ struct SettingsLinkRow: View {
     }
 }
 
-/// Label on the left, switch hard-right. Using `Toggle`'s own label would let
-/// each row's text width push its switch to a different x, leaving the column ragged.
 struct SettingsToggleRow: View {
     let title: String
     let subtitle: String
@@ -528,7 +516,9 @@ struct SettingsToggleRow: View {
 
     var body: some View {
         SettingsDetailRow(title: title, detail: subtitle) {
-            Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.peshSwitch)
+            Toggle(isOn: $isOn) { EmptyView() }
+                .toggleStyle(.peshSwitch)
+                .accessibilityLabel(title)
         }
     }
 }

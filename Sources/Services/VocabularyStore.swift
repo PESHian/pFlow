@@ -7,10 +7,6 @@ struct DictionaryReplacement: Codable, Equatable, Identifiable {
     var replacement: String
 }
 
-/// The user's custom dictionary: names and words the transcriber should lean
-/// toward. Fed to the recognizer as contextual strings at the start of each
-/// dictation, never used to blindly replace text. Persisted as a small JSON
-/// array so it survives launches without pulling in a database.
 @MainActor
 @Observable
 final class VocabularyStore {

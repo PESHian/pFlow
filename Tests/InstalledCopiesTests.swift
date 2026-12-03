@@ -128,3 +128,15 @@ struct InstalledCopiesTests {
         #expect((registered, refreshed) == (2, 2), "login off or awaiting approval: nothing touched")
     }
 }
+
+extension InstalledCopiesTests {
+    @Test func permissionRestartExemptsOnlyItsExactParentAndBundle() {
+        let same = URL(fileURLWithPath: "/Applications/pFlow.app")
+        let different = URL(fileURLWithPath: "/tmp/pFlow.app")
+        let args = ["pFlow", "--pflow-restart-parent", "91"]
+        #expect(InstalledCopies.isRestartParent(pid: 91, bundle: same, currentBundle: same, arguments: args))
+        #expect(!InstalledCopies.isRestartParent(pid: 92, bundle: same, currentBundle: same, arguments: args))
+        #expect(!InstalledCopies.isRestartParent(pid: 91, bundle: different, currentBundle: same, arguments: args))
+        #expect(!InstalledCopies.isRestartParent(pid: 91, bundle: same, currentBundle: same, arguments: ["--pflow-restart-parent"]))
+    }
+}

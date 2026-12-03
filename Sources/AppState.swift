@@ -81,13 +81,10 @@ final class AppState {
     }
 
     /// With this and `showInDock` both off, PFlow runs on the shortcut alone and puts
-    /// nothing on screen. Opening it again from Spotlight or Finder is the way back:
-    /// `applicationShouldHandleReopen` surfaces a window without launching a second copy.
     var showInMenuBar: Bool {
         didSet { savePreference(showInMenuBar, "showInMenuBar") }
     }
 
-    /// "system" follows the OS locale; otherwise a BCP-47 identifier.
     var dictationLanguage: String {
         didSet {
             savePreference(dictationLanguage, "dictationLanguage")
@@ -329,7 +326,7 @@ final class AppState {
         hud.setPhase(.restarting)
         Task {
             try? await Task.sleep(for: .milliseconds(900))
-            AppRelauncher.relaunch()
+            await AppRelauncher.relaunch { [weak self] in self?.hud.hide(after: 0) }
         }
     }
 

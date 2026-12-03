@@ -149,32 +149,46 @@ enum MacUpdateInstaller {
         try FileManager.default.copyItem(at: app, to: helper)
         try validate(helper, version)
     }
-    // Start the checked executable itself. Launch Services can still associate
-    // this path with the old bundle immediately after a replacement.
+    // The helper has no app run loop yet. Pump it until LaunchServices finishes.
+    private final class LaunchResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Result<Void, Error>?
+        func store(_ result: Result<Void, Error>) { lock.lock(); value = result; lock.unlock() }
+        func read() -> Result<Void, Error>? { lock.lock(); defer { lock.unlock() }; return value }
+    }
     static func launchAndVerify(_ app: URL) throws {
-        let child = Process()
-        child.executableURL = try executable(app)
-        child.standardOutput = FileHandle.nullDevice
-        child.standardError = FileHandle.nullDevice
-        try child.run()
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline {
-            guard child.isRunning else { throw UpdateError.failed }
-            if let running = NSRunningApplication(processIdentifier: child.processIdentifier),
-               running.bundleURL?.resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path {
-                let stable = Date().addingTimeInterval(2)
-                while Date() < stable {
-                    guard child.isRunning else { throw UpdateError.failed }
-                    Thread.sleep(forTimeInterval: 0.1)
-                }
-                return
-            }
-            Thread.sleep(forTimeInterval: 0.1)
+        let result = LaunchResult()
+        Task { @MainActor in
+            do { try await openCheckedApplication(app); result.store(.success(())) }
+            catch { result.store(.failure(error)) }
         }
-        // An unregistered process must not outlive a failed handoff.
-        kill(child.processIdentifier, SIGKILL)
-        child.waitUntilExit()
-        throw UpdateError.failed
+        while result.read() == nil { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+        try result.read()!.get()
+    }
+
+    @MainActor static func openCheckedApplication(_ app: URL, retiringPID: Int32? = nil) async throws {
+        _ = try executable(app)
+        let checkedURL = app.standardizedFileURL.resolvingSymlinksInPath()
+        let options = NSWorkspace.OpenConfiguration()
+        options.createsNewApplicationInstance = true
+        if let retiringPID { options.arguments = ["--pflow-restart-parent", String(retiringPID)] }
+        let launched: NSRunningApplication = try await withCheckedThrowingContinuation { continuation in
+            NSWorkspace.shared.openApplication(at: checkedURL, configuration: options) { application, error in
+                if let error { continuation.resume(throwing: error) }
+                else if let application { continuation.resume(returning: application) }
+                else { continuation.resume(throwing: UpdateError.failed) }
+            }
+        }
+        guard launched.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              launched.bundleURL?.standardizedFileURL.resolvingSymlinksInPath() == checkedURL else {
+            throw UpdateError.failed
+        }
+        // Keep this exact PID alive through startup before committing the handoff.
+        for _ in 0..<20 {
+            guard !launched.isTerminated, kill(launched.processIdentifier, 0) == 0 else { throw UpdateError.failed }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard !launched.isTerminated else { throw UpdateError.failed }
     }
     // The previous application is retained, including when launch fails.
     static func replace(source: URL, destination: URL, launch: () throws -> Void) throws {
@@ -220,7 +234,7 @@ enum MacUpdateInstaller {
             try? fm.removeItem(at: plan.source.deletingLastPathComponent())
             return 0
         } catch {
-            if let destination = restart, !NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow").contains(where: { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == destination }) { try? run("/usr/bin/open", ["-n", destination.path]) }
+            if let destination = restart, !NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow").contains(where: { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == destination }) { try? launchAndVerify(destination) }
             try? Data("Update failed. The previous application was kept.".utf8).write(to: job.appendingPathComponent("result"), options: .atomic)
             return 1
         }

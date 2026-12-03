@@ -6,16 +6,18 @@ enum USSpelling {
         let pairs: [String: String]
         let abbreviations: [String]
     }
-    static let rules: Rules = {
+    static let rules: Rules? = {
         guard let url = Bundle.main.url(forResource: "rules", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let rules = try? JSONDecoder().decode(Rules.self, from: data) else {
-            preconditionFailure("The shared US spelling rules are missing.")
+            NSLog("pFlow: US spelling rules unavailable; keeping the recognized text")
+            return nil
         }
         return rules
     }()
 
-    static func finish(_ text: String, language: String, protected phrases: [String]) -> String {
+    static func finish(_ text: String, language: String, protected phrases: [String], rules: Rules? = rules) -> String {
+        guard let rules else { return text }
         let language = language.lowercased().replacingOccurrences(of: "_", with: "-")
         guard language == "en" || language.hasPrefix("en-") else { return text }
         let source = text as NSString

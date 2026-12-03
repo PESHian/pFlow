@@ -161,7 +161,6 @@ struct RecordingHUDView: View {
         model.phase.recordsSpeech
     }
 
-    // Working states with no waveform, so a spinner shows they're still running.
     private var isProcessingPhase: Bool {
         model.phase.processesSpeech
     }

@@ -1,6 +1,5 @@
 import Foundation
 
-/// Deterministic first pass over a transcript using the user's dictionary.
 enum DictionaryCorrection {
     struct Candidate: Codable, Sendable {
         let id: Int
@@ -164,11 +163,7 @@ enum DictionaryCorrection {
             return (match.range, rule?.replacement ?? matched)
         }
     }
-    /// Replaces any word that differs from a learned term only in its first
-    /// letter, e.g. "nora" -> "Mora". A swapped first consonant is the
-    /// most common way dictation mangles a name, and requiring everything after
-    /// the first letter to match keeps this from touching unrelated words. Runs
-    /// on device with no model, so it costs nothing.
+    /// Repair an initial-letter recognition error only when the remaining letters match a saved term.
     static func correctFirstLetterMisses(in text: String, terms: [String], excluding phrases: [String] = []) -> String {
         let usable = terms.filter { $0.count >= 4 && !$0.contains(" ") }
         if usable.isEmpty { return text }

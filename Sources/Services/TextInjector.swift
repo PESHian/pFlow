@@ -69,7 +69,6 @@ enum InjectionOutcome: Equatable {
     case unconfirmed
     case leftOnClipboard
     case savedToHistory(InsertionBlock)
-    /// Another app holds Secure Event Input, which blocks synthetic keystrokes.
     case blockedBySecureInput(String?)
 }
 
@@ -77,8 +76,7 @@ enum InjectionOutcome: Equatable {
 protocol TextInjecting {
     var targetApplicationName: String? { get }
     var targetApplicationBundleID: String? { get }
-    /// Records which app to paste into. Called the moment recording starts,
-    /// before any PFlow UI appears, so the target can't be mistaken for our own HUD.
+    /// Remember the destination before showing pFlow controls.
     func captureTarget()
     func deliver(_ text: String) async -> InjectionOutcome
     func deliver(_ text: String, formatted: NSAttributedString?) async -> InjectionOutcome
@@ -1576,11 +1574,11 @@ enum PasteboardSnapshot {
     /// partial copy would come back without them, so the clipboard is not used at all then. Nil too
     /// when it changed while being read.
     private enum SnapshotError: Error { case missingRepresentation }
-    private static func contents(_ item: NSPasteboardItem) throws -> [NSPasteboard.PasteboardType: Data] {
-        try Dictionary(uniqueKeysWithValues: item.types.map { type in
+    static func contents(_ item: NSPasteboardItem) throws -> [NSPasteboard.PasteboardType: Data] {
+        try Dictionary(item.types.map { type in
             guard let bytes = item.data(forType: type) else { throw SnapshotError.missingRepresentation }
             return (type, bytes)
-        })
+        }, uniquingKeysWith: { _, latest in latest })
     }
     static func capture(_ pasteboard: NSPasteboard = .general) -> [[NSPasteboard.PasteboardType: Data]]? {
         let revision = pasteboard.changeCount

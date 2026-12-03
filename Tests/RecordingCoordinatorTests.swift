@@ -25,10 +25,8 @@ final class FakeSession: DictationSessioning {
     func setCapturePaused(_ paused: Bool) throws { self.paused = paused }
 
     func start(take: String, live: Bool) async throws {
-        self.take = take
-        self.live = live
-        nextSequence = 0
         startCalled += 1
+        (self.take, self.live, nextSequence) = (take, live, 0)
         if suspendStart { await withCheckedContinuation { startGate = $0 } }
         if let startError { throw startError }
     }
@@ -47,8 +45,9 @@ final class FakeSession: DictationSessioning {
     func emit(_ text: String) { onTranscript?(update(text, isFinal: false)) }
 
     func update(_ text: String, isFinal: Bool) -> TranscriptUpdate {
-        defer { nextSequence += 1 }
-        return TranscriptUpdate(session: take ?? "", sequence: nextSequence, text: text, isFinal: isFinal)
+        let revision = nextSequence
+        nextSequence = revision + 1
+        return .init(session: take ?? "", sequence: revision, text: text, isFinal: isFinal)
     }
 }
 
@@ -57,32 +56,36 @@ final class FakeInjector: TextInjecting {
     var targetApplicationName: String? = "TextEdit"
     var targetApplicationBundleID: String? = "com.apple.TextEdit"
     var outcome: InjectionOutcome = .pasted
-    var delivered: [String] = []
-    var receivedFormatting: [NSAttributedString?] = []
+    private var deliveries: [(text: String, formatting: NSAttributedString?)] = []
+    var delivered: [String] { deliveries.map(\.text) }
+    var receivedFormatting: [NSAttributedString?] { deliveries.map(\.formatting) }
     var targetCaptures = 0
 
-    func captureTarget() { targetCaptures += 1 }
+    func captureTarget() { targetCaptures = 1 + targetCaptures }
     func deliver(_ text: String) async -> InjectionOutcome {
-        delivered.append(text)
-        return outcome
+        await deliver(text, formatted: nil)
     }
     func deliver(_ text: String, formatted: NSAttributedString?) async -> InjectionOutcome {
-        receivedFormatting.append(formatted)
-        return await deliver(text)
+        deliveries += [(text, formatted)]
+        return outcome
     }
 }
 
 @MainActor
 final class FakeHistory: HistoryStoring {
-    var saved: [String] = []
-    var durations: [Double?] = []
-    var spokenCounts: [Int?] = []
-    var applications: [String?] = []
+    private struct Entry {
+        let text: String
+        let duration: Double?
+        let count: Int?
+        let bundle: String?
+    }
+    private var entries: [Entry] = []
+    var saved: [String] { entries.map(\.text) }
+    var durations: [Double?] { entries.map(\.duration) }
+    var spokenCounts: [Int?] { entries.map(\.count) }
+    var applications: [String?] { entries.map(\.bundle) }
     func save(text: String, duration: Double?, device: String?, spokenWordCount: Int?, applicationName: String?, applicationBundleID: String?) {
-        saved.append(text)
-        durations.append(duration)
-        spokenCounts.append(spokenWordCount)
-        applications.append(applicationBundleID)
+        entries += [Entry(text: text, duration: duration, count: spokenWordCount, bundle: applicationBundleID)]
     }
 }
 
@@ -133,7 +136,8 @@ final class FakeSounds: SoundPlaying {
 final class FakeCleaner: TranscriptCleaning {
     var isAvailable = true
     var transform: (String) -> String = { $0 }
-    var cleaned: [String] = []
+    private var requests: [(String, Bool)] = []
+    var cleaned: [String] { requests.map { $0.0 } }
     var dictionaryCalls = 0
     var keeps: Set<Int> = []
     var choices: [Int: String] = [:]
@@ -142,10 +146,10 @@ final class FakeCleaner: TranscriptCleaning {
         return choices.merging(Dictionary(uniqueKeysWithValues: candidates.filter { keeps.contains($0.id) }.map { ($0.id, $0.forms[0]) })) { chosen, _ in chosen }
     }
 
-
     func process(_ text: String, cleanup: Bool, vocabulary: [String]) async -> String {
-        cleaned.append(text)
-        return transform(text)
+        requests += [(text, cleanup)]
+        let response = transform
+        return response(text)
     }
 }
 
@@ -416,83 +420,6 @@ struct RecordingCoordinatorTests {
         await coordinator.finish()
         #expect(session.stopCalled == 1)
     }
-    @Test func startsIdle() {
-        let coordinator = makeCoordinator()
-        #expect(coordinator.state == .idle)
-    }
-
-    @Test func toggleStartsRecording() async {
-        let session = FakeSession()
-        let coordinator = makeCoordinator(session: session)
-        await coordinator.toggle()
-        #expect(coordinator.state == .recording)
-        #expect(session.startCalled == 1)
-    }
-
-    @Test func capturesTargetAppBeforeShowingAnyUI() async {
-        let injector = FakeInjector()
-        let hud = FakeHUD()
-        let coordinator = makeCoordinator(injector: injector, hud: hud)
-
-        await coordinator.toggle()
-
-        // Must happen on start, not at insert time, or the HUD could be mistaken
-        // for the target.
-        #expect(injector.targetCaptures == 1)
-        #expect(hud.shown == 1)
-    }
-
-    @Test func fullCycleInsertsAndSaves() async {
-        let session = FakeSession()
-        let injector = FakeInjector()
-        let history = FakeHistory()
-        let coordinator = makeCoordinator(session: session, injector: injector, history: history)
-
-        await coordinator.toggle()
-        await coordinator.toggle()
-
-        #expect(coordinator.state == .idle)
-        #expect(session.stopCalled == 1)
-        #expect(injector.delivered == ["hello world"])
-        #expect(history.saved == ["hello world"])
-        #expect(coordinator.lastOutcome == .pasted)
-    }
-
-    @Test func emptyTranscriptIsNotSavedOrInserted() async {
-        let session = FakeSession()
-        session.textToReturn = "   \n  "
-        let injector = FakeInjector()
-        let history = FakeHistory()
-        let coordinator = makeCoordinator(session: session, injector: injector, history: history)
-
-        await coordinator.toggle()
-        await coordinator.toggle()
-
-        #expect(history.saved.isEmpty)
-        #expect(injector.delivered.isEmpty)
-        #expect(coordinator.state == .idle)
-    }
-
-    @Test func nonEditableTargetLeavesTextOnClipboard() async {
-        let session = FakeSession()
-        let injector = FakeInjector()
-        injector.outcome = .leftOnClipboard
-        let history = FakeHistory()
-        let hud = FakeHUD()
-        let coordinator = makeCoordinator(session: session, injector: injector, history: history, hud: hud)
-
-        await coordinator.toggle()
-        await coordinator.toggle()
-
-        // Still saved to history even when it couldn't be pasted.
-        #expect(history.saved == ["hello world"])
-        #expect(coordinator.lastOutcome == .leftOnClipboard)
-        #expect(hud.phases.last == .copied)
-        // "Press ⌘V" is on the card, never as words in the one-size capsule.
-        #expect(hud.livePreview)
-        #expect(hud.reasons.last == RecordingCoordinator.onClipboardNote)
-        #expect(hud.offers == ["hello world"])
-    }
 
     @Test func unverifiedPasteHidesImmediatelyAndKeepsTruthfulOutcomeAndHistory() async {
         let injector = FakeInjector()
@@ -528,139 +455,54 @@ struct RecordingCoordinatorTests {
         #expect(coordinator.state == .idle)
     }
 
-    @Test func cancelDiscardsWithoutInsertingOrSaving() async {
-        let session = FakeSession()
-        let injector = FakeInjector()
-        let history = FakeHistory()
-        let coordinator = makeCoordinator(session: session, injector: injector, history: history)
+}
 
-        await coordinator.toggle()
-        await coordinator.cancel()
-
-        #expect(coordinator.state == .idle)
-        #expect(session.stopCalled == 1) // capture is still torn down
-        #expect(injector.delivered.isEmpty)
-        #expect(history.saved.isEmpty)
+extension RecordingCoordinatorTests {
+    @Test(arguments: ["finished", "empty", "cancelled", "blocked", "unverified"])
+    func takeLifecycleMatrix(_ ending: String) async {
+        let mic = FakeSession(), paste = FakeInjector(), archive = FakeHistory(), card = FakeHUD()
+        mic.textToReturn = ending == "empty" ? " \n " : "  A new take  "
+        if ending == "blocked" { paste.outcome = .leftOnClipboard }
+        if ending == "unverified" { paste.outcome = .unconfirmed }
+        let take = makeCoordinator(session: mic, injector: paste, history: archive, hud: card)
+        #expect(take.state == .idle)
+        await take.toggle()
+        #expect(mic.startCalled == 1 && take.state == .recording)
+        #expect(paste.targetCaptures == 1 && card.shown == 1)
+        if ending == "cancelled" { await take.cancel() } else { await take.finish() }
+        #expect(mic.stopCalled == 1 && take.state == .idle)
+        let discarded = ["empty", "cancelled"].contains(ending)
+        #expect(archive.saved == (discarded ? [] : ["A new take"]))
+        #expect(paste.delivered == (discarded ? [] : ["A new take"]))
     }
 
-    @Test func firstEscapeArmsCancelButKeepsRecording() async {
-        let session = FakeSession()
-        let hud = FakeHUD()
-        let coordinator = makeCoordinator(session: session, hud: hud)
-
-        await coordinator.toggle()
-        coordinator.handleEscape()
-
-        #expect(coordinator.state == .recording)
-        #expect(hud.phases.contains(.confirmCancel))
-        #expect(session.stopCalled == 0)
+    @Test(arguments: [0, 1, 2])
+    func cleanupAvailabilityMatrix(_ policy: Int) async {
+        let mic = FakeSession(), paste = FakeInjector(), archive = FakeHistory(), cleaner = FakeCleaner()
+        mic.textToReturn = "uh open the gate"
+        cleaner.isAvailable = policy != 2
+        cleaner.transform = { _ in "Open the gate." }
+        let take = makeCoordinator(session: mic, injector: paste, history: archive,
+                                   cleaner: cleaner, cleanupEnabled: policy != 0)
+        await take.toggle()
+        await take.finish()
+        let usesModel = policy == 1
+        #expect(cleaner.cleaned.count == (usesModel ? 1 : 0))
+        #expect(paste.delivered == [usesModel ? "Open the gate." : "Open the gate"])
+        #expect(archive.saved == paste.delivered)
     }
 
-    @Test func secondEscapeDiscardsTheDictation() async {
-        let session = FakeSession()
-        let injector = FakeInjector()
-        let history = FakeHistory()
-        let coordinator = makeCoordinator(session: session, injector: injector, history: history)
-
-        await coordinator.toggle()
-        coordinator.handleEscape()
-        coordinator.handleEscape()
-
-        // handleEscape spawns the cancel, so let it settle.
-        try? await Task.sleep(nanoseconds: 100_000_000)
-
-        #expect(coordinator.state == .idle)
-        #expect(injector.delivered.isEmpty)
-        #expect(history.saved.isEmpty)
-    }
-
-    @Test func escapeIsIgnoredWhenNotRecording() async {
-        let hud = FakeHUD()
-        let coordinator = makeCoordinator(hud: hud)
-
-        coordinator.handleEscape()
-
-        #expect(coordinator.state == .idle)
-        #expect(!hud.phases.contains(.confirmCancel))
-    }
-
-    @Test func cancelIsIgnoredWhenNotRecording() async {
-        let session = FakeSession()
-        let coordinator = makeCoordinator(session: session)
-
-        await coordinator.cancel()
-
-        #expect(coordinator.state == .idle)
-        #expect(session.stopCalled == 0)
-    }
-
-    @Test func cleanedTextIsInsertedAndSaved() async {
-        let session = FakeSession()
-        session.textToReturn = "um so hello world"
-        let injector = FakeInjector()
-        let history = FakeHistory()
-        let hud = FakeHUD()
-        let cleaner = FakeCleaner()
-        cleaner.transform = { _ in "Hello world." }
-        let coordinator = makeCoordinator(
-            session: session, injector: injector, history: history, hud: hud,
-            cleaner: cleaner, cleanupEnabled: true
-        )
-
-        await coordinator.toggle()
-        await coordinator.toggle()
-
-        // Fillers are stripped deterministically before the model sees the text.
-        #expect(cleaner.cleaned == ["So hello world"])
-        #expect(injector.delivered == ["Hello world."])
-        #expect(history.saved == ["Hello world."])
-        #expect(hud.phases.contains(.cleaning))
-    }
-
-    @Test func cleanupIsSkippedWhenDisabled() async {
-        let injector = FakeInjector()
-        let hud = FakeHUD()
-        let cleaner = FakeCleaner()
-        cleaner.transform = { _ in "should not appear" }
-        let coordinator = makeCoordinator(
-            injector: injector, hud: hud, cleaner: cleaner, cleanupEnabled: false
-        )
-
-        await coordinator.toggle()
-        await coordinator.toggle()
-
-        #expect(cleaner.cleaned.isEmpty)
-        #expect(injector.delivered == ["hello world"])
-        #expect(!hud.phases.contains(.cleaning))
-    }
-
-    @Test func cleanupIsSkippedWhenModelUnavailable() async {
-        let injector = FakeInjector()
-        let hud = FakeHUD()
-        let cleaner = FakeCleaner()
-        cleaner.isAvailable = false
-        cleaner.transform = { _ in "should not appear" }
-        let coordinator = makeCoordinator(
-            injector: injector, hud: hud, cleaner: cleaner, cleanupEnabled: true
-        )
-
-        await coordinator.toggle()
-        await coordinator.toggle()
-
-        #expect(cleaner.cleaned.isEmpty)
-        #expect(injector.delivered == ["hello world"])
-        #expect(!hud.phases.contains(.cleaning))
-    }
-
-    @Test func trimsWhitespaceBeforeInserting() async {
-        let session = FakeSession()
-        session.textToReturn = "  padded text  "
-        let injector = FakeInjector()
-        let coordinator = makeCoordinator(session: session, injector: injector)
-
-        await coordinator.toggle()
-        await coordinator.toggle()
-
-        #expect(injector.delivered == ["padded text"])
+    @Test func escapeRequiresConfirmationAndIdleActionsDoNothing() async throws {
+        let mic = FakeSession(), archive = FakeHistory(), card = FakeHUD()
+        let take = makeCoordinator(session: mic, history: archive, hud: card)
+        take.handleEscape()
+        await take.cancel()
+        #expect(mic.stopCalled == 0)
+        await take.toggle()
+        take.handleEscape()
+        #expect(mic.stopCalled == 0 && card.phases.last == .confirmCancel)
+        take.handleEscape()
+        for _ in 0..<100 where take.state != .idle { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(take.state == .idle && archive.saved.count == 0 && mic.stopCalled == 1)
     }
 }

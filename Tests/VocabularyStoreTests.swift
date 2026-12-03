@@ -41,24 +41,15 @@ final class VocabularyStoreTests {
         return made.defaults
     }
 
-    @Test func addsNewestFirstTrimsAndDedupes() {
-        let store = VocabularyStore(defaults: isolatedDefaults())
-        store.add("Mora")
-        store.add("  Anthropic  ")
-        store.add("mora") // case-insensitive duplicate, ignored
-        store.add("   ")      // blank, ignored
-        #expect(store.terms == ["Anthropic", "Mora"])
-    }
+}
 
-    @Test func removesAndPersistsAcrossReload() {
-        let defaults = isolatedDefaults()
-        let store = VocabularyStore(defaults: defaults)
-        store.add("Kubernetes")
-        store.add("kubectl")
-        store.remove("Kubernetes")
-        #expect(store.terms == ["kubectl"])
-
-        let reloaded = VocabularyStore(defaults: defaults)
-        #expect(reloaded.terms == ["kubectl"])
+extension VocabularyStoreTests {
+    @Test func learnedWordsSurviveEditsAndReloadWithoutDuplicates() {
+        let preferences = isolatedDefaults()
+        let words = VocabularyStore(defaults: preferences)
+        for entry in ["  Orion ", "Pesh", "orion", "\t"] { words.add(entry) }
+        #expect(words.terms == ["Pesh", "Orion"])
+        words.remove("Orion")
+        #expect(VocabularyStore(defaults: preferences).terms == ["Pesh"])
     }
 }

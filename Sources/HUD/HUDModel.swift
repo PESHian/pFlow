@@ -8,7 +8,6 @@ final class HUDModel {
 
     var phase: HUDPhase = .listening
     var level: Float = 0
-    // Rolling window, oldest first: drawn as a scrolling waveform so the meter reads as a timeline rather than a single bouncing bar.
     var levels: [Float] = Array(repeating: 0, count: HUDModel.waveformSampleCount)
     /// Display text only: the end of a long transcript. History keeps it all.
     var partial: String = ""

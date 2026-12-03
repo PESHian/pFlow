@@ -10,9 +10,7 @@ enum HUDPhase: Equatable {
     // Escape once while Apple Intelligence works on a take: a second press stops the wait.
     case confirmStop
     case transcribing
-    // Running the transcript through the on-device cleanup model.
     case cleaning
-    // Relaunching to pick up newly granted Accessibility rights.
     case restarting
     // Recognition stopped partway; the words so far went to History.
     case liveTextKept
@@ -43,7 +41,6 @@ enum HUDPhase: Equatable {
 
 }
 
-// Behind a protocol so the coordinator can be tested without a real window.
 @MainActor
 protocol HUDControlling: AnyObject {
     /// `livePreview` swaps the small waveform for a text preview for this take.

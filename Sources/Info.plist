@@ -26,8 +26,7 @@
 	<string>Pesh</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
-	<!-- Regular app so it gets a Dock icon. Users can hide it in Settings,
-	     which switches the activation policy to .accessory at runtime. -->
+
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

@@ -26,12 +26,8 @@ enum AudioLevel {
     /// louder microphone input into identical full-height bars. A gentle curve
     /// keeps room noise low while preserving differences between syllables.
     static func normalized(rms: Float) -> Float {
-        let clampedRms = max(rms, 1e-7)
-        let db = 20 * log10(clampedRms)
-        let floor: Float = -45
-        let ceiling: Float = 0
-        let clamped = max(floor, min(ceiling, db))
-        let linear = (clamped - floor) / (ceiling - floor)
-        return pow(linear, 1.5)
+        guard rms > pow(10, -45.0 / 20) else { return 0 }
+        guard rms < 1 else { return 1 }
+        return pow(1 + log10(rms) / 2.25, 1.5)
     }
 }

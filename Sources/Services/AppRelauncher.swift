@@ -2,12 +2,12 @@ import AppKit
 
 @MainActor
 enum AppRelauncher {
-    // Permissions changes use the same checked executable launch as updates.
-    // A failed restart leaves the current app alive so its words stay available.
-    static func relaunch() {
-        restart(launch: { try MacUpdateInstaller.launchAndVerify(Bundle.main.bundleURL) },
-                quit: { NSApp.terminate(nil) },
-                reportFailure: { _ in
+    static func relaunch(onFailure: @escaping () -> Void) async {
+        await restart(launch: {
+            try await MacUpdateInstaller.openCheckedApplication(Bundle.main.bundleURL,
+                retiringPID: ProcessInfo.processInfo.processIdentifier)
+        }, quit: { NSApp.terminate(nil) }, reportFailure: { _ in
+            onFailure()
             let notice = NSAlert()
             notice.messageText = "pFlow couldn't reopen"
             notice.informativeText = "Your current pFlow is still open. Quit and open pFlow again to finish."
@@ -16,12 +16,9 @@ enum AppRelauncher {
         })
     }
 
-    static func restart(launch: () throws -> Void, quit: () -> Void, reportFailure: (Error) -> Void) {
-        do {
-            try launch()
-            quit()
-        } catch {
-            reportFailure(error)
-        }
+    static func restart(launch: () async throws -> Void, quit: () -> Void,
+                        reportFailure: (Error) -> Void) async {
+        do { try await launch(); quit() }
+        catch { reportFailure(error) }
     }
 }

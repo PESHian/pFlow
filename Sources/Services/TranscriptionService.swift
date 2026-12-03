@@ -26,9 +26,6 @@ final class TranscriptionService: StreamingTranscriber {
         reportingOptions = fastResults ? [.volatileResults, .fastResults] : [.volatileResults]
     }
 
-    /// The supported locale to transcribe `locale` with, or nil if this engine
-    /// covers none of it. The returned locale is what must be handed to
-    /// `SpeechTranscriber` — `locale` itself may carry extensions it rejects.
     static func resolvedLocale(for locale: Locale) async -> Locale? {
         SpeechLocale.bestMatch(for: locale, in: await SpeechTranscriber.supportedLocales)
     }
@@ -140,7 +137,6 @@ final class TranscriptionService: StreamingTranscriber {
         }
     }
 
-    /// Reserve the model ahead of time at launch so the first dictation isn't held up by it.
     static func prepareModel(for locale: Locale) async {
         let model = SpeechTranscriber(locale: locale, transcriptionOptions: [],
                                       reportingOptions: [.volatileResults], attributeOptions: [.audioTimeRange])
