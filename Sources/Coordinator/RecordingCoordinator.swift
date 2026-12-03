@@ -52,6 +52,8 @@ final class RecordingCoordinator {
     private var cleaner: TranscriptCleaning { services.cleaner }
     private let cleanupEnabled: () -> Bool
     private let vocabulary: () -> [String]
+    private let spellingLanguage: () -> String
+    private let spellingProtected: () -> [String]
     private let replacements: () -> [DictionaryReplacement]
     private let formatter: TemplateFormatting?
     private let activeTemplate: () -> DictationTemplate?
@@ -330,6 +332,8 @@ final class RecordingCoordinator {
         vocabulary: @escaping () -> [String],
         deviceName: @escaping () -> String?,
         replacements: @escaping () -> [DictionaryReplacement] = { [] },
+        spellingLanguage: @escaping () -> String = { Locale.current.identifier },
+        spellingProtected: @escaping () -> [String] = { [] },
         formatter: TemplateFormatting? = nil,
         activeTemplate: @escaping () -> DictationTemplate? = { nil },
         availableTemplates: @escaping () -> [DictationTemplate] = { [] },
@@ -343,6 +347,8 @@ final class RecordingCoordinator {
                             hud: hud, sounds: sounds, cleaner: cleaner)
         self.cleanupEnabled = cleanupEnabled
         self.vocabulary = vocabulary
+        self.spellingLanguage = spellingLanguage
+        self.spellingProtected = spellingProtected
         self.replacements = replacements
         self.formatter = formatter
         self.activeTemplate = activeTemplate
@@ -540,6 +546,8 @@ final class RecordingCoordinator {
             text = FillerRemoval.strip(text)
             let terms = vocabulary()
             let rules = replacements()
+            text = USSpelling.finish(text, language: spellingLanguage(),
+                protected: terms + spellingProtected() + rules.flatMap { [$0.heard, $0.replacement] })
             if !terms.isEmpty {
                 let exactTargets = Set(rules.map { $0.replacement.lowercased() })
                 let learned = terms.filter { !exactTargets.contains($0.lowercased()) }

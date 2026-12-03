@@ -38,6 +38,8 @@ targets:
     platform: macOS
     sources:
       - path: Sources
+      - path: shared/us-english/rules.json
+        buildPhase: resources
       - path: THIRD-PARTY-LICENSES.txt
         buildPhase: resources
     dependencies:

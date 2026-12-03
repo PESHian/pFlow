@@ -163,6 +163,8 @@ final class AppState {
             vocabulary: { [weak self] in self?.vocabulary.preservationTerms ?? [] },
             deviceName: { [weak self] in self?.currentInputName },
             replacements: { [weak self] in self?.vocabulary.replacements ?? [] },
+            spellingLanguage: { [weak self] in self?.effectiveDictationLocale.identifier(.bcp47) ?? "" },
+            spellingProtected: { [weak self] in self?.dictation.contextualStrings() ?? [] },
             formatter: formatter,
             activeTemplate: { [weak self] in self?.templates.active },
             availableTemplates: { [weak self] in self?.templates.templates ?? [] },
