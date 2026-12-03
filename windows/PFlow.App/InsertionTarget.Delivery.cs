@@ -2,9 +2,12 @@ using System.Windows.Automation;
 
 namespace PFlow.Windows;
 
+internal sealed class SelectionWrite { internal bool Written; }
+
 // Kept separate so portable fixtures run the production selection, lease and fallback paths.
 internal sealed partial class InsertionTarget
 {
+    SelectionWrite? selectionWrite;
     ClipboardLease Lease(IntPtr owner, bool keep) {
         if (!ClipboardPrepared) return new ClipboardLease(owner, !keep);
         var lease = PreparedClipboard; PreparedClipboard = null;
@@ -13,7 +16,7 @@ internal sealed partial class InsertionTarget
     /// The end of a take with live words in a browser field: pFlow's own words are selected (LiveKeyField,
     /// no keys). The same field, read again now, with that selection, takes the finished text the 0.1.27
     /// way (typed, or pasted with line breaks), checked against what it then shows.
-    public async Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null)
+    public async Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null, SelectionWrite? write = null)
     {
         cancel.ThrowIfCancellationRequested();
         var now = Capture();
@@ -22,6 +25,7 @@ internal sealed partial class InsertionTarget
         if (!now.readable || now.placeholder || now.weak != null || now.length == 0) throw new InvalidOperationException("The field changed. Your text is in History.");
         // Every check of the delivery (Validate, the last one right before the first key) holds the selection to pFlow's own words.
         now.own = own;
+        now.selectionWrite = write;
         now.ClipboardPrepared = ClipboardPrepared;
         now.PreparedClipboard = PreparedClipboard;
         PreparedClipboard = null;

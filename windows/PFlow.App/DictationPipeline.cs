@@ -61,11 +61,12 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
             else if (final == LiveFinal.Replace) {
                 // pFlow's own live words are selected: the finished text goes over them through the normal checked path.
                 // Without pFlow's own words to hold the selection to, nothing goes over it.
-                try { result = typing.Selection?.Invoke() is { } own ? await Measure("insertionMs", () => originalTarget.InsertOverSelection(text, own, owner, preferences.CopyDictationToClipboard, cancel, null)) : "The field changed. Your text is in History."; }
+                var write = new SelectionWrite();
+                try { result = typing.Selection?.Invoke() is { } own ? await Measure("insertionMs", () => originalTarget.InsertOverSelection(text, own, owner, preferences.CopyDictationToClipboard, cancel, null, write)) : "The field changed. Your text is in History."; }
                 catch (Exception error) when (error is not OperationCanceledException) { result = error.Message; InsertionLog.Record("replace failed: " + InsertionLog.Reason(error)); }
                 finally {
-                    // Select ended over our words: finish the selection on success, refusal and cancellation.
-                    bool collapsed = typing.Collapse?.Invoke() ?? true;
+                    // Only an unwritten selection is still ours. Confirmation and clipboard restore can outlast a person's next selection.
+                    bool collapsed = write.Written || (typing.Collapse?.Invoke() ?? true);
                     if (!collapsed) InsertionLog.Record("live typing final: selection could not be ended");
                 }
                 if (result == "Inserted" && rtf != null) result = InsertionTarget.PlainOnly;

@@ -180,8 +180,8 @@ internal static partial class Program
         public string ApplicationName => "FictionalBrowser";
         public string ApplicationId => "FictionalBrowser";
         public Task<string> Insert(string text, IntPtr owner, bool keepClipboard, CancellationToken cancel, string? rtf = null) => Task.FromResult("Inserted");
-        public Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr owner, bool keepClipboard, CancellationToken cancel, string? rtf = null)
-        { Calls++; Own = own; return Outcome == null || RejectRich && rtf != null ? Task.FromException<string>(new InvalidOperationException("The field changed. Your text is in History.")) : Task.FromResult(Outcome); }
+        public Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr owner, bool keepClipboard, CancellationToken cancel, string? rtf = null, SelectionWrite? write = null)
+        { Calls++; Own = own; if (write != null && Outcome == "Inserted" && !(RejectRich && rtf != null)) write.Written = true; return Outcome == null || RejectRich && rtf != null ? Task.FromException<string>(new InvalidOperationException("The field changed. Your text is in History.")) : Task.FromResult(Outcome); }
     }
 
     static void NativeReplaceEnd()

@@ -56,6 +56,25 @@ internal static class DeliveryChecks
             Check(target.Next!.Types == 0 && target.Next.Value == shown, "finished residue/nbsp no retype");
             Check(collapsed == 1 && !selected, "successful no-op ends owned selection");
         }
+        foreach (bool paste in new[] { false, true }) foreach (string? after in new string?[] { null, "unconfirmed", "throw", "cancel" }) {
+            var store = new StateStore(Path.Combine(root, "written-selection-" + paste + (after ?? "success")));
+            var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+            var payload = await pipeline.Shape("Harbor lights glow tonight.", root, (_, _) => {}, default);
+            var target = new InsertionTarget("live words");
+            int collapsed = 0;
+            InsertionTarget.AfterWrite = after; InsertionTarget.PasteWrites = paste;
+            ClipboardLease.NextReady = new ClipboardLease();
+            try {
+                var result = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default,
+                    new LiveTyping(_ => (LiveFinal.Replace, null), () => true, () => (LiveCancel.Removed, null),
+                        () => { collapsed++; return true; }, () => new OwnedWords(0, "live words")));
+                if (after == null) Check(result.Prompt == null && result.Status.StartsWith("Inserted"), "real replace no card");
+                Check(after != "cancel", "post-write cancellation propagated");
+            } catch (OperationCanceledException) { Check(after == "cancel", "post-write cancellation propagated"); }
+            finally { InsertionTarget.AfterWrite = null; InsertionTarget.PasteWrites = false; }
+            Check(paste ? target.Next!.Pastes == 1 && target.Next.Types == 0 : target.Next!.Types == 1 && target.Next.Pastes == 0, "real replace wrote once");
+            Check(collapsed == 0, "real replace preserves later person selection: " + (after ?? "success"));
+        }
         foreach (bool canceled in new[] { false, true }) {
             var store = new StateStore(Path.Combine(root, "selection-end-" + canceled));
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
@@ -81,10 +100,10 @@ namespace PFlow.Windows {
     internal interface IInsertionTarget {
         bool CanInsert { get; } string ApplicationName { get; } string ApplicationId { get; }
         Task<string> Insert(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null);
-        Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null);
+        Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null, SelectionWrite? write = null);
     }
     internal sealed partial class InsertionTarget(string initial) : IInsertionTarget {
-        internal string Value = initial; internal int Types; internal bool Changed; internal InsertionTarget? Next;
+        internal string Value = initial; internal int Types, Pastes; internal bool Changed; internal InsertionTarget? Next;
         internal ClipboardLease? PreparedClipboard; internal bool ClipboardPrepared;
         internal bool CanType(string text) => TypingSafe(false, text);
         readonly string before = initial; readonly int start = 0, length = initial.Length; readonly bool readable = true, cut = false, placeholder = false;
@@ -94,6 +113,7 @@ namespace PFlow.Windows {
         EditorPlaceholder.Start? EmptyEditor => emptyEditorRead ? emptyEditor : null;
         FieldState State => new(0, 0, "1", before, start, length);
         public bool CanInsert => true; public string ApplicationName => "Fictional browser"; public string ApplicationId => "fictional"; internal string Kind => "fixture";
+        internal static string? AfterWrite; internal static bool PasteWrites;
         internal static Action<bool>? Landing { get; set; }
         internal const string SavedToHistory = "Saved to History", Unreachable = "Unreachable", Unconfirmed = "Unconfirmed", PlainOnly = "Inserted as plain text";
         internal static bool WentInUnchecked(string status) => false;
@@ -112,14 +132,27 @@ namespace PFlow.Windows {
         public Task<string> Insert(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null) => Deliver(text, owner, keep, cancel, rtf);
         Task<string> TypeUnicode(string text, string expected, CancellationToken cancel) {
             Validate(); Types++; Value = expected;
+            Wrote();
+            if (AfterWrite == "throw") throw new InvalidOperationException("Fictional restore failure");
+            if (AfterWrite == "cancel") throw new OperationCanceledException();
             // Production ReadBack rejects unchanged text. The no-op success must happen before here.
-            return Task.FromResult(expected == before ? "Nothing landed" : "Inserted");
+            return Task.FromResult(AfterWrite == "unconfirmed" ? "Unconfirmed" : expected == before ? "Nothing landed" : "Inserted");
+        }
+        void Wrote() {
+            if (selectionWrite != null) selectionWrite.Written = true;
         }
         Task<(string Status, bool Late)> Confirm(string expected, int ms, bool pasted, string beforeText) => Task.FromResult(("Inserted", false));
         async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keep, string log,
             Func<Task<string>> confirm, Func<bool> busy, Func<bool> answers, CancellationToken cancel,
             Func<Payload>? refresh, Func<string, Task<string>>? fallback) {
             ClipboardLease.Used = lease;
+            if (PasteWrites) {
+                Validate(); cancel.ThrowIfCancellationRequested();
+                Pastes++; Value = Prepare(State, text).Expected; Wrote();
+                if (AfterWrite == "throw") throw new InvalidOperationException("Fictional restore failure");
+                if (AfterWrite == "cancel") throw new OperationCanceledException();
+                return AfterWrite == "unconfirmed" ? "Unconfirmed" : await confirm();
+            }
             // A clipboard changed after Ready. Exercise the real delivery fallback callback.
             if (fallback == null) throw new InvalidOperationException("No safe fallback");
             return await fallback(text);

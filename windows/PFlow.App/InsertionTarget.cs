@@ -11,7 +11,7 @@ internal interface IInsertionTarget
     string ApplicationId { get; }
     Task<string> Insert(string text, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null);
     /// The finished text over the selection pFlow made of its own live words (`own`), through the same checked path.
-    Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null) =>
+    Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null, SelectionWrite? write = null) =>
         Task.FromResult("The field changed. Your text is in History.");
 }
 
@@ -497,7 +497,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
             cancel.ThrowIfCancellationRequested();
             ClipboardStep?.Invoke("checked", lease.InstalledSequence);
             Ready(keys: false);
-            lease.DispatchPaste(); Landing?.Invoke(false);
+            lease.DispatchPaste(); if (selectionWrite != null) selectionWrite.Written = true; Landing?.Invoke(false);
             ClipboardStep?.Invoke("pasted", lease.InstalledSequence);
             // Do not retry an uncertain paste. Restoration does not shorten when cancellation arrives.
             return await confirm();
@@ -656,6 +656,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         // One SendInput batch cannot interleave another input event. Never retry a partially delivered batch.
         UnicodeStep?.Invoke();
         Native.Send(inputs);
+        if (selectionWrite != null) selectionWrite.Written = true;
         // The app takes the typed characters at its own pace: longer text gets longer to arrive.
         return (await Confirm(expected, ReadBack.TypedMs(text.Length), pasted: false)).Status;
     }
