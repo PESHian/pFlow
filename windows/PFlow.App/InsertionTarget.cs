@@ -550,7 +550,7 @@ internal sealed class InsertionTarget : IInsertionTarget
     {
         if (own != null && !Win32 && !TypingSafe(false, text)) {
             text = OneLine(text);
-            expected = State.Inserted(text);
+            expected = EditorPlaceholder.Seen(State, EmptyEditor).Inserted(text);
             string status = await TypeUnicode(text, expected, cancel);
             return status == "Inserted" ? "Inserted. Line breaks arrived as spaces." : status;
         }
