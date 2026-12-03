@@ -15,34 +15,30 @@ final class HistoryStore: HistoryStoring {
         self.context = context
     }
 
+    private func commit(_ mutation: () -> Void) {
+        mutation()
+        try? context.save()
+    }
+
     func save(text: String, duration: Double?, device: String?, spokenWordCount: Int? = nil,
               applicationName: String? = nil, applicationBundleID: String? = nil) {
-        let transcript = Transcript(text: text, durationSeconds: duration, inputDeviceName: device,
-                                    spokenWordCount: spokenWordCount, applicationName: applicationName,
-                                    applicationBundleID: applicationBundleID)
-        context.insert(transcript)
-        try? context.save()
+        commit {
+            context.insert(Transcript(text: text, durationSeconds: duration, inputDeviceName: device,
+                                      spokenWordCount: spokenWordCount, applicationName: applicationName,
+                                      applicationBundleID: applicationBundleID))
+        }
     }
 
     func recent(limit: Int? = nil) -> [Transcript] {
-        var descriptor = FetchDescriptor<Transcript>(
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
-        )
-        if let limit { descriptor.fetchLimit = limit }
-        return (try? context.fetch(descriptor)) ?? []
+        let order = SortDescriptor<Transcript>(\.createdAt, order: .reverse)
+        var request = FetchDescriptor<Transcript>(sortBy: [order])
+        request.fetchLimit = limit
+        do { return try context.fetch(request) } catch { return [] }
     }
 
-    func delete(_ transcript: Transcript) {
-        context.delete(transcript)
-        try? context.save()
-    }
+    func delete(_ transcript: Transcript) { commit { context.delete(transcript) } }
+    func clearAll() { commit { recent().forEach(context.delete) } }
 
-    func clearAll() {
-        for transcript in recent() {
-            context.delete(transcript)
-        }
-        try? context.save()
-    }
 }
 
 /// Where History lives. The file SwiftData opens by default is never moved, copied or changed

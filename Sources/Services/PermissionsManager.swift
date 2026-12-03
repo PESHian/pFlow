@@ -20,6 +20,8 @@ final class PermissionsManager {
     /// What the last Accessibility Grant press did, for the hint under the step.
     var accessibilityGrant: AccessibilityGrantOutcome?
     private var pollTimer: Timer?
+    private var privacyObserver: NSObjectProtocol?
+    private var activationObserver: NSObjectProtocol?
     /// The key and click watch that follows the grant; tests pass their own.
     var watch: PersonInput = .shared
     /// The Accessibility trust check; tests pass their own.
@@ -158,55 +160,43 @@ final class PermissionsManager {
     /// system accessibility-change notification for latency, app activation
     /// (Apple DTS's suggested mechanism), and a sparse poll as the backstop.
     func startObserving() {
-        DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.apple.accessibility.api"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            // Fires slightly before the trust value actually flips.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                self?.refreshAndNotify()
-            }
+        let privacy = DistributedNotificationCenter.default()
+        let activation = NSWorkspace.shared.notificationCenter
+        if let token = privacyObserver { privacy.removeObserver(token) }
+        if let token = activationObserver { activation.removeObserver(token) }
+        privacyObserver = privacy.addObserver(forName: .init("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + 0.25) { self?.refreshAndNotify() }
         }
-
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
+        activationObserver = activation.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                     object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.refreshAndNotify() }
         }
-
-        setPolling(interval: accessibility ? 5.0 : 1.0)
+        setPolling(interval: accessibility ? 5 : 1)
     }
 
     private func setPolling(interval: TimeInterval) {
         pollTimer?.invalidate()
-        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+        pollTimer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshAndNotify() }
         }
-        timer.tolerance = interval / 4
-        // .common so it keeps firing while a menu is being tracked.
-        RunLoop.main.add(timer, forMode: .common)
-        pollTimer = timer
+        pollTimer?.tolerance = interval * 0.25
+        if let timer = pollTimer { RunLoop.main.add(timer, forMode: .common) }
     }
 
     private func refreshAndNotify() {
-        let wasGranted = accessibility
+        let previous = accessibility
         refresh()
-        guard wasGranted != accessibility else { return }
-        // Back off once granted; poll attentively while we're still waiting.
-        setPolling(interval: accessibility ? 5.0 : 1.0)
+        if previous != accessibility { setPolling(interval: accessibility ? 5 : 1) }
     }
 
     func requestMicrophone() async {
-        _ = await AVCaptureDevice.requestAccess(for: .audio)
+        let _ = await AVCaptureDevice.requestAccess(for: AVMediaType.audio)
         refresh()
     }
 
     func requestSpeech() async {
-        await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { _ in continuation.resume() }
+        let _: Void = await withCheckedContinuation { completion in
+            SFSpeechRecognizer.requestAuthorization { _ in completion.resume(returning: ()) }
         }
         refresh()
     }
@@ -326,18 +316,9 @@ final class PermissionsManager {
     }
 
     private static func map(_ status: AVAuthorizationStatus) -> Status {
-        switch status {
-        case .authorized: return .granted
-        case .notDetermined: return .notDetermined
-        default: return .denied
-        }
+        status == .authorized ? .granted : status == .notDetermined ? .notDetermined : .denied
     }
-
     private static func map(_ status: SFSpeechRecognizerAuthorizationStatus) -> Status {
-        switch status {
-        case .authorized: return .granted
-        case .notDetermined: return .notDetermined
-        default: return .denied
-        }
+        status == .authorized ? .granted : status == .notDetermined ? .notDetermined : .denied
     }
 }

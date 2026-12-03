@@ -55,6 +55,12 @@ struct FillerRemovalTests {
         #expect(strip("um no. we can't") == "No. We can't", "\"No.\" ends a sentence (review M2)")
     }
 
+    @Test func onlyRemovedTokensTriggerSpacingAndNamesStayIntact() {
+        #expect(strip("  human\t_summary  ") == "  human\t_summary  ")
+        #expect(strip("um, human summary. uh, then 5\tmm.") == "Human summary. Then 5\tmm.")
+        #expect(strip("hmm, um, ready? uh, yes!") == "Ready? Yes!")
+    }
+
     @Test func allFillerBecomesEmpty() {
         #expect(strip("um uh hmm") == "")
     }

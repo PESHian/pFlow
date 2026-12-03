@@ -55,6 +55,15 @@ struct HistoryStoreTests {
         #expect(recent.last?.text == "first")
     }
 
+    @Test func fetchingALimitDoesNotDeleteOtherTakes() {
+        let store = makeStore()
+        for word in ["first", "second", "third"] { store.save(text: word, duration: nil, device: nil) }
+        #expect(store.recent(limit: 1).map(\.text) == ["third"])
+        #expect(store.recent().count == 3)
+        store.clearAll()
+        #expect(store.recent().isEmpty)
+    }
+
     @Test func deletesOne() throws {
         let store = makeStore()
         store.save(text: "keep", duration: nil, device: nil)

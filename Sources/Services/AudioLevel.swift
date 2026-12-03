@@ -14,18 +14,12 @@ enum AudioLevel {
     }
 
     static func normalized(from buffer: AVAudioPCMBuffer) -> Float {
-        guard let channelData = buffer.floatChannelData else { return 0 }
-        let frames = Int(buffer.frameLength)
-        guard frames > 0 else { return 0 }
-
-        let samples = channelData[0]
-        var sumSquares: Float = 0
-        for i in 0..<frames {
-            let sample = samples[i]
-            sumSquares += sample * sample
-        }
-        let rms = (sumSquares / Float(frames)).squareRoot()
-        return normalized(rms: rms)
+        let count = Int(buffer.frameLength)
+        if count == 0 { return 0 }
+        guard let first = buffer.floatChannelData?.pointee else { return 0 }
+        let samples = UnsafeBufferPointer(start: first, count: count)
+        let energy = samples.reduce(Float.zero) { total, value in total + value * value }
+        return normalized(rms: sqrt(energy / Float(count)))
     }
 
     /// Keep headroom through digital full scale. Capping at -10 dB flattens

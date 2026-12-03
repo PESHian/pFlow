@@ -170,38 +170,26 @@ enum DictionaryCorrection {
     /// the first letter to match keeps this from touching unrelated words. Runs
     /// on device with no model, so it costs nothing.
     static func correctFirstLetterMisses(in text: String, terms: [String], excluding phrases: [String] = []) -> String {
-        // Single words only (phrases are handled by biasing and the AI pass), and
-        // at least four letters so short common words don't collide.
-        let candidates = terms.filter { !$0.contains(" ") && $0.count >= 4 }
-        guard !candidates.isEmpty else { return text }
-
-        let regex = try? NSRegularExpression(pattern: "\\p{L}{4,}")
-        guard let regex else { return text }
-
-        let ns = text as NSString
-        let protected = Set(phrases.flatMap { $0.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted) })
-        var result = ""
-        var cursor = 0
-        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-            let range = match.range
-            result += ns.substring(with: NSRange(location: cursor, length: range.location - cursor))
-            let word = ns.substring(with: range)
-            result += protected.contains(word.lowercased()) ? word : replacement(for: word, in: candidates) ?? word
-            cursor = range.location + range.length
-        }
-        result += ns.substring(with: NSRange(location: cursor, length: ns.length - cursor))
-        return result
-    }
-
-    private static func replacement(for word: String, in terms: [String]) -> String? {
-        let lowerWord = word.lowercased()
-        for term in terms where term.count == word.count {
-            let lowerTerm = term.lowercased()
-            guard lowerTerm != lowerWord else { return nil } // already the term (any case)
-            if lowerTerm.first != lowerWord.first, lowerTerm.dropFirst() == lowerWord.dropFirst() {
-                return term
+        let usable = terms.filter { $0.count >= 4 && !$0.contains(" ") }
+        if usable.isEmpty { return text }
+        let excluded = Set(phrases.flatMap {
+            $0.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
+        })
+        guard let scanner = try? NSRegularExpression(pattern: #"\p{L}{4,}"#) else { return text }
+        let input = text as NSString
+        let edited = NSMutableString(string: text)
+        for occurrence in scanner.matches(in: text, range: NSRange(location: 0, length: input.length)).reversed() {
+            let original = input.substring(with: occurrence.range)
+            let key = original.lowercased()
+            if excluded.contains(key) { continue }
+            let sameLength = usable.filter { $0.count == original.count }
+            let chosen = sameLength.first { candidate in
+                let comparison = candidate.lowercased()
+                return comparison == key || (comparison.first != key.first && comparison.dropFirst() == key.dropFirst())
             }
+            if chosen?.lowercased() == key { continue }
+            if let chosen { edited.replaceCharacters(in: occurrence.range, with: chosen) }
         }
-        return nil
+        return edited as String
     }
 }
