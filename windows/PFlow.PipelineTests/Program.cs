@@ -48,12 +48,12 @@ try {
     foreach (bool updated in new[] { false, true }) {
         var store = new StateStore(Path.Combine(root, "ordinary-" + updated));
         store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
-        foreach (string name in new[] { "Notes", "Report", "Email" }) store.Preferences.Templates.Add(new() { Name = name });
+        foreach (string name in new[] { "Notes", "Report", "Email", "Follow-up report", "Notes from site", "Notes about weather" }) store.Preferences.Templates.Add(new() { Name = name });
         store.Preferences.Templates.Add(new() { Name = "Use of force report", VoiceTriggers = ["force"] });
         store.Preferences.Templates.Add(new() { Name = "Sam's notes" });
         store.SavePreferences(); if (updated) store = new StateStore(store.DirectoryPath);
         var model = new LocalTextModel(); var pipeline = new DictationPipeline(store, new Whisper(), model);
-        foreach (string source in new[] { "Use General notes. Call Sam about the roof.", "Use force. Call Sam about the roof.", "Template of the month goes to Sam.", "Template's notes are in the drawer.", "Use the notes from Monday to call Sam.", "This is a report on the roof.", "Write this as an email to Sam about the roof.", "Use notes from Tuesday.", "Please format this as a report about rain.", "This is an email from Sam." }) {
+        foreach (string source in new[] { "Template up on the wall needs updating.", "Template from Monday is fine.", "Template about the roof is done.", "Template from last week is outdated.", "Template of the month goes to Sam.", "Template up.", "Template general.", "Template general call Sam about the roof.", "Template-general settings apply.", "Template-notes are in the drawer.", "Use General notes. Call Sam about the roof.", "Use force. Call Sam about the roof.", "Template of the month goes to Sam.", "Template's notes are in the drawer.", "Use the notes from Monday to call Sam.", "This is a report on the roof.", "Write this as an email to Sam about the roof.", "Use notes from Tuesday.", "Please format this as a report about rain.", "This is an email from Sam." }) {
             var result = await pipeline.Shape(source, root, (_, detail) => { if (detail == "Formatting") throw new Exception("Unexpected formatting"); }, default);
             if (result.Text != source || result.Rtf != null || result.ReportUnavailable || result.TemplateNeedsDownload || model.ReportCalls != 0 || InsertionLog.Last != "take template: none") throw new Exception("Ordinary narration selected template");
             routingChecks++;

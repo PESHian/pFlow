@@ -8,7 +8,13 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
     public static TemplateCommand? Parse(string source, IEnumerable<DictationTemplate> templates)
     {
         var catalog = templates.ToList();
-        if (Regex.IsMatch(source, @"^\s*(?:template|templar|templet)(?![\p{L}\p{N}_'\u2019])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return ParseTemplate(source, catalog);
+        if (Regex.IsMatch(source, @"^\s*(?:template|templar|templet)(?![\p{L}\p{N}_'\u2019\-\u2011])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) {
+            var command = ParseTemplate(source, catalog);
+            if (command != null) return command;
+            // An article may belong to another name in the catalog. Retry without it.
+            string withoutArticle = Regex.Replace(source, @"^(\s*(?:template|templar|templet)\s+)(?:a|an|the|my|our)\s+", "$1", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return withoutArticle == source ? null : ParseTemplate(withoutArticle, catalog);
+        }
         return null;
     }
     static string[] Words(string value) => Regex.Matches(value.ToLowerInvariant(), @"[\p{L}\p{N}]+").Select(m => m.Value).ToArray();
@@ -20,11 +26,11 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
     static bool Starts(List<string> said, string[] name) => said.Count <= name.Length && said.Select((w, i) => Same(w, name[i])).All(x => x);
     static bool Runs(List<string> said, string[] name) => said.Count > 0 && said.Count <= name.Length && Enumerable.Range(0, name.Length - said.Count + 1).Any(i => Starts(said, name[i..]));
 
-    static TemplateCommand? ParseTemplate(string source, List<DictationTemplate> templates)
+    static TemplateCommand? ParseTemplate(string source, List<DictationTemplate> templates, int scanUntil = int.MaxValue)
     {
-        int start = Regex.Match(source, @"^\s*(?:template|templar|templet)(?![\p{L}\p{N}_'\u2019])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Length;
-        // The explicit Template command uses names only.
-        var names = templates.Select(t => new[] { t.Name }.Concat(t.Name.Equals("General notes", StringComparison.OrdinalIgnoreCase) ? new[] { "notes" } : Array.Empty<string>()).Select(Words).ToArray()).ToArray();
+        int start = Regex.Match(source, @"^\s*(?:template|templar|templet)(?![\p{L}\p{N}_'\u2019\-\u2011])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Length;
+        // Spoken names are computed, so saved settings need no migration.
+        var names = templates.Select(t => new[] { t.Name }.Concat(t.Name.Equals("General notes", StringComparison.OrdinalIgnoreCase) ? new[] { "notes" } : Array.Empty<string>()).Concat(t.VoiceTriggers ?? []).Select(Words).ToArray()).ToArray();
         var vocab = names.Select(ns => {
             var words = new List<string>();
             foreach (string w in ns.SelectMany(n => n)) if (!words.Any(k => Same(w, k))) words.Add(w);
@@ -35,6 +41,7 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
         int end = start, previous = start;
         foreach (Match m in Regex.Matches(source[start..], @"[\p{L}\p{N}]+")) {
             int at = start + m.Index;
+            if (at >= scanUntil) break;
             string gap = source[previous..at];
             if (previous != start && !gap.All(c => char.IsWhiteSpace(c) && c != '\r' && c != '\n' || "-\u2011'\u2019".Contains(c))) break;
             if (char.IsDigit(m.Value[0]) && gap.Any(c => "-+\u2013\u2212.,".Contains(c))) break;
@@ -53,12 +60,25 @@ public sealed record TemplateCommand(DictationTemplate Template, string Text)
             else if (said.Count > 0 || !new[] { "a", "an", "the", "my", "our" }.Contains(word)) break;
         }
         if (said.Count == 0 || said.All(w => new[] { "a", "an", "the", "my", "our", "of" }.Contains(w))) return null;
+        string tail = source[end..].TrimStart();
+        bool pausedWithBody = Regex.IsMatch(tail, @"^[.,:;!?…]+\s*[^\s.,:;!?…]");
         var ranked = templates.Select((t, i) => new {
-            Template = t, Score = vocab[i].Count(k => said.Any(w => Same(w, k))),
+            Index = i, Template = t, Score = vocab[i].Count(k => said.Any(w => Same(w, k))),
             Exact = names[i].Any(n => Covers(said, n)) ? 1 : 0,
             Unsaid = Words(t.Name).Count(k => !said.Any(w => Same(w, k)))
-        }).Where(x => x.Score > 0).OrderByDescending(x => x.Score).ThenByDescending(x => x.Exact).ThenBy(x => x.Unsaid).ToList();
-        if (ranked.Count == 0) return null;
+        }).Where(x => x.Score > 0 && (
+            names[x.Index].Any(n => Covers(said, n)) ||
+            said.All(w => Words(x.Template.Name).Any(k => Same(w, k))) && Words(x.Template.Name).Count(k => said.Any(w => Same(w, k))) * 2 > Words(x.Template.Name).Length ||
+            pausedWithBody && said.All(w => Words(x.Template.Name).Any(k => Same(w, k))))).OrderByDescending(x => x.Score).ThenByDescending(x => x.Exact).ThenBy(x => x.Unsaid).ToList();
+        if (ranked.Count == 0) {
+            // A complete spoken name/phrase may precede a word from a longer alias.
+            // Keep that word as dictation rather than losing the already-clear command.
+            if (said.Count > 1) {
+                var last = Regex.Matches(source[start..end], @"[\p{L}\p{N}]+").Last();
+                return ParseTemplate(source, templates, start + last.Index);
+            }
+            return null;
+        }
         var best = ranked[0];
         if (ranked.Where(x => x.Score == best.Score && x.Exact == best.Exact && x.Unsaid == best.Unsaid).Select(x => x.Template.Id).Distinct().Count() != 1) return null;
         string body = source[end..].Trim();

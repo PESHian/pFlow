@@ -334,7 +334,7 @@ internal sealed partial class SettingsWindow : Window
             if (textModel.Supported) p.Children.Add(Button("Get the text model in Settings", ShowHome));
         } else if (!store.Preferences.UseLocalAI) p.Children.Add(Text("Turn on the local text model in Settings to use General notes."));
         p.Children.Add(Text("General notes is an example you can use or change. Choose a template below, or use plain dictation without a format."));
-        p.Children.Add(Text("For one take, start with 'Template' and a word of the name. Say 'Template General notes. Call Sam about the roof.' for General notes. Choose plain dictation below to turn off the saved format."));
+        p.Children.Add(Text("For one take, start with 'Template' and the name, its spoken name or most of it. Say 'Template General notes. Call Sam about the roof.' for General notes. Choose plain dictation below to turn off the saved format."));
         var choices = new StackPanel(); p.Children.Add(choices);
         var current = Text(""); p.Children.Add(current);
         var preview = new StackPanel(); p.Children.Add(preview);

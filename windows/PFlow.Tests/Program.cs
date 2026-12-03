@@ -424,7 +424,7 @@ Check("long Unicode insertion preserves prefix and suffix", original.Inserted(lo
 string directory = Path.Combine(Path.GetTempPath(), "pflow-fictional-" + Guid.NewGuid());
 Check("observed insertion normalizes line endings only", TextProcessing.SameText("李\r\n\r\n123", "李\n\n123") && !TextProcessing.SameText("李\n123", "李\n124"));
 var catalog = DictationTemplate.LegacyExamples();
-Check("spoken template command", TemplateCommand.Parse("Use initial report. I arrived at 14:30.", catalog) == null);
+Check("retired Use command stays narration", TemplateCommand.Parse("Use initial report. I arrived at 14:30.", catalog) == null);
 Check("report mention inside narrative is not a command", TemplateCommand.Parse("I read a police report yesterday.", catalog) == null);
 Check("template command preserves signed number", TemplateCommand.Parse("Template police report. -12 degrees.", catalog)?.Text == "-12 degrees.");
 Check("template command preserves decimal", TemplateCommand.Parse("Template police report. .5 liters.", catalog)?.Text == ".5 liters.");

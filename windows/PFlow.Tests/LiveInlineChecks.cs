@@ -193,8 +193,8 @@ internal static class LiveInlineChecks
         }
         foreach (string lineBreak in new[] { "\r\n", "\r" }) {
             var field = new SimulatedField("", lineBreak: lineBreak); var slot = new LiveInlineSlot(); slot.Begin("t", field);
-            slot.Reconcile("t", "Use the police report"); slot.Reconcile("t", "Use the police report template. Officer");
-            Check("the spoken template command can appear provisionally", field.Value == "Use the police report");
+            slot.Reconcile("t", "Template police report"); slot.Reconcile("t", "Template police report. Officer");
+            Check("the spoken template command can appear provisionally", field.Value == "Template police report");
             var final = slot.Finalize("t", "Narrative\nOfficer Pesh arrived.\n\nSecond line.");
             string expected = $"Narrative{lineBreak}Officer Pesh arrived.{lineBreak}{lineBreak}Second line.";
             Check($"the command is replaced by the formatted text once, with the field's own line breaks ({lineBreak.Length})", final.Result == LiveFinal.Applied && field.Value == expected);
