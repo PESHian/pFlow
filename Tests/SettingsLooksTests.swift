@@ -160,31 +160,30 @@ struct SettingsLooksTests {
         #expect(names.firstIndex(of: "Live text") == shortcut + 1)
     }
 
+    @Test func iconHintsDescribeTheNextActionInEveryState() {
+        for dock in [false, true] {
+            for menu in [false, true] {
+                let dockHint = SettingsContent.iconHint(dock: true, showInDock: dock, showInMenuBar: menu)
+                let menuHint = SettingsContent.iconHint(dock: false, showInDock: dock, showInMenuBar: menu)
+                let hidden = !dock && !menu ? "Both icons are hidden. " : ""
+                #expect(dockHint == (!dock ? hidden + "Turn on to show the Dock icon." : menu
+                    ? "Turn off to hide the Dock icon and use the menu bar."
+                    : "Turn off to hide both icons. Use Spotlight to reopen pFlow."))
+                #expect(menuHint == (!menu ? hidden + "Turn on to show the menu bar icon." : dock
+                    ? "Turn off to hide the menu bar icon and use the Dock."
+                    : "Turn off to hide both icons. Use Spotlight to reopen pFlow."))
+            }
+        }
+    }
+
     @Test(.enabled(if: shots != nil)) func renderSettingsLooks() throws {
         let folder = URL(fileURLWithPath: Self.shots!)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for (look, name) in Self.looks {
             for width in [CGFloat(420), 760] {
                 for mode in LiveTextMode.allCases {
-                    let content = VStack(alignment: .leading, spacing: Theme.pageInset) {
-                        VStack(alignment: .leading, spacing: Theme.rowInset) {
-                            SectionLabel("Live text")
-                            Card { LiveTextPicker(mode: .constant(mode), engine: mode == .typeInApp ? .whisper : .apple) }
-                        }
-                        VStack(alignment: .leading, spacing: Theme.rowInset) {
-                            SectionLabel("General")
-                            Card(padding: Theme.rowGap) {
-                                VStack(spacing: 0) {
-                                    SettingsToggleRow(title: "Launch at login", subtitle: "Open pFlow when you log in.", isOn: .constant(true))
-                                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
-                                    SettingsToggleRow(title: "Show in Dock", subtitle: "Turn off to hide the Dock icon and use the menu bar.", isOn: .constant(false))
-                                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
-                                    SettingsToggleRow(title: "Clean up transcripts", subtitle: "Turn on Apple Intelligence in System Settings to use this.", isOn: .constant(true))
-                                        .disabled(true)
-                                }
-                            }
-                        }
-                    }.padding(Theme.pageInset).background(PeshBackdrop())
+                    let model = SettingsLayoutTests.fixture(mode: mode, engine: mode == .typeInApp ? .whisper : .apple)
+                    let content = SettingsContent(model: model).padding(Theme.pageInset).background(PeshBackdrop())
                     let rep = try render(content, width: width, look: name)
                     try rep.representation(using: .png, properties: [:])?
                         .write(to: folder.appending(path: "settings-\(Int(width))-\(mode.rawValue)-\(look).png"))

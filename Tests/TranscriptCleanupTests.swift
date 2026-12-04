@@ -1,7 +1,14 @@
+import Foundation
 import Testing
 @testable import PFlow
 
 struct TranscriptCleanupTests {
+    @Test func cleanupRequestSourceKeepsTheLiveRequestLine() throws {
+        let source = try String(contentsOf: TestSources.root.appending(path: "Sources/Services/TranscriptCleanupService.swift"), encoding: .utf8)
+        let requestLines = source.split(separator: "\n").filter { $0.contains("let prompt =") }
+        #expect(requestLines.map(String.init) == [#"        let prompt = "Edit this transcript:\n<transcript>\n\(text)\n</transcript>""#])
+    }
+
     @Test func rejectsDroppedClausesNegationAndMeaningfulWords() {
         #expect(!TranscriptCleanupService.isFaithful(input: "I spoke to Sinton, and you will see what I mean.", output: "I spoke to Sinton.", vocabulary: ["Sinton"]))
         #expect(!TranscriptCleanupService.isFaithful(input: "The staff did not arrive.", output: "The staff did arrive."))
@@ -100,7 +107,7 @@ extension TranscriptCleanupTests {
 
         Preserve these names and terms when they already occur in the transcript: Pesh. Never replace another word with one of these names. Exact spelling replacements are applied separately.
 
-        Outside the permitted edits, keep the original words and their meaning; add nothing and make no summary.
+        Preserve the speaker's wording and meaning everywhere else. Do not summarize and do not add content.
         """
         #expect(instruction == expected)
     }

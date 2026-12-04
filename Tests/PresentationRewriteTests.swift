@@ -23,13 +23,13 @@ struct PresentationRewriteTests {
         #expect(!model.historySaved)
         #expect(model.phase == .listening && model.livePreview)
         #expect(model.device == "Fictional microphone")
-        #expect(model.level == 0 && model.levels.count == 32 && model.levels.allSatisfy { $0 == 0 })
+        #expect(model.level == 0 && model.levels.count == HUDModel.waveformSampleCount && model.levels.allSatisfy { $0 == 0 })
     }
 
     @Test func meterKeepsOnlyTheLatestSamplesInTimeOrder() {
         let model = HUDModel()
         for sample in 0..<65 { model.appendLevel(Float(sample)) }
-        #expect(model.levels == Array(33..<65).map(Float.init))
+        #expect(model.levels == Array((65 - HUDModel.waveformSampleCount)..<65).map(Float.init))
         #expect(model.level == 64)
         // A restored or test model with no samples must not trap on a meter update.
         model.levels = []

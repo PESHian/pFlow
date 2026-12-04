@@ -268,6 +268,19 @@ struct SettingsContent: View {
         }
     }
 
+    static func iconHint(dock: Bool, showInDock: Bool, showInMenuBar: Bool) -> String {
+        let enabled = dock ? showInDock : showInMenuBar
+        let otherEnabled = dock ? showInMenuBar : showInDock
+        let icon = dock ? "Dock" : "menu bar"
+        let other = dock ? "menu bar" : "Dock"
+        if !enabled {
+            return (otherEnabled ? "" : "Both icons are hidden. ") + "Turn on to show the \(icon) icon."
+        }
+        return otherEnabled
+            ? "Turn off to hide the \(icon) icon and use the \(other)."
+            : "Turn off to hide both icons. Use Spotlight to reopen pFlow."
+    }
+
     private var generalSection: some View {
         SettingsGroup(title: "General", padding: Theme.rowGap) {
                 VStack(spacing: 0) {
@@ -279,21 +292,15 @@ struct SettingsContent: View {
                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                     SettingsToggleRow(
                         title: "Show in Dock",
-                        subtitle: model.showInMenuBar.wrappedValue
-                            ? "Turn off to hide the Dock icon and use the menu bar."
-                            : (model.showInDock.wrappedValue
-                                ? "Turn off to hide both icons. Use Spotlight to reopen pFlow."
-                                : "Both icons are hidden. Use Spotlight to reopen pFlow."),
+                        subtitle: SettingsContent.iconHint(dock: true, showInDock: model.showInDock.wrappedValue,
+                                                           showInMenuBar: model.showInMenuBar.wrappedValue),
                         isOn: model.showInDock
                     )
                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                     SettingsToggleRow(
                         title: "Show in menu bar",
-                        subtitle: model.showInDock.wrappedValue
-                            ? "Turn off to hide the menu bar icon and use the Dock."
-                            : (model.showInMenuBar.wrappedValue
-                                ? "Turn off to hide both icons. Use Spotlight to reopen pFlow."
-                                : "Both icons are hidden. Use Spotlight to reopen pFlow."),
+                        subtitle: SettingsContent.iconHint(dock: false, showInDock: model.showInDock.wrappedValue,
+                                                           showInMenuBar: model.showInMenuBar.wrappedValue),
                         isOn: model.showInMenuBar
                     )
                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
@@ -312,7 +319,7 @@ struct SettingsContent: View {
                     SettingsToggleRow(
                         title: "Clean up transcripts",
                         subtitle: model.cleanupAvailable
-                            ? "Punctuate your text, lay out lists, and apply corrections you speak with your selected Apple Intelligence option."
+                            ? "Use your selected Apple Intelligence option to punctuate text, lay out lists, and apply spoken corrections."
                             : "Turn on Apple Intelligence in System Settings to use this.",
                         isOn: model.cleanup
                     )

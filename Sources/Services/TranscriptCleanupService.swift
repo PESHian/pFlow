@@ -75,7 +75,7 @@ final class TranscriptCleanupService: TranscriptCleaning {
         """
 
     private static let closing =
-        "Outside the permitted edits, keep the original words and their meaning; add nothing and make no summary."
+        "Preserve the speaker's wording and meaning everywhere else. Do not summarize and do not add content."
 
     private static func dictionaryRule(_ vocabulary: [String]) -> String {
         """

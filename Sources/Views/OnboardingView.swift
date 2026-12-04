@@ -61,7 +61,7 @@ struct OnboardingView: View {
         if app.permissions.allGranted {
             return "You're ready. Hold \(app.activationKey.name) to dictate; release to insert."
         }
-        return "Allow all three to begin. No restart is needed."
+        return "Allow the required permissions to begin. No restart is needed."
     }
 }
 
