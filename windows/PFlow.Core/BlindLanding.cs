@@ -4,6 +4,12 @@ namespace PFlow.Core;
 public static class BlindLanding
 {
     public static async Task<bool> Run(string typed, string final, Func<bool> safe,
+        Func<int, bool> select, Func<Task<string?>> copy, Func<string, Task> paste, Action collapse, Func<Task> restore)
+    {
+        try { return await Apply(typed, final, safe, select, copy, paste, collapse); }
+        finally { await restore(); }
+    }
+    static async Task<bool> Apply(string typed, string final, Func<bool> safe,
         Func<int, bool> select, Func<Task<string?>> copy, Func<string, Task> paste, Action collapse)
     {
         if (!safe()) return false;

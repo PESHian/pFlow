@@ -52,6 +52,23 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
         finally { Native.CloseClipboard(); }
     }
     internal static Func<uint, IntPtr> ReadData { get; set; } = Native.GetClipboardData;
+    internal uint CopySequence => Installed ? InstalledSequence : SourceSequence;
+    /// Accept only the observed copy transition, under the lock. Every later write/restore still
+    /// requires this exact sequence; a second clipboard change makes the lease moot.
+    internal string? AcceptExternalCopy(uint before, uint after)
+    {
+        Open();
+        try {
+            if (before != CopySequence || after == before || Native.GetClipboardSequenceNumber() != after) return null;
+            Installed = true; InstalledSequence = after;
+            IntPtr handle = Native.GetClipboardData(13);
+            if (handle == IntPtr.Zero || Native.GlobalSize(handle).ToUInt64() > 2 * (BlindLive.Cap + 2)) return null;
+            var pointer = Native.GlobalLock(handle);
+            if (pointer == IntPtr.Zero) return null;
+            try { return Marshal.PtrToStringUni(pointer); }
+            finally { Native.GlobalUnlock(handle); }
+        } finally { Native.CloseClipboard(); }
+    }
     internal static ClipboardCapture<ClipboardLease>? BeginCapture(bool keep)
     {
         if (keep || Pending.Any(Native.GetClipboardSequenceNumber())) return null;

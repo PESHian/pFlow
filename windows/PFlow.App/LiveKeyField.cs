@@ -20,6 +20,7 @@ namespace PFlow.Windows;
 internal sealed class LiveKeyField : ILiveTextField
 {
     internal static bool Enabled { get; set; } = true;
+    internal static bool BlindEnabled { get; set; } = true;
     static readonly string[] Browsers = ["chrome", "msedge"], Hosts = ["Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND"];
     readonly AutomationElement element;
     readonly int[] runtimeId;
@@ -282,7 +283,7 @@ internal sealed class LiveKeyField : ILiveTextField
     /// run last, immediately before SendInput. What remains: a change in the microseconds between the
     /// last check and SendInput cannot be seen, and a composition in an input method this cannot detect
     /// (see `Composing`) changes the text; the read-back after each write then ends typing.
-    string? Unsafe()
+    internal string? Unsafe()
     {
         try {
             var focused = AutomationElement.FocusedElement;
@@ -300,7 +301,7 @@ internal sealed class LiveKeyField : ILiveTextField
         return null;
     }
 
-    bool SendChecked(params Native.Input[] inputs)
+    internal bool SendChecked(params Native.Input[] inputs)
     {
         BeforeSend?.Invoke();
         if (Unsafe() is string why) {

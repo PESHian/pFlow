@@ -33,6 +33,7 @@ internal sealed partial class InsertionTarget
     public async Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null, SelectionWrite? write = null)
     {
         cancel.ThrowIfCancellationRequested();
+        if (standIn && BlindFinish != null) return await BlindFinish(text, clipboardOwner, keepClipboard, cancel);
         var now = Capture();
         if (!SameWindow(now) || !now.runtimeId.SequenceEqual(runtimeId)) throw new InvalidOperationException("Focus changed. Your text is in History.");
         if (now.cut) { now.Log("replace refused: " + FieldRead.CutReason); throw new InvalidOperationException("The field changed. Your text is in History."); }

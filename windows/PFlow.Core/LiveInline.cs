@@ -562,7 +562,7 @@ public sealed class LiveInlineSession
         bool writable = state.Selection != null && field.CanWriteRanges();
         var ownership = LiveInlineOwnership.Begin(state, writable, out refused, out detail);
         Recorder.Event("typing.begin", new DiagField("result", refused?.ToString() ?? "started"), new DiagField("why", detail), new DiagField("method", field.Method),
-            new DiagField("textRead", state.Value != null), new DiagField("textLength", state.Value?.Length ?? -1), new DiagField("selection", state.Selection is TextSpan s ? s.Start + "+" + s.Length : "-"),
+            new DiagField("standIn", field is IBlindLiveTextField), new DiagField("textRead", state.Value != null), new DiagField("textLength", state.Value?.Length ?? -1), new DiagField("selection", state.Selection is TextSpan s ? s.Start + "+" + s.Length : "-"),
             new DiagField("caretBefore", LiveInlineOwnership.CharacterKind(state.Value, (state.Selection?.Start ?? 0) - 1)),
             new DiagField("caretAt", LiveInlineOwnership.CharacterKind(state.Value, state.Selection?.Start ?? -1)),
             new DiagField("sameField", state.Element == LiveFieldState.Target), new DiagField("trusted", state.Trusted), new DiagField("password", state.Secure));
@@ -607,6 +607,12 @@ public sealed class LiveInlineSession
     }
     (LiveFinal Result, LiveStop? Stop) Finish(string text)
     {
+        if (field is IBlindLiveTextField blind) {
+            if (!BlindLive.CanLand(blind.Uncertain, field.PersonActedDuringTake(), true)) return (LiveFinal.Left, LiveStop.Uncertain);
+            if (blind.TypedText.Length == 0) return (LiveFinal.NotTyped, null);
+            Selection = new OwnedWords(0, blind.TypedText) { PersonActed = field.PersonActedSinceSelect };
+            return (LiveFinal.Replace, null);
+        }
         if (ownership.Stopped != null && !ownership.Touched) return (LiveFinal.NotTyped, null);
         if (field.AppendOnly) {
             // Nothing typed: the finished text goes in the normal, checked way.

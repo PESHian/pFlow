@@ -19,6 +19,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
 {
     internal ClipboardLease? PreparedClipboard;
     internal bool ClipboardPrepared;
+    internal Func<string, IntPtr, bool, CancellationToken, Task<string>>? BlindFinish;
     internal bool CanType(string text) => !standIn && TypingSafe(Win32, text);
     readonly AutomationElement element;
     readonly int[] runtimeId;
@@ -183,7 +184,14 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     /// readable Chrome or Edge web field (typed characters); null with the reason otherwise.
     internal ILiveTextField? LiveField(out string why)
     {
-        if (standIn) { why = "standIn=yes"; return null; }
+        if (standIn) {
+            why = "standIn=yes";
+            if (!BlindLive.Offered(standIn, LiveKeyField.BlindEnabled)) return null;
+            var blind = new LiveBlindKeyField(element, foreground, processId);
+            if (!blind.CanWriteRanges()) return null;
+            BlindFinish = (final, owner, keep, cancel) => DeliverStandInOverLive(final, blind, owner, keep, cancel);
+            return blind;
+        }
         if (!readable) {
             why = placeholder ? "Chromium placeholder pane (field not readable yet)"
                 : Refusal == "selections=0" ? LiveStartRetry.CaretUnreadable + " (no selection)" : "field not readable: " + Refusal;

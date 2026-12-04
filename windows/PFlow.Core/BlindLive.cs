@@ -4,6 +4,17 @@ namespace PFlow.Core;
 public static class BlindLive
 {
     public const int Cap = 1200;
+    public static bool Offered(bool standIn, bool enabled) => standIn && enabled;
+    public static bool CanLand(bool uncertain, bool personActed, bool focused) => !uncertain && !personActed && focused;
+    public readonly record struct KeyStroke(ushort Key, bool Up = false);
+    public static KeyStroke[] SelectKeys(int count)
+    {
+        if (count is < 1 or > 32) throw new ArgumentOutOfRangeException(nameof(count));
+        var keys = new List<KeyStroke> { new(0x10) };
+        for (int i = 0; i < count; i++) { keys.Add(new(0x25)); keys.Add(new(0x25, true)); }
+        keys.Add(new(0x10, true));
+        return [.. keys];
+    }
     public static bool Allowed(string text) => text.Length <= Cap && text.All(c =>
         !char.IsSurrogate(c) && (char.IsLetterOrDigit(c) || " .,?!':;-".Contains(c)));
 

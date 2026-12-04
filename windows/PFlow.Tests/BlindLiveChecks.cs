@@ -6,6 +6,10 @@ internal static class BlindLiveChecks
     {
         int count = 0;
         void Check(bool value) { if (!value) throw new Exception($"Blind live check {count + 1} failed"); count++; }
+        Check(BlindLive.Offered(true, true));
+        Check(!BlindLive.Offered(true, false));
+        Check(!BlindLive.Offered(false, true));
+        Check(!BlindLive.Offered(false, false));
         foreach (string s in new[] { "", "Plain letters", "123", " .,?!':;-", "café", new string('a', BlindLive.Cap) }) Check(BlindLive.Allowed(s));
         foreach (string s in new[] { "\n", "\r", "\t", "😀", "a\u0301", "@", "“", "_", new string('a', BlindLive.Cap + 1) }) Check(!BlindLive.Allowed(s));
         Check(BlindLive.Plan("otters wait", "otters wait") == new BlindLive.Replacement(0, ""));

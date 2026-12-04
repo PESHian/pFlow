@@ -136,6 +136,8 @@ namespace PFlow.Windows {
     internal sealed partial class InsertionTarget(string initial) : IInsertionTarget {
         internal string Value = initial; internal int Types, Pastes; internal bool Changed; internal InsertionTarget? Next;
         internal ClipboardLease? PreparedClipboard; internal bool ClipboardPrepared;
+        internal Func<string, IntPtr, bool, CancellationToken, Task<string>>? BlindFinish;
+        bool standIn => StandIn;
         internal bool StandIn;
         internal bool CanType(string text) => !StandIn && TypingSafe(false, text);
         readonly string before = initial; readonly int start = 0, length = initial.Length; readonly bool readable = true, cut = false, placeholder = false;
