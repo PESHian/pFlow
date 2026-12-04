@@ -283,7 +283,7 @@ internal sealed class LiveKeyField : ILiveTextField
     /// run last, immediately before SendInput. What remains: a change in the microseconds between the
     /// last check and SendInput cannot be seen, and a composition in an input method this cannot detect
     /// (see `Composing`) changes the text; the read-back after each write then ends typing.
-    internal string? Unsafe()
+    internal string? Unsafe(bool checkKeys = true)
     {
         try {
             var focused = AutomationElement.FocusedElement;
@@ -294,21 +294,24 @@ internal sealed class LiveKeyField : ILiveTextField
         IntPtr front = Native.GetForegroundWindow();
         if (front != window) return "another window came to the front";
         if (LiveTextField.FocusedControl(front) != control) return "focus moved to another control";
-        if (!ReadyToWrite) return "a key is held";
-        if (KeyDown()) return "the person is typing";
+        if (checkKeys && !ReadyToWrite) return "a key is held";
+        if (checkKeys && KeyDown()) return "the person is typing";
         if (Composing(window, control)) return "an input method is active";
         if (InputComposition.PanelOpen()) return "the emoji or clipboard panel is open";
         return null;
     }
 
+    internal bool LastSendDispatched { get; private set; }
     internal bool SendChecked(params Native.Input[] inputs)
     {
+        LastSendDispatched = false;
         BeforeSend?.Invoke();
         if (Unsafe() is string why) {
             aborted = true;
             Diagnostics.Recorder.Event("typing.guard", new DiagField("stopped", why));
             return false;
         }
+        LastSendDispatched = true;
         LastReplaceSentKeys = true; // Even a partial SendInput must remain uncertain.
         return Send(inputs);
     }

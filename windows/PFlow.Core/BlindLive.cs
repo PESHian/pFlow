@@ -23,7 +23,7 @@ public static class BlindLive
     {
         int common = 0;
         while (common < typed.Length && common < final.Length && typed[common] == final[common]) common++;
-        if (common == typed.Length) return new(0, final[common..]);
+        if (common == typed.Length && common > 0) common = Math.Max(0, common - 32);
         while (common > 0 && !char.IsWhiteSpace(typed[common - 1])) common--;
         return new(typed.Length - common, final[common..]);
     }

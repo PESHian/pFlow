@@ -52,9 +52,36 @@ internal static class ClipboardHoldChecks
     public static int Run()
     {
         passed = 0;
-        SecondTakeEndsEarly(); SecondTakeSucceeds(); MootReturn(); ReadyCopies();
+        ExternalCopies(); SecondTakeEndsEarly(); SecondTakeSucceeds(); MootReturn(); ReadyCopies();
         Console.WriteLine($"{passed} clipboard return checks passed.");
         return passed;
+    }
+
+    static void ExternalCopies()
+    {
+        foreach (bool busy in new[] { false, true }) {
+            var returns = new ClipboardHold<Saved>.Returns(); var board = new Board { Text = PersonText };
+            var lease = new Lease(returns, board);
+            uint before = board.Sequence;
+            lease.BeginExternalCopy();
+            board.Set("Docs slice"); board.Sequence += 4;
+            Check("multi-format copy adopted under lock", lease.ObserveExternalCopy(before, board.Sequence, true));
+            board.Busy = busy;
+            Check("rejected external copy restore or pending", lease.Restore() == !busy);
+            lease.Dispose(); board.Busy = false; returns.Tick(100, board.Sequence);
+            Check("rejected busy/cancel copy returns person", board.Text == PersonText && returns.Count == 0);
+        }
+        var waiting = new ClipboardHold<Saved>.Returns(); var delayed = new Board { Text = PersonText };
+        var pending = new Lease(waiting, delayed); uint source = delayed.Sequence;
+        pending.BeginExternalCopy(); pending.Dispose();
+        waiting.Tick(100, delayed.Sequence);
+        Check("timeout retains saved copy", waiting.Count == 1 && pending.Held != null);
+        delayed.Set("Late Docs slice"); delayed.Sequence += 3;
+        waiting.Tick(150, delayed.Sequence);
+        Check("late transition not discarded before adoption", waiting.Count == 1 && pending.Held != null);
+        Check("late copy adopted", pending.ObserveExternalCopy(source, delayed.Sequence, true));
+        waiting.Tick(200, delayed.Sequence);
+        Check("late copy restored", delayed.Text == PersonText && waiting.Count == 0);
     }
 
     static void ReadyCopies()

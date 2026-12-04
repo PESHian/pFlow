@@ -155,13 +155,14 @@ namespace PFlow.Windows {
         internal InsertionTarget Capture() => Next = new(Value) { Changed = Changed, emptyEditor = emptyEditor, emptyEditorRead = emptyEditorRead };
         internal void BeganEmpty() { emptyEditor = new EditorPlaceholder.Start(null); emptyEditorRead = true; }
         bool SameWindow(InsertionTarget other) => true;
-        void Validate() { if (Changed || own?.Mismatch(Value, start, length) != null) throw new InvalidOperationException("Field changed"); }
+        internal int Validations;
+        void Validate() { Validations++; if (Changed || own?.Mismatch(Value, start, length) != null) throw new InvalidOperationException("Field changed"); }
         void Ready(bool keys) => Validate();
         void Log(string message) { }
         FieldState ValidatePaste() => State;
         void ValidateFocus() => Validate();
         string Read() => Value;
-        static bool Answers(IntPtr app, uint ms) => true;
+        static bool Answers(IntPtr app, uint ms) => BlindNative.Mode != "busy";
         static bool ApplyPlainValue(FakeElement e, System.Windows.Automation.ValuePattern p, string value, int caret, Action validate) => throw new Exception("Unexpected Win32 path");
         string Unmatched(string a, string b) => "Unmatched";
         public Task<string> Insert(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null) => StandIn ? DeliverStandIn(text, owner, keep, cancel, rtf) : Deliver(text, owner, keep, cancel, rtf);
@@ -179,14 +180,17 @@ namespace PFlow.Windows {
         Task<(string Status, bool Late)> Confirm(string expected, int ms, bool pasted, string beforeText) => Task.FromResult(("Inserted", false));
         async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keep, string log,
             Func<Task<string>> confirm, Func<bool> busy, Func<bool> answers, CancellationToken cancel,
-            Func<Payload>? refresh, Func<string, Task<string>>? fallback) {
+            Func<Payload>? refresh = null, Func<string, Task<string>>? fallback = null, Action? dispatched = null) {
             ClipboardLease.Used = lease;
             if (PasteWrites) {
                 Validate(); cancel.ThrowIfCancellationRequested();
-                Pastes++; Value = Prepare(State, text).Expected; Wrote();
+                Pastes++; Value = Prepare(State, text).Expected; Wrote(); dispatched?.Invoke();
+                BlindNative.Paste(text);
                 if (AfterWrite == "throw") throw new InvalidOperationException("Fictional restore failure");
                 if (AfterWrite == "cancel") throw new OperationCanceledException();
-                return AfterWrite == "unconfirmed" ? "Unconfirmed" : await confirm();
+                var confirmed = await confirm();
+                BlindNative.Deferred = busy();
+                return AfterWrite == "unconfirmed" ? "Unconfirmed" : confirmed;
             }
             // A clipboard changed after Ready. Exercise the real delivery fallback callback.
             if (fallback == null) throw new InvalidOperationException("No safe fallback");
@@ -195,12 +199,20 @@ namespace PFlow.Windows {
     }
     internal sealed class FakeElement { internal bool TryGetCurrentPattern(object pattern, out object value) { value = null!; return false; } }
     internal sealed class ClipboardLease : IDisposable {
-        internal static ClipboardLease? NextReady, Used; internal static bool LastTypeable; internal static int NewReads;
+        internal static ClipboardLease? NextReady, Used; internal static bool LastTypeable, LastKeep; internal static int NewReads;
         internal ClipboardLease() { }
         internal ClipboardLease(IntPtr owner, bool restore) { NewReads++; throw new InvalidOperationException("Unexpected synchronous clipboard read"); }
         internal static ClipboardCapture<ClipboardLease>? BeginCapture(bool skip) => null;
-        internal static Task<ClipboardLease?> Ready(IntPtr owner, bool keep, bool typeable, ClipboardCapture<ClipboardLease>? capture, CancellationToken cancel) { LastTypeable = typeable; return Task.FromResult(NextReady); }
-        internal static void KeepCopy(IntPtr owner, string text) { }
+        internal static Task<ClipboardLease?> Ready(IntPtr owner, bool keep, bool typeable, ClipboardCapture<ClipboardLease>? capture, CancellationToken cancel) { LastKeep = keep; LastTypeable = typeable; return Task.FromResult(NextReady); }
+        Action? afterRestore;
+        internal void AfterRestore(Action action) => afterRestore = action;
+        internal void CompleteDeferred() { Restore(); afterRestore?.Invoke(); }
+        internal uint CopySequence => BlindNative.Sequence;
+        internal void BeginExternalCopy(uint process) { }
+        internal string? AcceptExternalCopy(uint before, uint after) => AcceptExternalCopy(before);
+        internal string? AcceptExternalCopy(uint before) => BlindNative.Copied;
+        internal bool Restore() { BlindNative.Clipboard = "marker"; return true; }
+        internal static void KeepCopy(IntPtr owner, string text) { BlindNative.Clipboard = text; }
         public void Dispose() { }
     }
 }
