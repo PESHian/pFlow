@@ -44,10 +44,13 @@ internal sealed class LiveBlindKeyField : IBlindLiveTextField
             catch (InvalidOperationException) { }
         }
     }
+    internal bool LastSendDispatched { get; private set; }
     internal bool Send(params Native.Input[] inputs)
     {
+        LastSendDispatched = false;
         if (Uncertain || PersonActedDuringTake()) return false;
-        if (!guard.SendChecked(inputs)) { Uncertain = true; if (guard.LastSendDispatched) ReleaseModifiers(); return false; }
+        if (!guard.SendChecked(inputs)) { LastSendDispatched = guard.LastSendDispatched; Uncertain = true; if (guard.LastSendDispatched) ReleaseModifiers(); return false; }
+        LastSendDispatched = true;
         return true;
     }
 }

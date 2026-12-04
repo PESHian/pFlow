@@ -15,8 +15,9 @@ mutants = [
  ('post-paste-arrow', 'Core/BlindLanding.cs', 'dispatched?.Invoke() != true && ', '', 'PipelineTests', '--blind-live-only'),
  ('paste-settle', 'App/InsertionTarget.Blind.cs', 'if (!busy) await Task.Delay(500);', '', 'PipelineTests', '--blind-live-only'),
  ('paste-defer', 'App/InsertionTarget.Blind.cs', '}, () => busy,', '}, () => false,', 'PipelineTests', '--blind-live-only'),
- ('full-copy', 'App/InsertionTarget.Blind.cs', 'else ClipboardLease.KeepCopy(owner, final);', 'else ClipboardLease.KeepCopy(owner, "suffix");', 'PipelineTests', '--blind-live-only'),
+ ('full-copy', 'App/InsertionTarget.Blind.cs', 'ClipboardLease.KeepCopy(owner, final);', 'ClipboardLease.KeepCopy(owner, "suffix");', 'PipelineTests', '--blind-live-only'),
  ('keep-refusal', 'App/InsertionTarget.Blind.cs', 'if (landed && keep)', 'if (keep)', 'PipelineTests', '--blind-live-only'),
+ ('zero-selection-arrow', 'App/InsertionTarget.Blind.cs', '() => selectedKeys && field.CleanupSafe', '() => field.CleanupSafe', 'PipelineTests', '--blind-live-only'),
  ('heavy-batches', 'App/InsertionTarget.Blind.cs', 'try { return !cancel.IsCancellationRequested && field.Safe; }', 'try { Validate(); return !cancel.IsCancellationRequested && field.Safe; }', 'PipelineTests', '--blind-live-only'),
  ('uia-exception', 'App/InsertionTarget.Blind.cs', 'or COMException', '', 'PipelineTests', '--blind-live-only'),
  ('short-clipboard-wait', 'App/DictationPipeline.cs', '(!target.StandIn && (typing?.Typed() == true || target.CanType(text)))', '(typing?.Typed() == true || target.CanType(text))', 'PipelineTests', '--blind-live-only'),
@@ -24,6 +25,8 @@ mutants = [
 for filename, project in [('Core/BlindLive.cs', 'Tests'), ('App/InsertionTarget.Blind.cs', 'PipelineTests')]:
  source = root / ('windows/PFlow.' + filename)
  previous = subprocess.check_output(['git', 'show', 'c45d65b:windows/PFlow.' + filename], cwd=root, text=True)
+ # Keep the old implementation's call compatible with the current native-test adapter.
+ if project == 'PipelineTests': previous = previous.replace('BeginExternalCopy(process)', 'BeginExternalCopy(process, app)')
  mutants.append(('old-' + project, filename, source.read_text(), previous, project, '--blind-live-only'))
 for name, filename, old, new, project, argument in mutants:
  if len(sys.argv) > 1 and name not in sys.argv[1:]: continue

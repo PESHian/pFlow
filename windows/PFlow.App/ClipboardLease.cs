@@ -55,26 +55,22 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
     internal uint CopySequence => Installed ? InstalledSequence : SourceSequence;
     /// Accept only the observed copy transition, under the lock. Every later write/restore still
     /// requires this exact sequence; a second clipboard change makes the lease moot.
-    uint externalProcess; long externalStarted; IntPtr externalWindow;
-    internal void BeginExternalCopy(uint process) { externalProcess = process; externalStarted = Environment.TickCount64; externalWindow = Native.GetForegroundWindow(); BeginExternalCopy(); }
+    uint externalProcess; IntPtr externalWindow;
+    internal void BeginExternalCopy(uint process, IntPtr window) { externalProcess = process; externalWindow = window; BeginExternalCopy(Environment.TickCount64); }
     bool ObserveCopy(uint before) {
         Native.GetWindowThreadProcessId(GetClipboardOwner(), out uint pid);
         return ObserveExternalCopy(before, Native.GetClipboardSequenceNumber(), pid == externalProcess);
     }
-    protected override bool ResolveExternalCopy() {
-        if (!ExternalCopyPending) return true;
-        if (!Native.OpenClipboard(owner)) return false;
-        try {
-            uint current = Native.GetClipboardSequenceNumber();
-            if (ObserveCopy(SourceSequence)) return true;
-            // A newer personal copy wins. A copy ignored by a responsive app has no handoff to await.
-            if (current != SourceSequence || Environment.TickCount64 - externalStarted >= ClipboardReturn.LimitMs && InsertionTarget.Answers(externalWindow, ReadBack.AnswerMs)) {
-                AbandonExternalCopy(); return true;
-            }
-            return false;
-        }
-        finally { Native.CloseClipboard(); }
-    }
+    internal void FinishExternalCopy(bool sent = true) => ResolveCopy(sent);
+    bool ResolveCopy(bool sent) => FinishExternalCopy(Environment.TickCount64, sent,
+        () => InsertionTarget.Answers(externalWindow, ClipboardReturn.AskWaitMs), () => {
+            if (!Native.OpenClipboard(owner)) return false;
+            try {
+                Native.GetWindowThreadProcessId(GetClipboardOwner(), out uint pid);
+                return InspectExternalCopy(Native.GetClipboardSequenceNumber(), pid == externalProcess);
+            } finally { Native.CloseClipboard(); }
+        });
+    protected override bool ResolveExternalCopy() => ResolveCopy(true);
     internal string? AcceptExternalCopy(uint before)
     {
         Open();

@@ -7,7 +7,7 @@ internal static class BlindNativeChecks
     internal static async Task Run()
     {
         int count = 0;
-        foreach (string mode in new[] { "replace", "append", "identical", "mismatch", "readonly", "partial", "postPasteThrow", "cancel", "readonly-identical", "readonly-append", "safeException", "busy", "focusAfterBatch" })
+        foreach (string mode in new[] { "replace", "append", "identical", "mismatch", "readonly", "partial", "postPasteThrow", "cancel", "readonly-identical", "readonly-append", "safeException", "busy", "focusAfterBatch", "cancelBeforeBatch", "keepBusy" })
         foreach (bool keep in new[] { false, true }) {
             BlindNative.Reset(mode);
             var field = new LiveBlindKeyField();
@@ -17,17 +17,18 @@ internal static class BlindNativeChecks
             InsertionTarget.AfterWrite = mode == "postPasteThrow" ? "throw" : null;
             string? result = null;
             using var cancel = new CancellationTokenSource();
-            BlindNative.Cancel = mode == "cancel" ? cancel.Cancel : null;
+            BlindNative.Cancel = mode is "cancel" or "cancelBeforeBatch" ? cancel.Cancel : null;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             try { result = await target.DeliverStandInOverLive(final, field, IntPtr.Zero, keep, cancel.Token); }
             catch (InvalidOperationException) when (mode == "postPasteThrow") { }
             if (target.Validations > 3) throw new Exception("Heavy per-batch validation");
             if (mode == "busy") ClipboardLease.Used!.CompleteDeferred();
-            bool success = mode is "replace" or "append" or "identical" or "busy";
-            if (success && (BlindNative.Doc != final || result != InsertionTarget.Pasted + (mode == "busy" ? InsertionTarget.BusyNote : "") || BlindNative.Clipboard != (keep ? final : "marker"))) throw new Exception("Production blind success: " + mode);
+            bool success = mode is "replace" or "append" or "identical" or "busy" or "keepBusy";
+            if (success && (BlindNative.Doc != final || result != InsertionTarget.Pasted + (mode == "busy" ? InsertionTarget.BusyNote : "") || BlindNative.Clipboard != (keep && mode != "keepBusy" ? final : "marker"))) throw new Exception("Production blind success: " + mode);
             if (success && mode != "busy" && clock.ElapsedMilliseconds < 750) throw new Exception("Clipboard restored before paste settled");
             if (mode == "busy" && !BlindNative.Deferred) throw new Exception("Busy clipboard was not deferred");
             if (!success && mode != "postPasteThrow" && (result != LiveInlineText.LiveLeft || BlindNative.Clipboard != "marker" || BlindNative.Pastes != 0)) throw new Exception("Production blind refusal: " + mode);
+            if (mode == "cancelBeforeBatch" && BlindNative.Rights != 0) throw new Exception("Cleanup arrow without selection");
             if (mode == "partial" && BlindNative.Rights != 1 || mode == "postPasteThrow" && BlindNative.Rights != 0) throw new Exception("Production blind cleanup: " + mode);
             count++;
         }
@@ -50,11 +51,14 @@ namespace PFlow.Windows
     internal sealed class LiveBlindKeyField
     {
         internal string TypedText => new string('a', 70) + " fictional words";
-        internal bool Safe => BlindNative.Mode == "focusAfterBatch" && BlindNative.Batches > 0 ? false : BlindNative.Mode == "safeException" && BlindNative.Batches > 0 ? throw new COMException() : true;
+        int safeReads;
+        internal bool Safe { get { if (BlindNative.Mode == "cancelBeforeBatch" && ++safeReads == 2) BlindNative.Cancel?.Invoke(); return BlindNative.Mode == "focusAfterBatch" && BlindNative.Batches > 0 ? false : BlindNative.Mode == "safeException" && BlindNative.Batches > 0 ? throw new COMException() : true; } }
         internal bool CleanupSafe => BlindNative.Mode != "focusAfterBatch";
         internal void ReleaseModifiers() { }
         internal void Collapse() { BlindNative.Rights++; BlindNative.Selection = 0; }
+        internal bool LastSendDispatched { get; private set; }
         internal bool Send(params Native.Input[] keys) {
+            LastSendDispatched = true;
             if (keys.Any(k => k.Key == 0x25)) {
                 BlindNative.Batches++;
                 if (BlindNative.Mode == "partial" && BlindNative.Batches == 2) return false;

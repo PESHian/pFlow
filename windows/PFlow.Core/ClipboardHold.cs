@@ -41,9 +41,27 @@ public abstract class ClipboardHold<T> : IDisposable where T : class
     /// The clipboard pFlow's words made (then the person's copy, once back).
     public uint InstalledSequence { get; protected set; }
     protected bool ExternalCopyPending { get; private set; }
-    public void BeginExternalCopy() { ExternalCopyPending = true; Installed = true; InstalledSequence = SourceSequence; }
+    long externalStarted; uint? observedCopy;
+    public void BeginExternalCopy(long now = 0) { externalStarted = now; observedCopy = null; ExternalCopyPending = true; Installed = true; InstalledSequence = SourceSequence; }
+    // Only a transition seen during the immediate Ctrl+C poll can ever be adopted.
+    public void SawExternalCopy(uint current) { if (ExternalCopyPending && current != SourceSequence) observedCopy ??= current; }
+    public bool FinishExternalCopy(long now, bool sent, Func<bool> answers, Func<bool> inspect)
+    {
+        if (!ExternalCopyPending) return true;
+        if (!sent || now - externalStarted >= ClipboardReturn.LimitMs) { AbandonExternalCopy(); return true; }
+        bool responsive = answers(); // Never called from inside the clipboard lock.
+        if (!inspect()) return false; // Locked clipboard: keep the saved copy until inspection is possible.
+        if (ExternalCopyPending && responsive) AbandonExternalCopy();
+        return !ExternalCopyPending;
+    }
+    protected bool InspectExternalCopy(uint current, bool targetOwner)
+    {
+        if (current == SourceSequence) return true;
+        if (!ObserveExternalCopy(SourceSequence, current, targetOwner)) AbandonExternalCopy();
+        return true;
+    }
     public bool ObserveExternalCopy(uint before, uint current, bool targetOwner) {
-        if (!ExternalCopyPending || before != SourceSequence || current == before || !targetOwner) return false;
+        if (!ExternalCopyPending || before != SourceSequence || current == before || current != observedCopy || !targetOwner) return false;
         InstalledSequence = current; ExternalCopyPending = false; return true;
     }
     public void AbandonExternalCopy() { ExternalCopyPending = false; Installed = false; }

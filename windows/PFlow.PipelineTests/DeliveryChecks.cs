@@ -208,11 +208,13 @@ namespace PFlow.Windows {
         internal void AfterRestore(Action action) => afterRestore = action;
         internal void CompleteDeferred() { Restore(); afterRestore?.Invoke(); }
         internal uint CopySequence => BlindNative.Sequence;
-        internal void BeginExternalCopy(uint process) { }
+        internal void BeginExternalCopy(uint process, IntPtr window) { }
+        internal void SawExternalCopy(uint current) { }
+        internal void FinishExternalCopy(bool sent = true) { }
         internal string? AcceptExternalCopy(uint before, uint after) => AcceptExternalCopy(before);
         internal string? AcceptExternalCopy(uint before) => BlindNative.Copied;
         internal bool Restore() { BlindNative.Clipboard = "marker"; return true; }
-        internal static void KeepCopy(IntPtr owner, string text) { BlindNative.Clipboard = text; }
+        internal static void KeepCopy(IntPtr owner, string text) { if (BlindNative.Mode == "keepBusy") throw new InvalidOperationException(); BlindNative.Clipboard = text; }
         public void Dispose() { }
     }
 }

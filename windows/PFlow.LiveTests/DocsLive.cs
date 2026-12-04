@@ -120,6 +120,7 @@ internal static partial class Program
                 Keys(0x11, 0x41); Keys(0x11, 0x43); await Task.Delay(250);
                 string actual = System.Windows.Forms.Clipboard.GetText(), final = store.History[0].Text;
                 Keys(0x27);
+                // Includes window-switch take 13: switching back must reveal exactly the pre-release document.
                 bool exact = guard ? (actual == beforeFinish) : BlindLive.Matches(Normalize(actual).TrimEnd('\n'), Normalize(middle ? prefix + final + suffix : final).TrimEnd('\n'));
                 bool pass = (off ? liveLength == 0 : liveLength > 0) && exact && (take != 19 || TextProcessing.WordCount(final) >= 80) && clipboard && (result.Prompt != null) == guard;
                 Console.WriteLine($"DOCS {take} liveLength={liveLength} finalLength={final.Length} finalWords={TextProcessing.WordCount(final)} actualLength={actual.Length} exact={exact} clipboard={clipboard} card={result.Prompt != null} releaseMs={releaseMs} modelMs={modelMs:F0} insertMs={insertMs:F0} template={template} middle={middle} off={off} passed={pass}");

@@ -1,6 +1,5 @@
 global using System.Diagnostics;
 global using PFlow.Core;
-global using System.Diagnostics;
 using PFlow.Windows;
 
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());
