@@ -26,7 +26,7 @@ struct DictionaryView: View {
     private var learnedWords: some View {
         VStack(alignment: .leading, spacing: Theme.cardInset, content: {
             SectionLabel("Learned words")
-            Text("Help pFlow learn words and names it misses. It leans toward these when it hears them, and fixes first-letter slips like \u{201C}nora\u{201D} to \u{201C}Mora\u{201D} on device. Use Heard → Write above for exact spelling changes. pFlow also listens for the names and words in Templates › About you.")
+            Text("Help pFlow learn words and names it misses. These words guide recognition. A first-letter mistake such as \u{201C}nora\u{201D} instead of \u{201C}Mora\u{201D} is corrected on your Mac. Use Heard → Write above for exact spelling changes. pFlow also listens for the names and words in Templates › About you.")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             termEntry
