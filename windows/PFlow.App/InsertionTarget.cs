@@ -90,6 +90,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     internal string TypingNote { get; }
     /// Control kind, window class and UI framework of the field, for the insertion log. No text.
     internal string Kind { get; }
+    internal bool StandIn => standIn;
     /// Why the field cannot take text, for the log; null when it can.
     internal string? Refusal { get; }
     InsertionTarget(AutomationElement e, string text, int start, int length, bool readable, string? refusal, WeakField? weak = null, string? blocked = null, bool hidden = false,
@@ -101,7 +102,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         placeholder = blocked == null && !readable && refusal != null && ChromiumFocused();
         if (placeholder) { Refusal = refusal + "; Chromium placeholder pane"; Knock(); }
         using var process = Process.GetProcessById((int)processId); ApplicationName = process.ProcessName; ApplicationId = process.ProcessName;
-        TypingNote = TypingNoteFor(processId, ApplicationName); Kind = Describe(e) + (weak == null ? "" : " via " + weak.Kind) + " standIn=" + (standIn ? "yes" : "no");
+        TypingNote = TypingNoteFor(processId, ApplicationName); Kind = Describe(e) + (weak == null ? "" : " via " + weak.Kind);
     }
     /// The classic screen-reader knock on the focused Chromium window: WM_GETOBJECT
     /// with OBJID_CLIENT, which is what makes Chromium start building its tree.
@@ -148,7 +149,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     bool Win32 { get { try { return element.Current.FrameworkId == "Win32"; } catch (Exception error) when (error is ElementNotAvailableException or COMException) { return false; } } }
     /// The app as logs and reports name it (one rule: PrivateLog.AppLabel).
     internal string LogName => PrivateLog.AppLabel(ApplicationName);
-    void Log(string line) => InsertionLog.Record("insert " + LogName + " " + Kind + ": " + line);
+    void Log(string line) => InsertionLog.Record("insert " + LogName + " " + Kind + " standIn=" + (standIn ? "yes" : "no") + ": " + line);
     internal static string TypingNoteFor(uint process, string program)
     {
         var version = VersionInfo(process);
@@ -215,7 +216,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { }
         IntPtr control = LiveTextField.FocusedControl(foreground);
         return [new("app", LogName), new("appIntegrity", DiagnosticEnvironment.IntegrityName(LiveTextField.Integrity(processId))),
-            new("pflowIntegrity", DiagnosticEnvironment.IntegrityName(LiveTextField.Integrity(0))), new("field", Kind),
+            new("pflowIntegrity", DiagnosticEnvironment.IntegrityName(LiveTextField.Integrity(0))), new("field", Kind), new("standIn", standIn ? "yes" : "no"),
             new("focusedControl", control == IntPtr.Zero ? "none" : PrivateLog.ClassLabel(LiveTextField.BaseClass(control))), new("patterns", patterns), new("password", password),
             new("keyboardFocusable", focusable), new("readable", readable), new("placeholder", placeholder), new("emptyEditor", emptyEditorRead ? emptyEditor != null : null), new("weakField", weak?.Describe() ?? "none"), new("refusal", Refusal),
             new("keyboardLayout", DiagnosticEnvironment.ForegroundLayout(foreground))];

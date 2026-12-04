@@ -73,8 +73,12 @@ internal sealed class InputWatch
     {
         if (code >= 0) {
             var mouse = Marshal.PtrToStructure<HookMouse>(lp);
-            bool injected = false; // Count touch, pen, and other programs as person input.
-            if (PersonInput.Counts((int)wp.ToInt64(), injected, false)) Interlocked.Increment(ref seen);
+            // Preview is click-through, so WindowFromPoint would see the document beneath it.
+            bool ownWindow = InsertionTarget.RefusedWindows.Any(window => IsWindowVisible(window)
+                && Native.GetWindowRect(window, out var bounds)
+                && mouse.X >= bounds.Left && mouse.X < bounds.Right
+                && mouse.Y >= bounds.Top && mouse.Y < bounds.Bottom);
+            if (StandInEditor.CountsMouse(PersonInput.Counts((int)wp.ToInt64(), false, false), ownWindow)) Interlocked.Increment(ref seen);
         }
         return Native.CallNextHookEx(this.mouse, code, wp, lp);
     }
@@ -107,6 +111,8 @@ internal sealed class InputWatch
     {
         if (threadId != 0 && !ended) PostThreadMessage(threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
     }
+
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
 
     [StructLayout(LayoutKind.Sequential)] struct HookMouse { public int X, Y; public uint Data, Flags, Time; public nuint Extra; }
     [StructLayout(LayoutKind.Sequential)] struct Msg { public IntPtr Window; public int Id; public IntPtr WParam, LParam; public uint Time; public int X, Y; }

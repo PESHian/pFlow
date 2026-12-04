@@ -303,7 +303,7 @@ internal sealed partial class Program : Application
                 // Captured first: hiding the card could activate another window, which must never become the target.
                 target = InsertionTarget.Capture(); captureMs = Environment.TickCount64 - at;
                 prompt.Dismiss();
-                InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + (target.CanInsert ? " insertable" : " not insertable: " + target.Refusal) + " live=" + LiveTextModes.Resolve(store.Preferences.LiveTextMode) + " copy=" + store.Preferences.CopyDictationToClipboard);
+                InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + " standIn=" + (target.StandIn ? "yes" : "no") + (target.CanInsert ? " insertable" : " not insertable: " + target.Refusal) + " live=" + LiveTextModes.Resolve(store.Preferences.LiveTextMode) + " copy=" + store.Preferences.CopyDictationToClipboard);
                 session = new CancellationTokenSource(TimeSpan.FromHours(2));
                 sessionDirectory = Path.Combine(store.DirectoryPath, "recording-" + Guid.NewGuid()); Directory.CreateDirectory(sessionDirectory);
                 string mode = takeMode = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
@@ -491,7 +491,7 @@ internal sealed partial class Program : Application
                 try { again = InsertionTarget.Capture(); }
                 catch (InvalidOperationException error) { InsertionLog.Record("take: capture again refused: " + InsertionLog.Reason(error)); return; }
                 if (!first.SameWindow(again)) { InsertionLog.Record("take: focus left the window; placeholder kept"); return; }
-                if (again.CanInsert && !again.Placeholder) { target = again; InsertionLog.Record("take: field readable after " + wait + " ms: " + again.Kind); BeginTypingLate(again, "field readable during the take"); return; }
+                if (again.CanInsert && !again.Placeholder) { target = again; InsertionLog.Record("take: field readable after " + wait + " ms: " + again.Kind + " standIn=" + (again.StandIn ? "yes" : "no")); BeginTypingLate(again, "field readable during the take"); return; }
                 InsertionLog.Record("take: still the placeholder after " + wait + " ms");
             }
         } finally { LooksOver(owner); }

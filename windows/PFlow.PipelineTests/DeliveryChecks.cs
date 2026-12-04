@@ -26,6 +26,18 @@ internal static class DeliveryChecks
                 if (!refused) Check(ReferenceEquals(ClipboardLease.NextReady, ClipboardLease.Used) && ClipboardLease.NewReads == 0, "stand-in retains clipboard lease");
             } finally { InsertionTarget.PasteWrites = false; }
         }
+        foreach (bool saved in new[] { false, true }) {
+            var store = new StateStore(Path.Combine(root, "stand-in-clipboard-" + saved));
+            store.Preferences.CopyDictationToClipboard = false;
+            var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+            var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+            var target = new InsertionTarget("") { StandIn = true };
+            ClipboardLease.NextReady = saved ? new ClipboardLease() : null;
+            InsertionTarget.PasteWrites = false;
+            var outcome = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default);
+            Check(target.Pastes == 0 && target.Types == 0 && outcome.Prompt != null,
+                saved ? "stand-in changed clipboard refuses without typing" : "stand-in clipboard save failure refuses without typing");
+        }
         void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL delivery: " + name); checks++; }
         foreach (string route in new[] { "none", "saved", "spoken" }) foreach (bool ready in new[] { false, true }) {
             var store = new StateStore(Path.Combine(root, "delivery-" + route + ready));

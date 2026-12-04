@@ -16,14 +16,12 @@ internal static class StandInField
                 || !(process.ProcessName.Equals("chrome", StringComparison.OrdinalIgnoreCase) || process.ProcessName.Equals("msedge", StringComparison.OrdinalIgnoreCase))) return false;
             if (!field.TryGetCurrentPattern(TextPattern.Pattern, out var text)
                 || ((TextPattern)text).DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute) is true) return false;
-            var pages = new List<string?>(); int seen = 0;
             var walker = TreeWalker.RawViewWalker;
-            for (AutomationElement? node = field; node != null && pages.Count < 2; node = walker.GetParent(node)) {
-                if (node.Current.ControlType == ControlType.Document)
-                    pages.Add(node.TryGetCurrentPattern(ValuePattern.Pattern, out var value) ? ((ValuePattern)value).Current.Value : null);
-                if (++seen >= 8) break;
-            }
-            return StandInEditor.Matches(pages);
+            return StandInEditor.MatchesAncestors(field, walker.GetParent,
+                node => node.Equals(AutomationElement.RootElement),
+                node => node.Current.ControlType == ControlType.Document
+                    && node.TryGetCurrentPattern(ValuePattern.Pattern, out var value)
+                    ? ((ValuePattern)value).Current.Value : null);
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException or ArgumentException) { return false; }
     }
 }
