@@ -5,10 +5,10 @@ struct AppearanceView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
+        VStack(alignment: .leading, spacing: Theme.rowInset) {
             SectionLabel("Make it yours")
             Card {
-                VStack(alignment: .leading, spacing: Theme.s4) {
+                VStack(alignment: .leading, spacing: Theme.cardInset) {
                     HStack {
                         Text("Appearance").peshText(13, .medium)
                         Spacer()
@@ -26,9 +26,9 @@ struct AppearanceView: View {
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity)
-                                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9))
+                                .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: 9))
                                 .overlay(RoundedRectangle(cornerRadius: 9)
-                                    .strokeBorder(appearance.theme == theme ? Theme.accent : Theme.hairline, lineWidth: 1))
+                                    .strokeBorder(appearance.theme == theme ? Theme.accent : Theme.cardOutline, lineWidth: 1))
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -58,9 +58,9 @@ struct AppearanceView: View {
                                 }
                                 .padding(12)
                                 .frame(maxWidth: .infinity)
-                                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9))
+                                .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: 9))
                                 .overlay(RoundedRectangle(cornerRadius: 9)
-                                    .strokeBorder(appearance.waveformStyle == style ? Theme.accent : Theme.hairline, lineWidth: 1))
+                                    .strokeBorder(appearance.waveformStyle == style ? Theme.accent : Theme.cardOutline, lineWidth: 1))
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)

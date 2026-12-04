@@ -85,7 +85,7 @@ final class AudioCaptureService {
             if paused { engine.pause() }
             requireResumedAudio()
         } catch {
-            NSLog("pFlow: audio engine could not restart after a device change: \(error.localizedDescription)")
+            NSLog("pFlow: recording could not resume on the new audio device")
             stopGraph()
             isRunning = false
             onLost?()

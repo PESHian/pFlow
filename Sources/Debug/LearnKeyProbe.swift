@@ -31,7 +31,7 @@ private struct LearnProbeCard: View {
             sounds: .constant(true), copyDictation: .constant(false), cleanup: .constant(false))
         let section = SettingsContent(model: model).sections.first { $0.name == "Shortcut" }
         return (section?.view ?? AnyView(EmptyView()))
-            .padding(Theme.s5)
+            .padding(Theme.pageInset)
             .frame(width: 560)
     }
 }

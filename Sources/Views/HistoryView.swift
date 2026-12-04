@@ -25,19 +25,19 @@ struct HistoryView: View {
         })
     }
 
-    private var separator: some View { Divider().overlay(Theme.hairline) }
+    private var separator: some View { Divider().overlay(Theme.cardOutline) }
 
     private func unavailable(_ note: String) -> some View {
         Label(note, systemImage: "exclamationmark.triangle")
             .foregroundStyle(.orange).font(.system(size: 12))
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(EdgeInsets(top: Theme.s3, leading: Theme.s4, bottom: Theme.s3, trailing: Theme.s4))
+            .padding(EdgeInsets(top: Theme.rowInset, leading: Theme.cardInset, bottom: Theme.rowInset, trailing: Theme.cardInset))
             .accessibilityIdentifier("historyUnavailable")
     }
 
     private var searchBar: some View {
-        HStack(spacing: Theme.s3, content: {
+        HStack(spacing: Theme.rowInset, content: {
             Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
             TextField("Search transcripts", text: $search).font(.system(size: 13)).textFieldStyle(.plain)
             Spacer(minLength: 0)
@@ -47,26 +47,26 @@ struct HistoryView: View {
             }
         })
         .font(.system(size: 12))
-        .padding(.vertical, Theme.s3).padding(.horizontal, Theme.s4)
+        .padding(.vertical, Theme.rowInset).padding(.horizontal, Theme.cardInset)
     }
 
     @ViewBuilder private var history: some View {
         if matches.isEmpty {
-            VStack(spacing: Theme.s3, content: {
+            VStack(spacing: Theme.rowInset, content: {
                 Image(systemName: "text.bubble").font(.system(size: 30, weight: .light)).foregroundStyle(.tertiary)
-                Text(search.isEmpty ? "No transcripts yet" : "No matches")
+                Text(search.isEmpty ? "Your history is empty" : "No matches")
                     .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
                 if search.isEmpty {
-                    Text("Press your shortcut and start talking.").font(.system(size: 12)).foregroundStyle(.tertiary)
+                    Text("Hold your dictation key, then speak.").font(.system(size: 12)).foregroundStyle(.tertiary)
                 }
             }).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView(content: {
-                LazyVStack(spacing: Theme.s2, content: {
+                LazyVStack(spacing: Theme.rowGap, content: {
                     ForEach(matches) { transcript in
                         HistoryEntry(transcript: transcript, remove: { remove([transcript]) })
                     }
-                }).padding(Theme.s4)
+                }).padding(Theme.cardInset)
             })
         }
     }
@@ -84,13 +84,13 @@ private struct HistoryEntry: View {
     @State private var copyAcknowledged = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.s2, content: {
+        VStack(alignment: .leading, spacing: Theme.rowGap, content: {
             Text(transcript.text).textSelection(.enabled)
                 .font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
             metadata
         })
-        .padding(Theme.s3)
-        .modifier(PeshSurface(fill: isHovered ? Theme.surfaceHover : Theme.surface))
+        .padding(Theme.rowInset)
+        .modifier(PeshSurface(fill: isHovered ? Theme.hoverFill : Theme.cardFill))
         .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { isHovered = inside } }
         .task(id: copyAcknowledged) {
             guard copyAcknowledged else { return }
@@ -101,7 +101,7 @@ private struct HistoryEntry: View {
     }
 
     private var metadata: some View {
-        HStack(spacing: Theme.s2, content: {
+        HStack(spacing: Theme.rowGap, content: {
             Text(transcript.createdAt, format: .relative(presentation: .named))
                 .foregroundStyle(.tertiary)
             if let input = transcript.inputDeviceName {
@@ -118,7 +118,7 @@ private struct HistoryEntry: View {
             Button(action: copy, label: {
                 Label(copyAcknowledged ? "Copied" : "Copy", systemImage: copyAcknowledged ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 11, weight: .medium))
-            }).foregroundStyle(copyAcknowledged ? Theme.success : .secondary)
+            }).foregroundStyle(copyAcknowledged ? Theme.completionTint : .secondary)
             Button(action: remove, label: { Image(systemName: "trash") }).foregroundStyle(.secondary)
         }.buttonStyle(.plain)
     }

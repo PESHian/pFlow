@@ -49,14 +49,14 @@ struct SettingsView: View {
             cancelWhisperDownload: { whisper.cancelDownload() },
             intelligenceMode: $intelligence.mode,
             cloudUnavailableReason: intelligence.cloudUnavailableReason,
-            language: $app.dictationLanguage,
+            language: $app.preferredSpeechLanguage,
             locales: app.availableLocales,
             launchAtLogin: Binding(get: { app.launchAtLogin.isEnabled }, set: { app.launchAtLogin.set($0) }),
-            showInDock: $app.showInDock,
-            showInMenuBar: $app.showInMenuBar,
-            sounds: $app.soundsEnabled,
+            showInDock: $app.dockIconOn,
+            showInMenuBar: $app.menuIconOn,
+            sounds: $app.recordingCuesOn,
             copyDictation: $clipboard.copyDictation,
-            cleanup: $app.cleanupEnabled,
+            cleanup: $app.transcriptCleanupOn,
             cleanupAvailable: app.cleanup.isAvailable,
             inputName: app.currentInputName,
             permissionsMissing: !app.permissions.allGranted,
@@ -164,10 +164,10 @@ struct SettingsContent: View {
     let model: SettingsPageModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.s5) {
+        VStack(alignment: .leading, spacing: Theme.pageInset) {
             ForEach(Array(sections.enumerated()), id: \.offset) { $0.element.view }
         }
-        .padding(Theme.s5)
+        .padding(Theme.pageInset)
     }
 
     /// Every section the page draws, by name, in page order. The layout check
@@ -186,11 +186,11 @@ struct SettingsContent: View {
                 action: model.openStatistics))),
             ("View history", AnyView(SettingsLinkRow(
                 icon: "clock.arrow.circlepath", title: "View history",
-                subtitle: "Browse and copy past transcripts.",
+                subtitle: "Find a past dictation and copy it.",
                 action: model.openHistory))),
             ("Dictionary", AnyView(SettingsLinkRow(
                 icon: "character.book.closed", title: "Dictionary",
-                subtitle: "Teach pFlow names and words it often gets wrong.",
+                subtitle: "Help pFlow learn words and names it misses.",
                 action: model.openDictionary))),
             ("Shortcut", AnyView(shortcutSection)),
             ("Live text", AnyView(liveTextSection)),
@@ -216,7 +216,7 @@ struct SettingsContent: View {
     }
 
     private var shortcutSection: some View {
-        SettingsGroup(title: "Shortcut", padding: Theme.s2) {
+        SettingsGroup(title: "Shortcut", padding: Theme.rowGap) {
             VStack(spacing: 0, content: {
                 SettingsDetailRow(title: "Activation key",
                     detail: "Hold \(model.activationKey.wrappedValue.name) to dictate. Release to insert. Double-tap it for continuous recording; tap again to finish.") {
@@ -224,7 +224,7 @@ struct SettingsContent: View {
                         ForEach(keyChoices) { key in Text(key.name).tag(key) }
                     }).labelsHidden().frame(width: 168).disabled(!model.idle || model.learningKey)
                 }
-                Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                 SettingsDetailRow(title: model.learningKey ? "Press the key you want to use" : "Use another key",
                     detail: model.learningKey
                         ? model.learningNote ?? "Press it and let go. On a laptop, hold fn for an F key. Escape cancels."
@@ -241,7 +241,7 @@ struct SettingsContent: View {
     }
 
     private var liveTextSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
+        VStack(alignment: .leading, spacing: Theme.rowInset) {
             SectionLabel("Live text")
             Card {
                 LiveTextPicker(mode: model.liveTextMode, engine: model.engine.wrappedValue)
@@ -253,8 +253,8 @@ struct SettingsContent: View {
     }
 
     private var languageSection: some View {
-        SettingsGroup(title: "Language", padding: Theme.s2) {
-            SettingsDetailRow(title: "Dictation language", detail: "Dictate in a language other than your system's.") {
+        SettingsGroup(title: "Language", padding: Theme.rowGap) {
+            SettingsDetailRow(title: "Dictation language", detail: "Choose a different language for dictation.") {
                 Picker("", selection: model.language, content: {
                     Text("System default").tag(AppState.systemLanguage)
                     if !model.locales.isEmpty {
@@ -269,47 +269,47 @@ struct SettingsContent: View {
     }
 
     private var generalSection: some View {
-        SettingsGroup(title: "General", padding: Theme.s2) {
+        SettingsGroup(title: "General", padding: Theme.rowGap) {
                 VStack(spacing: 0) {
                     SettingsToggleRow(
                         title: "Launch at login",
-                        subtitle: "Start pFlow automatically when you log in.",
+                        subtitle: "Open pFlow when you sign in.",
                         isOn: model.launchAtLogin
                     )
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
+                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                     SettingsToggleRow(
                         title: "Show in Dock",
                         subtitle: model.showInMenuBar.wrappedValue
-                            ? "Turn off to run from the menu bar only."
-                            : "The menu bar icon is off too, so open pFlow from Spotlight to get back here.",
+                            ? "Hide the Dock icon and use the menu bar."
+                            : "Both icons will be hidden. Use Spotlight to reopen pFlow.",
                         isOn: model.showInDock
                     )
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
+                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                     SettingsToggleRow(
                         title: "Show in menu bar",
                         subtitle: model.showInDock.wrappedValue
-                            ? "Turn off to run from the Dock only."
-                            : "The Dock icon is off too, so open pFlow from Spotlight to get back here.",
+                            ? "Hide the menu bar icon and use the Dock."
+                            : "Both icons will be hidden. Use Spotlight to reopen pFlow.",
                         isOn: model.showInMenuBar
                     )
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
+                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                     SettingsToggleRow(
                         title: "Sound feedback",
-                        subtitle: "Play a cue when recording starts and stops.",
+                        subtitle: "Hear a sound at the start and end of a recording.",
                         isOn: model.sounds
                     )
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
+                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                     SettingsToggleRow(
                         title: "Copy dictation to clipboard",
                         subtitle: "Off keeps copied screenshots and text. Your words still go into the current app.",
                         isOn: model.copyDictation
                     )
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
+                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                     SettingsToggleRow(
                         title: "Clean up transcripts",
                         subtitle: model.cleanupAvailable
                             ? "Fix punctuation, format lists, and apply spoken corrections with your selected Apple Intelligence option."
-                            : "Requires Apple Intelligence, enabled in System Settings.",
+                            : "Turn on Apple Intelligence in System Settings to use this.",
                         isOn: model.cleanup
                     )
                     .disabled(!model.cleanupAvailable)
@@ -318,10 +318,10 @@ struct SettingsContent: View {
     }
 
     private var intelligenceSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
+        VStack(alignment: .leading, spacing: Theme.rowInset) {
             SectionLabel("Apple Intelligence")
             Card {
-                VStack(alignment: .leading, spacing: Theme.s3) {
+                VStack(alignment: .leading, spacing: Theme.rowInset) {
                     Picker("Cleanup and templates", selection: model.intelligenceMode) {
                         Text(IntelligenceMode.onDevice.title).tag(IntelligenceMode.onDevice)
                         Text(IntelligenceMode.privateCloud.title).tag(IntelligenceMode.privateCloud)
@@ -336,16 +336,16 @@ struct SettingsContent: View {
                         Link("Apple cloud access requirements", destination: URL(string: "https://developer.apple.com/private-cloud-compute/")!)
                             .peshText(12)
                     }
-                }.padding(Theme.s3)
+                }.padding(Theme.rowInset)
             }
         }
     }
 
     private var transcriptionSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
+        VStack(alignment: .leading, spacing: Theme.rowInset) {
             SectionLabel("Speech recognition")
             Card {
-                VStack(alignment: .leading, spacing: Theme.s3) {
+                VStack(alignment: .leading, spacing: Theme.rowInset) {
                     Picker("Transcription engine", selection: model.engine) {
                         ForEach(TranscriptionEngine.allCases) { engine in Text(engine.title).tag(engine) }
                     }
@@ -404,10 +404,10 @@ struct SettingsContent: View {
 
     private var inputSection: some View {
         SettingsGroup(title: "Microphone") {
-            HStack(spacing: Theme.s3, content: {
+            HStack(spacing: Theme.rowInset, content: {
                 Image(systemName: "waveform").foregroundStyle(.secondary)
                 SettingsDetailRow(title: model.inputName ?? "Default microphone",
-                                  detail: "pFlow uses your system default input automatically.", inset: false) {
+                                  detail: "Your Mac’s selected input is used for each recording.", inset: false) {
                     EmptyView()
                 }
             })
@@ -415,9 +415,9 @@ struct SettingsContent: View {
     }
 
     private var troubleshootingSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
+        VStack(alignment: .leading, spacing: Theme.rowInset) {
             SectionLabel("Troubleshooting")
-            Card(padding: Theme.s2) {
+            Card(padding: Theme.rowGap) {
                 VStack(spacing: 0) {
                     SettingsToggleRow(
                         title: "Troubleshooting log",
@@ -427,18 +427,18 @@ struct SettingsContent: View {
                         isOn: model.troubleshootingLog
                     )
                     if model.troubleshootingLog.wrappedValue {
-                        Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                        HStack(spacing: Theme.s3) {
+                        Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                        HStack(spacing: Theme.rowInset) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Save the log").peshText(13, .medium)
                                 Text("Saves it as a file you can send to whoever is helping you.")
                                     .peshText(12).foregroundStyle(.secondary)
                             }
-                            Spacer(minLength: Theme.s3)
+                            Spacer(minLength: Theme.rowInset)
                             Button("Save log…", action: model.saveLog)
                         }
-                        .padding(.horizontal, Theme.s3)
-                        .padding(.vertical, Theme.s2 + 2)
+                        .padding(.horizontal, Theme.rowInset)
+                        .padding(.vertical, Theme.rowGap + 2)
                     }
                 }
             }
@@ -447,15 +447,15 @@ struct SettingsContent: View {
 
     private var permissionsBanner: some View {
         Button(action: model.reviewPermissions) {
-            HStack(alignment: .top, spacing: Theme.s3) {
+            HStack(alignment: .top, spacing: Theme.rowInset) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .peshText(15).foregroundStyle(Self.warning)
-                SettingsDetailRow(title: "Some permissions are missing",
-                    detail: "pFlow needs them to hear you and paste into other apps. Review permissions.") {
+                SettingsDetailRow(title: "Allow access to finish setup",
+                    detail: "Check access so pFlow can record your voice and insert text in other apps.") {
                     Image(systemName: "chevron.right").peshText(12).foregroundStyle(.tertiary)
                 }
             }
-            .padding(Theme.s4)
+            .padding(Theme.cardInset)
             .modifier(PeshSurface(fill: Self.warning.opacity(0.08), border: Self.warning.opacity(0.35)))
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -484,7 +484,7 @@ struct SettingsLinkRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Theme.s3) {
+            HStack(spacing: Theme.rowInset) {
                 Image(systemName: icon)
                     .peshText(15)
                     .foregroundStyle(Theme.gradient)
@@ -498,7 +498,7 @@ struct SettingsLinkRow: View {
                     .peshText(11, .semibold)
                     .foregroundStyle(.tertiary)
             }
-            .padding(Theme.s4)
+            .padding(Theme.cardInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .modifier(PeshSurface())
             .contentShape(Rectangle())
@@ -532,7 +532,7 @@ struct LiveTextPicker: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
+        VStack(alignment: .leading, spacing: Theme.rowInset) {
             // Wraps to more rows when the text size makes the tiles too wide.
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 110 * Theme.textScale(typeSize)), spacing: 10)], spacing: 10) {
                 ForEach(LiveTextMode.allCases) { choice in
@@ -570,26 +570,26 @@ private struct SettingsDetailRow<Accessory: View>: View {
     @ViewBuilder var accessory: Accessory
 
     var body: some View {
-        HStack(spacing: Theme.s3, content: {
+        HStack(spacing: Theme.rowInset, content: {
             VStack(alignment: .leading, spacing: 2, content: {
                 Text(title).peshText(13, .medium)
                 Text(detail).peshText(12).foregroundStyle(emphasizeDetail ? .primary : .secondary)
             })
-            Spacer(minLength: Theme.s3)
+            Spacer(minLength: Theme.rowInset)
             accessory
         })
-        .padding(.horizontal, inset ? Theme.s3 : 0)
-        .padding(.vertical, inset ? Theme.s2 + 2 : 0)
+        .padding(.horizontal, inset ? Theme.rowInset : 0)
+        .padding(.vertical, inset ? Theme.rowGap + 2 : 0)
     }
 }
 
 private struct SettingsGroup<Contents: View>: View {
     var title: String
-    var padding: CGFloat = Theme.s4
+    var padding: CGFloat = Theme.cardInset
     @ViewBuilder var contents: Contents
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.s3, content: {
+        VStack(alignment: .leading, spacing: Theme.rowInset, content: {
             SectionLabel(title)
             Card(padding: padding, content: { contents })
         })

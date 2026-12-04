@@ -34,19 +34,18 @@ final class AppState {
         didSet { liveTextMode.save() }
     }
 
+    var mainPage: MainPage = .settings
     var currentInputName: String?
-    var soundsEnabled: Bool {
-        didSet { savePreference(soundsEnabled, "soundsEnabled") }
-    }
 
-    var cleanupEnabled: Bool {
+    var transcriptCleanupOn: Bool {
         didSet {
-            savePreference(cleanupEnabled, "cleanupEnabled")
-            if cleanupEnabled { cleanup.prewarm() }
+            savePreference(transcriptCleanupOn, "cleanupEnabled")
+            if transcriptCleanupOn { cleanup.prewarm() }
         }
     }
-
-    var mainPage: MainPage = .settings
+    var recordingCuesOn: Bool {
+        didSet { savePreference(recordingCuesOn, "soundsEnabled") }
+    }
 
     /// Settings → Troubleshooting log, off until turned on. Off deletes what was kept.
     var troubleshootingLog: Bool {
@@ -66,70 +65,68 @@ final class AppState {
     var activationKey: ActivationKey {
         didSet {
             activationKey.save()
-            activationKeys.key = activationKey
+            holdKeyEvents.key = activationKey
         }
     }
 
     /// Settings → Shortcut → Press a key, while it listens.
     let keyLearning = KeyLearning()
 
-    var showInDock: Bool {
+    nonisolated static let systemLanguage = "system"
+    private(set) var availableLocales: [Locale] = []
+    var effectiveDictationLocale: Locale { Self.locale(for: preferredSpeechLanguage) }
+    var preferredSpeechLanguage: String {
         didSet {
-            savePreference(showInDock, "showInDock")
-            applyDockVisibility()
-        }
-    }
-
-    var showInMenuBar: Bool {
-        didSet { savePreference(showInMenuBar, "showInMenuBar") }
-    }
-
-    var dictationLanguage: String {
-        didSet {
-            savePreference(dictationLanguage, "dictationLanguage")
+            savePreference(preferredSpeechLanguage, "dictationLanguage")
             applyDictationLocale()
         }
     }
 
-    private(set) var availableLocales: [Locale] = []
-
-    var effectiveDictationLocale: Locale {
-        Self.locale(for: dictationLanguage)
+    var menuIconOn: Bool {
+        didSet { savePreference(menuIconOn, "showInMenuBar") }
     }
-
-    nonisolated static let systemLanguage = "system"
+    var dockIconOn: Bool {
+        didSet {
+            savePreference(dockIconOn, "showInDock")
+            applyDockVisibility()
+        }
+    }
 
     private(set) var coordinator: RecordingCoordinator!
 
-    private let hotkeys = HotkeyManager()
-    private let activationKeys = ActivationKeyMonitor()
-    private let escapeMonitor = EscapeMonitor()
-    private let injector = TextInjector()
-    private let hud = HUDController()
-    /// The setup page is opened by itself once per launch for a missing Accessibility grant.
-    private var accessibilityWarned = false
-    private let sounds = SystemSoundPlayer()
+    // A take owns capture, cleanup, delivery and its saved record.
+    private let speechSession: DictationSession
     let cleanup = TranscriptCleanupService()
-    private let deviceObserver = DefaultInputObserver()
-    private var history: HistoryStore!
-    private var windowCloseObserver: NSObjectProtocol?
-    private let dictation: DictationSession
+    private let textDelivery = TextInjector()
+    private var savedTakes: HistoryStore!
+
+    // Recording feedback has the same lifetime as the app.
+    private let recordingCard = HUDController()
+    private let recordingSounds = SystemSoundPlayer()
+    private let inputDeviceEvents = DefaultInputObserver()
+
+    // Input subscriptions stay alive between takes.
+    private let holdKeyEvents = ActivationKeyMonitor()
+    private let cancelKeyEvents = EscapeMonitor()
+    private let shortcutEvents = HotkeyManager()
+    private var closedWindowSubscription: NSObjectProtocol?
+    private var didOfferAccessSetup = false
 
     private init() {
         let saved = AppStartupSettings(defaults: .standard)
         (modelContainer, historyUnavailable) = HistoryContainer.make()
-        soundsEnabled = saved.sounds
-        showInDock = saved.dock
-        showInMenuBar = saved.menuBar
-        cleanupEnabled = saved.cleanup
-        dictationLanguage = saved.language
+        recordingCuesOn = saved.sounds
+        dockIconOn = saved.dock
+        menuIconOn = saved.menuBar
+        transcriptCleanupOn = saved.cleanup
+        preferredSpeechLanguage = saved.language
         troubleshootingLog = saved.log
         transcriptionEngine = TranscriptionEngine.saved()
         activationKey = ActivationKey.saved()
         liveTextMode = LiveTextMode.saved()
         currentInputName = AudioDevices.defaultInputName()
-        dictation = DictationSession(locale: Self.locale(for: saved.language))
-        history = HistoryStore(context: modelContainer.mainContext)
+        speechSession = DictationSession(locale: Self.locale(for: saved.language))
+        savedTakes = HistoryStore(context: modelContainer.mainContext)
         connectRecording()
         if !saved.log { TroubleshootingLog.clear() }
         if transcriptionEngine == .parakeet { ParakeetModelStore.shared.download() }
@@ -145,33 +142,33 @@ final class AppState {
     }
 
     private func connectRecording() {
-        hud.model.historySaved = !historyUnavailable
-        sounds.enabled = { [weak self] in self?.soundsEnabled ?? true }
-        injector.copyToClipboard = { [weak self] in self?.clipboardSettings.copyDictation == true }
+        recordingCard.model.historySaved = !historyUnavailable
+        recordingSounds.enabled = { [weak self] in self?.recordingCuesOn ?? true }
+        textDelivery.copyToClipboard = { [weak self] in self?.clipboardSettings.copyDictation == true }
         let formatter = templateFormatter
-        formatter.cleanupFullDictation = { [weak self] in self?.cleanupEnabled == true }
+        formatter.cleanupFullDictation = { [weak self] in self?.transcriptCleanupOn == true }
         formatter.aboutYou = { [weak self] in self?.aboutYou.profile ?? AboutYou() }
         formatter.today = { [weak self] in self?.coordinator?.takeStartedAt ?? Date() }
         coordinator = RecordingCoordinator(
-            session: dictation, injector: injector, history: history, hud: hud,
-            sounds: sounds, cleaner: cleanup,
-            cleanupEnabled: { [weak self] in self?.cleanupEnabled == true },
+            session: speechSession, injector: textDelivery, history: savedTakes, hud: recordingCard,
+            sounds: recordingSounds, cleaner: cleanup,
+            cleanupEnabled: { [weak self] in self?.transcriptCleanupOn == true },
             vocabulary: { [weak self] in self?.vocabulary.preservationTerms ?? [] },
             deviceName: { [weak self] in self?.currentInputName },
             replacements: { [weak self] in self?.vocabulary.replacements ?? [] },
             spellingLanguage: { [weak self] in self?.effectiveDictationLocale.identifier(.bcp47) ?? "" },
-            spellingProtected: { [weak self] in self?.dictation.contextualStrings() ?? [] },
+            spellingProtected: { [weak self] in self?.speechSession.contextualStrings() ?? [] },
             formatter: formatter,
             activeTemplate: { [weak self] in self?.templates.active },
             availableTemplates: { [weak self] in self?.templates.templates ?? [] },
             selectTemplate: { [weak self] template in self?.templates.activeID = template.id },
             liveTextMode: { [weak self] in self?.liveTextMode ?? .off }
         )
-        dictation.contextualStrings = { [weak self] in
+        speechSession.contextualStrings = { [weak self] in
             guard let owner = self else { return [] }
             return AboutYou.listenFor(dictionary: owner.vocabulary.recognitionTerms, aboutYou: owner.aboutYou.profile)
         }
-        dictation.selectedEngine = { [weak self] in self?.transcriptionEngine ?? .apple }
+        speechSession.selectedEngine = { [weak self] in self?.transcriptionEngine ?? .apple }
         permissions.requiresSpeechRecognition = transcriptionEngine != .whisper
     }
 
@@ -209,22 +206,22 @@ final class AppState {
     }
 
     private func configureControls() {
-        hud.setGrantAccessibility { [weak self] in Task { await self?.permissions.grantAccessibility() } }
+        recordingCard.setGrantAccessibility { [weak self] in Task { await self?.permissions.grantAccessibility() } }
         coordinator.accessibilityMissing = { [weak self] in self?.showMissingAccessibilityOnce() }
-        hotkeys.disable()
-        let keys = activationKeys
+        shortcutEvents.disable()
+        let keys = holdKeyEvents
         keys.key = activationKey
         keys.recordingIsBusy = { [weak self] in self?.coordinator.state != .idle }
         keys.onActivation = { [weak self] in self?.activate($0) }
         coordinator.onIdle = { [weak keys] in keys?.lastTakeDone(startHeld: $0) }
         keys.start()
-        escapeMonitor.onEscape = { [weak self] in self?.coordinator.handleEscape() }
-        escapeMonitor.start()
+        cancelKeyEvents.onEscape = { [weak self] in self?.coordinator.handleEscape() }
+        cancelKeyEvents.start()
     }
 
     private func showMissingAccessibilityOnce() {
-        if accessibilityWarned { return }
-        accessibilityWarned = true
+        if didOfferAccessSetup { return }
+        didOfferAccessSetup = true
         openOnboarding()
     }
 
@@ -236,7 +233,7 @@ final class AppState {
     }
 
     private func prepareListeners() {
-        hud.prepare()
+        recordingCard.prepare()
         prewarmSelectedListener()
         Task { [weak self] in
             let supported = await TranscriptionService.availableLocales()
@@ -244,8 +241,8 @@ final class AppState {
                 Self.languageName(for: lhs).localizedCaseInsensitiveCompare(Self.languageName(for: rhs)) == .orderedAscending
             }
         }
-        if cleanupEnabled { cleanup.prewarm() }
-        deviceObserver.start { [weak self] in self?.currentInputName = $0 }
+        if transcriptCleanupOn { cleanup.prewarm() }
+        inputDeviceEvents.start { [weak self] in self?.currentInputName = $0 }
     }
 
     private func prewarmSelectedListener() {
@@ -255,21 +252,21 @@ final class AppState {
     }
 
     private func applyDockVisibility() {
-        let policy: NSApplication.ActivationPolicy = showInDock ? .regular : .accessory
+        let policy: NSApplication.ActivationPolicy = dockIconOn ? .regular : .accessory
         NSApp.setActivationPolicy(policy)
     }
 
     private func observeWindowClosesForDockVisibility() {
         let notifications = NotificationCenter.default
-        windowCloseObserver = notifications.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] _ in
+        closedWindowSubscription = notifications.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                if self?.showInDock == false { self?.applyDockVisibility() }
+                if self?.dockIconOn == false { self?.applyDockVisibility() }
             }
         }
     }
 
     private func applyDictationLocale() {
-        dictation.setLocale(effectiveDictationLocale)
+        speechSession.setLocale(effectiveDictationLocale)
         prewarmSelectedListener()
     }
 
@@ -282,9 +279,9 @@ final class AppState {
     /// until the new one is pressed, or listening stops.
     func learnActivationKey() {
         guard coordinator.state == .idle else { return }
-        activationKeys.paused = true
+        holdKeyEvents.paused = true
         keyLearning.start(onLearned: { [weak self] key in self?.activationKey = key },
-                          onEnd: { [weak self] in self?.activationKeys.paused = false })
+                          onEnd: { [weak self] in self?.holdKeyEvents.paused = false })
     }
 
     /// Settings → Troubleshooting log → Save log…: every kept line in one file,
@@ -321,11 +318,11 @@ final class AppState {
 
     func restartApp() {
         if coordinator.state != .idle { return }
-        hud.show(device: nil)
-        hud.setPhase(.restarting)
+        recordingCard.show(device: nil)
+        recordingCard.setPhase(.restarting)
         Task {
             try? await Task.sleep(for: .milliseconds(900))
-            await AppRelauncher.relaunch { [weak self] in self?.hud.hide(after: 0) }
+            await AppRelauncher.relaunch { [weak self] in self?.recordingCard.hide(after: 0) }
         }
     }
 

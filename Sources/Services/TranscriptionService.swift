@@ -95,7 +95,7 @@ final class TranscriptionService: StreamingTranscriber {
                 }
             } catch {
                 if !Task.isCancelled {
-                    NSLog("pFlow: live recognition stopped: \(error.localizedDescription)")
+                    NSLog("pFlow: live speech recognition ended with an error")
                     self?.textLock.withLock { self?.recognitionFailed = true }
                 }
             }
@@ -153,6 +153,6 @@ final class TranscriptionService: StreamingTranscriber {
         let reservations = await AssetInventory.reservedLocales
         if reservations.contains(where: { $0.identifier(.bcp47) == tag }) { return }
         do { try await AssetInventory.reserve(locale: locale) }
-        catch { NSLog("pFlow: could not reserve locale \(locale.identifier): \(error.localizedDescription)") }
+        catch { NSLog("pFlow: the speech language could not be reserved") }
     }
 }

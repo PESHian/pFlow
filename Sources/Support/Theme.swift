@@ -2,39 +2,42 @@ import SwiftUI
 
 /// Shared colors and dimensions for pFlow windows.
 enum Theme {
-    static let radiusLarge: CGFloat = 16
-    static let radius: CGFloat = 12
-    static let radiusSmall: CGFloat = 8
+    // Space within controls, then between groups.
+    static let tightGap: CGFloat = 4
+    static let rowGap: CGFloat = 8
+    static let rowInset: CGFloat = 12
+    static let cardInset: CGFloat = 16
+    static let pageInset: CGFloat = 20
+    static let sectionGap: CGFloat = 28
 
-    static let hairline = Color.primary.opacity(0.10)
-    static let hairlineStrong = Color.primary.opacity(0.14)
-    static let surface = Color(nsColor: NSColor(name: nil) { appearance in
+    static let controlCorner: CGFloat = 8
+    static let cardCorner: CGFloat = 12
+    static let windowCorner: CGFloat = 16
+
+    // Card materials follow the current macOS appearance.
+    static let cardFill = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(srgbRed: 0.102, green: 0.082, blue: 0.149, alpha: 0.85)
             : NSColor.white.withAlphaComponent(0.78)
     })
-    static let surfaceHover = Color.primary.opacity(0.06)
-    static let switchOff = Color.primary.opacity(0.22)
-    static let switchOffStrong = Color.primary.opacity(0.38)
+    static let cardOutline = Color.primary.opacity(0.10)
+    static let controlOutline = Color.primary.opacity(0.14)
+    static let hoverFill = Color.primary.opacity(0.06)
+    static let switchTrackContrast = Color.primary.opacity(0.38)
+    static let switchTrack = Color.primary.opacity(0.22)
 
-    static let recording = Color(red: 0.90, green: 0.29, blue: 0.35)
-    static let success = Color(red: 0.20, green: 0.68, blue: 0.45)
-    @MainActor static var accent: Color { AppearanceSettings.shared.palette.primary.color }
+    // A person's palette supplies the brand colors; take outcomes stay fixed.
     @MainActor static var gradient: LinearGradient { AppearanceSettings.shared.palette.gradient }
-
-    static let s1: CGFloat = 4
-    static let s2: CGFloat = 8
-    static let s3: CGFloat = 12
-    static let s4: CGFloat = 16
-    static let s5: CGFloat = 20
-    static let s6: CGFloat = 28
+    @MainActor static var accent: Color { AppearanceSettings.shared.palette.primary.color }
+    static let completionTint = Color(red: 0.20, green: 0.68, blue: 0.45)
+    static let captureTint = Color(red: 0.90, green: 0.29, blue: 0.35)
 }
 
 /// The fill and border travel together on cards, text fields and row controls.
 struct PeshSurface: ViewModifier {
-    var radius: CGFloat = Theme.radius
-    var fill: Color = Theme.surface
-    var border: Color = Theme.hairline
+    var radius: CGFloat = Theme.cardCorner
+    var fill: Color = Theme.cardFill
+    var border: Color = Theme.cardOutline
     var borderWidth: CGFloat = 1
 
     func body(content: Content) -> some View {
@@ -48,7 +51,7 @@ struct Card<Content: View>: View {
     private let inset: CGFloat
     private let contents: Content
 
-    init(padding: CGFloat = Theme.s4, @ViewBuilder content: () -> Content) {
+    init(padding: CGFloat = Theme.cardInset, @ViewBuilder content: () -> Content) {
         inset = padding
         contents = content()
     }
@@ -127,9 +130,9 @@ struct ChoiceTile: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9))
+                .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(selected ? Theme.accent : Theme.hairline, lineWidth: 1))
+                    .strokeBorder(selected ? Theme.accent : Theme.cardOutline, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -156,12 +159,12 @@ private struct PeshButtonFace: ViewModifier {
 
     func body(content: Content) -> some View {
         let color: Color = solid ? .primary.opacity(pressed ? 0.75 : 0.9)
-            : (pressed ? Theme.surfaceHover : Theme.surface)
+            : (pressed ? Theme.hoverFill : Theme.cardFill)
         content.peshText(13, solid ? .semibold : .medium)
             .frame(maxWidth: .infinity).padding(.vertical, 9)
             .foregroundStyle(solid ? Color(nsColor: .windowBackgroundColor) : .primary)
-            .modifier(PeshSurface(radius: Theme.radiusSmall, fill: color,
-                                  border: solid ? .clear : Theme.hairline))
+            .modifier(PeshSurface(radius: Theme.controlCorner, fill: color,
+                                  border: solid ? .clear : Theme.cardOutline))
             .contentShape(Rectangle())
     }
 }
@@ -184,7 +187,7 @@ private struct PeshSwitch: View {
     @Environment(\.labelsVisibility) private var labels
 
     var body: some View {
-        HStack(spacing: Theme.s2) {
+        HStack(spacing: Theme.rowGap) {
             if labels != .hidden { configuration.label }
             Button {
                 withAnimation(.easeOut(duration: 0.15)) { configuration.isOn.toggle() }
@@ -202,8 +205,8 @@ private struct PeshSwitch: View {
         let on = configuration.isOn
         let strong = contrast == .increased
         return Capsule()
-            .fill(on ? Theme.success : (strong ? Theme.switchOffStrong : Theme.switchOff))
-            .overlay(Capsule().strokeBorder(strong ? Color.primary.opacity(0.7) : Theme.hairline,
+            .fill(on ? Theme.completionTint : (strong ? Theme.switchTrackContrast : Theme.switchTrack))
+            .overlay(Capsule().strokeBorder(strong ? Color.primary.opacity(0.7) : Theme.cardOutline,
                                             lineWidth: strong ? 1 : 0.5))
             .overlay(alignment: on ? .trailing : .leading) {
                 Circle().fill(.white)

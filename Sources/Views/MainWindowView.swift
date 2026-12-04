@@ -42,8 +42,8 @@ struct PageHeader: View {
         Text(title).font(.system(size: 13, weight: .semibold))
             .frame(maxWidth: .infinity)
             .overlay(alignment: .leading) { backButton }
-            .padding(.vertical, Theme.s3)
-            .padding(.horizontal, Theme.s4)
+            .padding(.vertical, Theme.rowInset)
+            .padding(.horizontal, Theme.cardInset)
     }
 
     private var backButton: some View {

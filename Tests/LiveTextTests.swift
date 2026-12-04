@@ -596,7 +596,7 @@ struct LiveTextTests {
         #expect(panel.isVisible)
         // The × sits at the row's trailing end, inside the card's padding.
         let size = try #require(panel.contentView).bounds.size
-        let point = NSPoint(x: size.width - Theme.s4 - 9, y: size.height / 2)
+        let point = NSPoint(x: size.width - Theme.cardInset - 9, y: size.height / 2)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                         windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
@@ -704,7 +704,7 @@ struct LiveTextTests {
         let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
         let line = ceil(font.ascender - font.descender + font.leading)
         #expect(heights[0] >= line * 4 + 20, "room for four lines and the header")
-        #expect(heights[0] < line * 5 + 20 + 3 * Theme.s3, "not more than four lines")
+        #expect(heights[0] < line * 5 + 20 + 3 * Theme.rowInset, "not more than four lines")
     }
 
     @Test func previewFitsSmallScreensAndLargeTextInLightAndDark() throws {
@@ -767,7 +767,7 @@ struct LiveTextTests {
                                        (.typeInApp, .whisper)] {
                     let view = NSHostingView(rootView: Card {
                         LiveTextPicker(mode: .constant(mode), engine: engine)
-                    }.frame(width: 460).padding(Theme.s4).background(Color(nsColor: .windowBackgroundColor)))
+                    }.frame(width: 460).padding(Theme.cardInset).background(Color(nsColor: .windowBackgroundColor)))
                     view.appearance = NSAppearance(named: appearance)
                     view.frame = NSRect(origin: .zero, size: view.fittingSize)
                     view.layoutSubtreeIfNeeded()

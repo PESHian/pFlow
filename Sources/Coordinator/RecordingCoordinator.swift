@@ -161,7 +161,7 @@ final class RecordingCoordinator {
             guard let self else { return }
             do { try await self.session.start(take: take, live: self.takeLiveTextMode.showsPreview) }
             catch {
-                NSLog("pFlow: failed to start recording: \(error)")
+                NSLog("pFlow: recording could not begin")
                 ReasonLog.note("take ended: recording could not start")
                 #if DEBUG
                 self.lastStartError = "\(error)"
@@ -696,7 +696,7 @@ final class RecordingCoordinator {
             }
             noteAccessibilityIfMissing()
         } catch {
-            NSLog("pFlow: failed to finish recording: \(error.localizedDescription)")
+            NSLog("pFlow: recording did not complete")
             keepRecoverableText(after: error, duration: duration)
         }
         state = .idle

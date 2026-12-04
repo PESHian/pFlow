@@ -68,7 +68,7 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
         let visible = placementScreen.visibleFrame
         if model.livePreview {
             // Narrow screens get a narrower card instead of one that runs off the edge.
-            model.previewMaxWidth = max(160, min(HUDModel.previewWidth, visible.width - 2 * Theme.s4))
+            model.previewMaxWidth = max(160, min(HUDModel.previewWidth, visible.width - 2 * Theme.cardInset))
         }
 
         contentView?.layoutSubtreeIfNeeded()
@@ -153,7 +153,7 @@ enum HUDPlacement {
     /// Moves a card that would cover the text caret: above the caret when it
     /// fits on screen, otherwise below it. Left alone when neither fits.
     static func origin(for frame: NSRect, avoiding caret: NSRect?, in bounds: NSRect,
-                       gap: CGFloat = Theme.s3) -> NSPoint {
+                       gap: CGFloat = Theme.rowInset) -> NSPoint {
         guard let caret, frame.intersects(caret.insetBy(dx: -gap / 2, dy: -gap / 2)) else { return frame.origin }
         let above = caret.maxY + gap
         if above + frame.height <= bounds.maxY { return NSPoint(x: frame.minX, y: above) }

@@ -9,13 +9,28 @@ import Security
 @MainActor
 @Observable
 final class PermissionsManager {
-    enum Status: Equatable {
-        case granted, denied, notDetermined
+    enum Consent: Equatable {
+        case notDetermined
+        case granted
+        case denied
     }
 
-    var microphone: Status = .notDetermined
-    var speech: Status = .notDetermined
-    var accessibility: Bool = false
+    private var microphoneConsent: Consent = .notDetermined
+    private var recognitionConsent: Consent = .notDetermined
+    private var insertionTrusted = false
+
+    var accessibility: Bool {
+        get { insertionTrusted }
+        set { insertionTrusted = newValue }
+    }
+    var microphone: Consent {
+        get { microphoneConsent }
+        set { microphoneConsent = newValue }
+    }
+    var speech: Consent {
+        get { recognitionConsent }
+        set { recognitionConsent = newValue }
+    }
     var requiresSpeechRecognition = true
     /// What the last Accessibility Grant press did, for the hint under the step.
     var accessibilityGrant: AccessibilityGrantOutcome?
@@ -34,7 +49,7 @@ final class PermissionsManager {
     /// pane once refused, nothing once granted. Never both at once.
     enum GrantPath: Equatable { case prompt, openSettings, nothing }
 
-    static func grantPath(for status: Status) -> GrantPath {
+    static func grantPath(for status: Consent) -> GrantPath {
         switch status {
         case .granted: return .nothing
         case .notDetermined: return .prompt
@@ -134,7 +149,7 @@ final class PermissionsManager {
         await grant(speech, prompt: prompt ?? requestSpeech, open: open ?? { Self.openPrivacyPane(.speechRecognition) })
     }
 
-    private func grant(_ status: Status, prompt: () async -> Void, open: () -> Void) async {
+    private func grant(_ status: Consent, prompt: () async -> Void, open: () -> Void) async {
         switch Self.grantPath(for: status) {
         case .prompt: await prompt()
         case .openSettings: open()
@@ -310,10 +325,10 @@ final class PermissionsManager {
         }
     }
 
-    private static func map(_ status: AVAuthorizationStatus) -> Status {
+    private static func map(_ status: AVAuthorizationStatus) -> Consent {
         status == .authorized ? .granted : status == .notDetermined ? .notDetermined : .denied
     }
-    private static func map(_ status: SFSpeechRecognizerAuthorizationStatus) -> Status {
+    private static func map(_ status: SFSpeechRecognizerAuthorizationStatus) -> Consent {
         status == .authorized ? .granted : status == .notDetermined ? .notDetermined : .denied
     }
 }

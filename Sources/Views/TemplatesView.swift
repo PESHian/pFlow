@@ -27,7 +27,7 @@ struct TemplatesPage: View {
             VStack(spacing: 0) {
                 PageHeader(title: "Templates", onBack: onBack)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.s4) {
+                    VStack(alignment: .leading, spacing: Theme.cardInset) {
                         Text("Choose how your next dictations are formatted. The selected template stays active until you change it.")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
                         VoiceTip(example: store.templates.lazy
@@ -63,7 +63,7 @@ struct TemplatesPage: View {
                         }
                         Text("Formatting uses your selected Apple Intelligence option; on-device is the default. If it cannot sort a section, that section says “Not sorted.” and all your words stay in the report. Reports paste into your current app; fonts, page layout, and printing are controlled there.")
                             .font(.caption).foregroundStyle(.secondary)
-                    }.padding(Theme.s5)
+                    }.padding(Theme.pageInset)
                 }
             }
         }
@@ -77,7 +77,7 @@ struct VoiceTip: View {
     let example: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: Theme.s3) {
+        HStack(alignment: .top, spacing: Theme.rowInset) {
             Image(systemName: "mic.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Theme.accent)
@@ -90,15 +90,15 @@ struct VoiceTip: View {
                 Text("“Template \(example). Sam called about the roof…”")
                     .peshText(12, .medium).italic()
                     .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(Theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                    .background(Theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous))
                 Text("Say only “Template \(example)” to keep it on for your next dictations.")
                     .peshText(12).foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
         }
-        .padding(Theme.s4)
+        .padding(Theme.cardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+        .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.cardCorner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.cardCorner, style: .continuous)
             .strokeBorder(Theme.accent.opacity(0.5), lineWidth: 1))
     }
 }
@@ -138,7 +138,7 @@ struct TemplateEditor: View {
         VStack(spacing: 0) {
             PageHeader(title: "Edit template", onBack: onCancel)
             ScrollView {
-                VStack(alignment: .leading, spacing: Theme.s4) {
+                VStack(alignment: .leading, spacing: Theme.cardInset) {
                     LabeledBox("Name") { TextField("Template name", text: $draft.name) }
                     LabeledBox("Spoken name") {
                         TextField("What you say after “Template”", text: spokenName)
@@ -227,7 +227,7 @@ struct TemplateEditor: View {
                             || draft.sections.contains { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
                     Text("Only facts you dictate are filled in, plus your About you details and today’s date where a section asks for them. Review the generated report in your destination app.")
                         .font(.caption).foregroundStyle(.secondary)
-                }.textFieldStyle(.roundedBorder).padding(Theme.s5)
+                }.textFieldStyle(.roundedBorder).padding(Theme.pageInset)
             }
         }
     }
@@ -270,7 +270,7 @@ struct AboutYouCard: View {
 
     var body: some View {
         Card {
-            HStack(alignment: .center, spacing: Theme.s3) {
+            HStack(alignment: .center, spacing: Theme.rowInset) {
                 Image(systemName: "person.crop.circle")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(Theme.accent)
@@ -280,7 +280,7 @@ struct AboutYouCard: View {
                          : "Your name, your work and your words, so reports fit you.")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
-                Spacer(minLength: Theme.s2)
+                Spacer(minLength: Theme.rowGap)
                 Button("Edit", action: onEdit)
             }
         }
@@ -303,7 +303,7 @@ struct AboutYouEditor: View {
         VStack(spacing: 0) {
             PageHeader(title: "About you", onBack: onCancel)
             ScrollView {
-                VStack(alignment: .leading, spacing: Theme.s4) {
+                VStack(alignment: .leading, spacing: Theme.cardInset) {
                     Self.note("Tell pFlow about you and your work. It listens for your names and words every time you dictate, and your reports use your details. Fill in only what helps. It is saved only on this Mac, and Apple Intelligence sees your details only while it sorts a report.")
                     SectionLabel("You")
                     LabeledBox("Name, as it goes on your reports") { TextField("Sam Rivera", text: $draft.name) }
@@ -327,7 +327,7 @@ struct AboutYouEditor: View {
                         .buttonStyle(PrimaryButtonStyle())
                     Text("Check each report before you send it. Apple Intelligence can still get things wrong.")
                         .font(.caption).foregroundStyle(.secondary)
-                }.textFieldStyle(.roundedBorder).padding(Theme.s5)
+                }.textFieldStyle(.roundedBorder).padding(Theme.pageInset)
             }
         }
     }

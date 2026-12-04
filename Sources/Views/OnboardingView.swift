@@ -4,9 +4,9 @@ struct OnboardingView: View {
     @Environment(AppState.self) private var app
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.s5, content: {
+        VStack(alignment: .leading, spacing: Theme.pageInset, content: {
             introduction
-            VStack(spacing: Theme.s2, content: {
+            VStack(spacing: Theme.rowGap, content: {
                 ForEach(permissions, id: \.title) { permission in
                     PermissionRow(permission: permission)
                 }
@@ -21,12 +21,12 @@ struct OnboardingView: View {
             Text(footnote).font(.system(size: 12)).foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity).multilineTextAlignment(.center)
         })
-        .padding(Theme.s6).frame(width: 460, height: 650)
+        .padding(Theme.sectionGap).frame(width: 460, height: 650)
         .onAppear(perform: app.permissions.refresh)
     }
 
     private var introduction: some View {
-        VStack(alignment: .leading, spacing: Theme.s2, content: {
+        VStack(alignment: .leading, spacing: Theme.rowGap, content: {
             Text("💬").font(.system(size: 40))
             Text("Welcome to pFlow").font(.system(size: 22, weight: .bold))
             Text("On-device voice dictation. Press a key, speak, and your words land wherever you're typing. Audio stays on your Mac. Cleanup is local unless you choose Apple cloud processing.")
@@ -42,7 +42,7 @@ struct OnboardingView: View {
          PermissionChoice(icon: "waveform", title: "Speech Recognition", detail: "To transcribe on-device.",
                           allowed: app.permissions.speech == .granted,
                           grant: { Task { await app.permissions.grantSpeech() } }),
-         PermissionChoice(icon: "accessibility", title: "Accessibility", detail: "To paste into other apps.",
+         PermissionChoice(icon: "accessibility", title: "Accessibility", detail: "To insert text in the app you’re using.",
                           allowed: app.permissions.accessibility,
                           grant: { Task { await app.permissions.grantAccessibility() } })]
     }
@@ -61,7 +61,7 @@ struct OnboardingView: View {
         if app.permissions.allGranted {
             return "You're ready. Hold \(app.activationKey.name) to dictate; release to insert."
         }
-        return "Grant all four to start dictating. No restart needed."
+        return "Allow all four to begin. You can keep pFlow open."
     }
 }
 
@@ -77,22 +77,22 @@ private struct PermissionRow: View {
     var permission: PermissionChoice
 
     var body: some View {
-        HStack(spacing: Theme.s3, content: {
+        HStack(spacing: Theme.rowInset, content: {
             Image(systemName: permission.icon)
                 .font(.system(size: 15, weight: .medium))
                 .frame(width: 36, height: 36)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous))
             VStack(alignment: .leading, spacing: 1, content: {
                 Text(permission.title).font(.system(size: 13, weight: .semibold))
                 Text(permission.detail).font(.system(size: 12)).foregroundStyle(.secondary)
             })
             Spacer(minLength: 0)
             if permission.allowed {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 18)).foregroundStyle(Theme.success)
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 18)).foregroundStyle(Theme.completionTint)
             } else {
                 Button("Grant", action: permission.grant).controlSize(.small).buttonStyle(.borderedProminent)
             }
         })
-        .padding(Theme.s3).modifier(PeshSurface())
+        .padding(Theme.rowInset).modifier(PeshSurface())
     }
 }

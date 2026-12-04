@@ -52,7 +52,7 @@ struct PFlowApp: App {
     private var isRecording: Bool { app.coordinator.state != .idle }
 
     var body: some Scene {
-        MenuBarExtra(isInserted: $app.showInMenuBar) {
+        MenuBarExtra(isInserted: $app.menuIconOn) {
             Toggle(MenuBarMenu.launchAtLogin, isOn: Binding(
                 get: { app.launchAtLogin.isEnabled },
                 set: { app.launchAtLogin.set($0) }

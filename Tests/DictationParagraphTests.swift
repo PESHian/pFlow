@@ -86,7 +86,7 @@ struct DictationParagraphTests {
         let deliberate = "The server server stopped.\n\nPesh checked the VPN.\n\nThe connection returned."
         let session = try #require(IntelligenceSettings.shared.session(
             instructions: TranscriptCleanupService.instructions(cleanup: true, vocabulary: []), using: .onDevice))
-        let reply = try await session.respond(to: "Edit this transcript:\n<transcript>\n\(deliberate)\n</transcript>",
+        let reply = try await session.respond(to: "Apply the editing rules to these words:\n<transcript>\n\(deliberate)\n</transcript>",
             generating: TranscriptCleanupService.CleanedTranscript.self,
             options: GenerationOptions(samplingMode: .greedy)).content.text
         #expect(TranscriptCleanupService.isFaithful(input: deliberate, output: reply), "Synthetic model reply: \(reply)")

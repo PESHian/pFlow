@@ -76,7 +76,7 @@ final class LaunchAtLoginService {
             case (false, _): try service.unregister()
             }
         } catch {
-            NSLog("pFlow: launch-at-login toggle failed: \(error.localizedDescription)")
+            NSLog("pFlow: the sign-in startup setting could not be changed")
         }
         refresh()
     }
