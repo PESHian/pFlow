@@ -32,6 +32,7 @@ internal sealed class LiveKeyField : ILiveTextField
     public string Method => "keys";
     public bool AppendOnly => true;
     static InputWatch? currentTakeWatch;
+    internal static InputWatch? TakeWatch => currentTakeWatch;
     InputWatch? takeWatch = currentTakeWatch;
     internal static IDisposable BeginTakeTracking() => new TakeInputScope();
     sealed class TakeInputScope : IDisposable
@@ -64,6 +65,7 @@ internal sealed class LiveKeyField : ILiveTextField
                 : !Hosts.Contains(LiveTextField.ClassName(control)) ? "focus is not in a browser window"
                 : current.IsPassword ? "password field"
                 : current.ControlType != ControlType.Edit ? "not a text field (" + current.ControlType.ProgrammaticName.Replace("ControlType.", "") + ")"
+                : StandInField.Is(element, window) ? "standIn=yes"
                 : !InPage(element) ? "not in a web page (browser control)"
                 : Composing(window, control) ? "an input method that composes text is active"
                 : !element.TryGetCurrentPattern(TextPattern.Pattern, out _) ? "no text pattern" : "ok";

@@ -19,7 +19,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
 {
     internal ClipboardLease? PreparedClipboard;
     internal bool ClipboardPrepared;
-    internal bool CanType(string text) => TypingSafe(Win32, text);
+    internal bool CanType(string text) => !standIn && TypingSafe(Win32, text);
     readonly AutomationElement element;
     readonly int[] runtimeId;
     readonly string before;
@@ -28,6 +28,8 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     /// W029 FINAL: the field showed UI Automation only its label before the write (ReadBack.LabelOnly), so no read
     /// will show the words and the read-back waits the 0.1.28 wait (ReadBack.Limit).
     readonly bool hidden;
+    readonly bool standIn;
+    readonly InputWatch? standInWatch = LiveKeyField.TakeWatch;
     /// A Chromium host (Chrome, Edge, Electron apps) builds its accessibility
     /// tree only when asked; until then the focus is its placeholder pane, which
     /// says nothing about the field under the caret. Such a take is knocked for
@@ -79,7 +81,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     /// Chromium's top-level window class (Chrome, Edge, Electron) and its legacy content window.
     static readonly string[] ChromiumHosts = ["Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND"];
     public const string PlainOnly = "Inserted as plain text; bold headings could not be applied safely.";
-    public bool CanInsert => readable || placeholder || weak != null;
+    public bool CanInsert => standIn || readable || placeholder || weak != null;
     /// Chromium's placeholder pane: worth capturing again shortly (see `placeholder`).
     internal bool Placeholder => placeholder;
     public string ApplicationName { get; }
@@ -91,15 +93,15 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     /// Why the field cannot take text, for the log; null when it can.
     internal string? Refusal { get; }
     InsertionTarget(AutomationElement e, string text, int start, int length, bool readable, string? refusal, WeakField? weak = null, string? blocked = null, bool hidden = false,
-        bool office = false, bool unfinished = false)
+        bool office = false, bool unfinished = false, bool standIn = false)
     {
         element = e; runtimeId = e.GetRuntimeId(); before = text; this.start = start; this.length = length; this.readable = readable; Refusal = refusal; this.weak = weak; this.blocked = blocked; this.hidden = hidden;
-        this.office = office; this.unfinished = unfinished;
+        this.office = office; this.unfinished = unfinished; this.standIn = standIn;
         foreground = Native.GetForegroundWindow(); Native.GetWindowThreadProcessId(foreground, out processId); control = LiveTextField.FocusedControl(foreground);
         placeholder = blocked == null && !readable && refusal != null && ChromiumFocused();
         if (placeholder) { Refusal = refusal + "; Chromium placeholder pane"; Knock(); }
         using var process = Process.GetProcessById((int)processId); ApplicationName = process.ProcessName; ApplicationId = process.ProcessName;
-        TypingNote = TypingNoteFor(processId, ApplicationName); Kind = Describe(e) + (weak == null ? "" : " via " + weak.Kind);
+        TypingNote = TypingNoteFor(processId, ApplicationName); Kind = Describe(e) + (weak == null ? "" : " via " + weak.Kind) + " standIn=" + (standIn ? "yes" : "no");
     }
     /// The classic screen-reader knock on the focused Chromium window: WM_GETOBJECT
     /// with OBJID_CLIENT, which is what makes Chromium start building its tree.
@@ -180,6 +182,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     /// readable Chrome or Edge web field (typed characters); null with the reason otherwise.
     internal ILiveTextField? LiveField(out string why)
     {
+        if (standIn) { why = "standIn=yes"; return null; }
         if (!readable) {
             why = placeholder ? "Chromium placeholder pane (field not readable yet)"
                 : Refusal == "selections=0" ? LiveStartRetry.CaretUnreadable + " (no selection)" : "field not readable: " + Refusal;
@@ -238,6 +241,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         if (e.Current.ProcessId == Environment.ProcessId && Refused((IntPtr)e.Current.NativeWindowHandle)) throw new InvalidOperationException(OwnWindow);
         CheckSecure(e);
         if (Blocked(front, e) is string block) return new(e, "", 0, 0, false, block, null, block);
+        if (StandInField.Is(e, front)) return new(e, "", 0, 0, false, null, standIn: true);
         bool focusable = e.Current.IsEnabled && e.Current.IsKeyboardFocusable;
         if (focusable && e.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)) {
             var tp = (TextPattern)pattern; var selections = tp.GetSelection();
@@ -356,9 +360,11 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     }
     void Validate()
     {
+        if (standIn && (standInWatch?.ActedSoFar() ?? true)) throw new InvalidOperationException("The field changed. Your text is in History.");
         ValidateFocus();
         var now = Capture();
         if (!now.CanInsert) throw new InvalidOperationException("This field is no longer editable. Your text is in History.");
+        if (standIn != now.standIn) throw new InvalidOperationException("The field changed. Your text is in History.");
         FieldState.RequireUnchanged(State, now.State);
         // The end-of-take replace: the selection is still exactly pFlow's own words, read back now (as pFlow saw the
         // field while it typed, when it began as an empty editor's placeholder).
@@ -383,6 +389,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         if (current != processId || LiveTextField.FocusedControl(foreground) != control) throw new InvalidOperationException("Focus changed. Your text is in History.");
         RequireNoShortcutKeys();
         if (own != null && own.Interrupted()) { Log("replace refused: the person pressed a key or a mouse button after pFlow selected its words"); throw new InvalidOperationException("The field changed. Your text is in History."); }
+        if (standIn && (standInWatch?.ActedSoFar() ?? true)) throw new InvalidOperationException("The field changed. Your text is in History.");
     }
     public const string StillComposing = "You were still writing with an input method, so pFlow did not paste. Your text is in History.";
     public const string InputMethodOn = "An input method was on, so pFlow did not type. Your text is in History.";
@@ -408,6 +415,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         cancel.ThrowIfCancellationRequested();
         try {
             if (blocked != null) { Log("refused: " + blocked); return blocked; }
+            if (standIn) return await DeliverStandIn(text, clipboardOwner, keepClipboard, cancel, rtf);
             if (placeholder) return await InsertBehindPlaceholder(text, clipboardOwner, keepClipboard, cancel, rtf);
             if (weak != null) return await DeliverWeak(weak, text, clipboardOwner, keepClipboard, cancel, rtf);
             if (!readable) { Log("saved to History: " + Refusal); return SavedToHistory; }
@@ -426,6 +434,10 @@ internal sealed partial class InsertionTarget : IInsertionTarget
             again = Capture();
         }
         if (!SameWindow(again)) throw new InvalidOperationException("Focus changed. Your text is in History.");
+        if (again.standIn) {
+            again.ClipboardPrepared = ClipboardPrepared; again.PreparedClipboard = PreparedClipboard; PreparedClipboard = null;
+            return await again.DeliverStandIn(text, clipboardOwner, keepClipboard, cancel, rtf);
+        }
         if (again.readable) { Log("placeholder: field readable at insert time: " + again.Kind); return await again.Deliver(text, clipboardOwner, keepClipboard, cancel, rtf); }
         if (!again.placeholder) { Log("placeholder: tree built, nothing editable at insert time: " + again.Refusal); return SavedToHistory; }
         Log("placeholder pane at insert time: " + Refusal + "; typed without a check");

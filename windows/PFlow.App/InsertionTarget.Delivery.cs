@@ -7,6 +7,20 @@ internal sealed class SelectionWrite { internal bool Written; }
 // Kept separate so portable fixtures run the production selection, lease and fallback paths.
 internal sealed partial class InsertionTarget
 {
+    // No text or caret read, no typed fallback, same guarded paste as an unreadable WeakField.
+    internal async Task<string> DeliverStandIn(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null)
+    {
+        Validate();
+        var lease = Lease(owner, keep);
+        bool busy = false;
+        IntPtr app = control != IntPtr.Zero ? control : foreground;
+        return await Paste(lease, text, rtf, keep, "path=PasteOnly standIn=yes", async () => {
+            await Task.Delay(300);
+            busy = !Answers(app, ReadBack.AnswerMs);
+            if (!busy) await Task.Delay(500);
+            return busy ? Pasted + BusyNote : Pasted;
+        }, () => busy, () => Answers(app, ClipboardReturn.AskWaitMs), cancel, null, null);
+    }
     SelectionWrite? selectionWrite;
     ClipboardLease Lease(IntPtr owner, bool keep) {
         if (!ClipboardPrepared) return new ClipboardLease(owner, !keep);

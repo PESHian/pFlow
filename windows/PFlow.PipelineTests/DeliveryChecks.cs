@@ -7,6 +7,25 @@ internal static class DeliveryChecks
     internal static async Task Run(string root)
     {
         int checks = 0;
+        foreach (bool refused in new[] { false, true }) {
+            var docsStore = new StateStore(Path.Combine(root, "standin-" + refused));
+            docsStore.Preferences.CopyDictationToClipboard = false;
+            docsStore.Preferences.Cleanup = false; docsStore.Preferences.Paragraphs = false;
+            docsStore.Preferences.Templates.Clear(); docsStore.Preferences.ActiveTemplateId = null;
+            var docsPipeline = new DictationPipeline(docsStore, new Whisper(), new LocalTextModel());
+            var docsPayload = await docsPipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+            var docs = new InsertionTarget("") { StandIn = StandInEditor.Matches(["about:blank", "https://docs.google.com/document/d/fictional"]), Changed = refused };
+            ClipboardLease.NextReady = new ClipboardLease(); ClipboardLease.NewReads = 0; ClipboardLease.Used = null;
+            InsertionTarget.PasteWrites = true;
+            Phase last = Phase.Saved;
+            try {
+                var outcome = await docsPipeline.Deliver(docsPayload, 3, docs, IntPtr.Zero, (phase, _) => last = phase, default);
+                Check(docs.Types == 0 && !ClipboardLease.LastTypeable, "stand-in zero typed keys or fallback");
+                Check(docs.Pastes == (refused ? 0 : 1), "stand-in guarded single paste");
+                Check(refused ? outcome.Prompt != null : outcome.Prompt == null && last == Phase.Inserted, "stand-in closes preview with no Copy card on success");
+                if (!refused) Check(ReferenceEquals(ClipboardLease.NextReady, ClipboardLease.Used) && ClipboardLease.NewReads == 0, "stand-in retains clipboard lease");
+            } finally { InsertionTarget.PasteWrites = false; }
+        }
         void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL delivery: " + name); checks++; }
         foreach (string route in new[] { "none", "saved", "spoken" }) foreach (bool ready in new[] { false, true }) {
             var store = new StateStore(Path.Combine(root, "delivery-" + route + ready));
@@ -105,7 +124,8 @@ namespace PFlow.Windows {
     internal sealed partial class InsertionTarget(string initial) : IInsertionTarget {
         internal string Value = initial; internal int Types, Pastes; internal bool Changed; internal InsertionTarget? Next;
         internal ClipboardLease? PreparedClipboard; internal bool ClipboardPrepared;
-        internal bool CanType(string text) => TypingSafe(false, text);
+        internal bool StandIn;
+        internal bool CanType(string text) => !StandIn && TypingSafe(false, text);
         readonly string before = initial; readonly int start = 0, length = initial.Length; readonly bool readable = true, cut = false, placeholder = false;
         readonly object? weak = null; readonly int[] runtimeId = [1]; readonly IntPtr control = IntPtr.Zero, foreground = IntPtr.Zero;
         readonly bool Win32 = false; readonly FakeElement element = new();
@@ -116,7 +136,8 @@ namespace PFlow.Windows {
         internal static string? AfterWrite; internal static bool PasteWrites;
         internal static Action<bool>? Landing { get; set; }
         internal const string SavedToHistory = "Saved to History", Unreachable = "Unreachable", Unconfirmed = "Unconfirmed", PlainOnly = "Inserted as plain text";
-        internal static bool WentInUnchecked(string status) => false;
+        internal const string Pasted = "Pasted into the app; pFlow could not check it.", BusyNote = " Busy";
+        internal static bool WentInUnchecked(string status) => status.StartsWith(Pasted, StringComparison.Ordinal);
         internal InsertionTarget Capture() => Next = new(Value) { Changed = Changed, emptyEditor = emptyEditor, emptyEditorRead = emptyEditorRead };
         internal void BeganEmpty() { emptyEditor = new EditorPlaceholder.Start(null); emptyEditorRead = true; }
         bool SameWindow(InsertionTarget other) => true;
@@ -129,7 +150,7 @@ namespace PFlow.Windows {
         static bool Answers(IntPtr app, uint ms) => true;
         static bool ApplyPlainValue(FakeElement e, System.Windows.Automation.ValuePattern p, string value, int caret, Action validate) => throw new Exception("Unexpected Win32 path");
         string Unmatched(string a, string b) => "Unmatched";
-        public Task<string> Insert(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null) => Deliver(text, owner, keep, cancel, rtf);
+        public Task<string> Insert(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null) => StandIn ? DeliverStandIn(text, owner, keep, cancel, rtf) : Deliver(text, owner, keep, cancel, rtf);
         Task<string> TypeUnicode(string text, string expected, CancellationToken cancel) {
             Validate(); Types++; Value = expected;
             Wrote();
@@ -164,7 +185,7 @@ namespace PFlow.Windows {
         internal ClipboardLease() { }
         internal ClipboardLease(IntPtr owner, bool restore) { NewReads++; throw new InvalidOperationException("Unexpected synchronous clipboard read"); }
         internal static ClipboardCapture<ClipboardLease>? BeginCapture(bool skip) => null;
-        internal static Task<ClipboardLease?> Ready(IntPtr owner, bool keep, bool typeable, ClipboardCapture<ClipboardLease>? capture, CancellationToken cancel) { LastTypeable = typeable; return Task.FromResult(typeable ? NextReady : null); }
+        internal static Task<ClipboardLease?> Ready(IntPtr owner, bool keep, bool typeable, ClipboardCapture<ClipboardLease>? capture, CancellationToken cancel) { LastTypeable = typeable; return Task.FromResult(NextReady); }
         internal static void KeepCopy(IntPtr owner, string text) { }
         public void Dispose() { }
     }

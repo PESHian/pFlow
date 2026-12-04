@@ -2,6 +2,8 @@ using PFlow.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+StandInChecks.Run();
+if (args.Contains("--stand-in-only")) return;
 ListenerDefaultChecks.Run();
 if (args.Contains("--w043-only")) { Windows043Checks.Run(); await ParakeetDownloadChecks.Run(); return; }
 if (args.Contains("--listener-default-only")) return;
