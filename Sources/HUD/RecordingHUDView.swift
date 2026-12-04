@@ -183,7 +183,7 @@ struct RecordingHUDView: View {
         let history = historySaved ? "saved in History" : "kept until pFlow quits"
         switch phase {
         case .listening: return "Listening"
-        case .confirmCancel: return "Tap esc once more to cancel"
+        case .confirmCancel: return "Press esc again to cancel"
         case .confirmStop: return "Press esc again to stop waiting"
         case .transcribing: return "Transcribing…"
         case .cleaning: return "Cleaning up…"

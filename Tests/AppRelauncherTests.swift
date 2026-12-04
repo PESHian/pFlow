@@ -48,7 +48,8 @@ struct ApplicationLaunchDeadlineTests {
             Issue.record("A silent launch must reach its deadline")
         } catch { #expect(error is UpdateError) }
         callback?(.success(77))
-        while retired.isEmpty { await Task.yield() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while retired.isEmpty && ContinuousClock.now < deadline { await Task.yield() }
         #expect(retired == [77])
     }
 

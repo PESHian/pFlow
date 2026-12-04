@@ -6,18 +6,18 @@ import SwiftUI
 final class HUDModel {
     private struct Meter {
         var latest: Float = 0
-        var trail = Array<Float>(repeating: 0, count: 32)
+        var trail = Array<Float>(repeating: 0, count: HUDModel.waveformSampleCount)
 
         mutating func push(_ sample: Float) {
             latest = sample
-            trail = Array((trail + [sample]).suffix(32))
+            trail = Array((trail + [sample]).suffix(HUDModel.waveformSampleCount))
         }
         mutating func reset() {
             self = Meter()
         }
     }
     private var meter = Meter()
-    static let waveformSampleCount = 32
+    nonisolated static let waveformSampleCount = 32
     var level: Float {
         get { meter.latest }
         set { meter.latest = newValue }

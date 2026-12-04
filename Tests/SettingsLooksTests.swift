@@ -175,11 +175,11 @@ struct SettingsLooksTests {
                             SectionLabel("General")
                             Card(padding: Theme.rowGap) {
                                 VStack(spacing: 0) {
-                                    SettingsToggleRow(title: "Launch at login", subtitle: "Start pFlow automatically when you log in.", isOn: .constant(true))
+                                    SettingsToggleRow(title: "Launch at login", subtitle: "Open pFlow when you log in.", isOn: .constant(true))
                                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
-                                    SettingsToggleRow(title: "Show in Dock", subtitle: "Turn off to run from the menu bar only.", isOn: .constant(false))
+                                    SettingsToggleRow(title: "Show in Dock", subtitle: "Turn off to hide the Dock icon and use the menu bar.", isOn: .constant(false))
                                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
-                                    SettingsToggleRow(title: "Clean up transcripts", subtitle: "Requires Apple Intelligence, enabled in System Settings.", isOn: .constant(true))
+                                    SettingsToggleRow(title: "Clean up transcripts", subtitle: "Turn on Apple Intelligence in System Settings to use this.", isOn: .constant(true))
                                         .disabled(true)
                                 }
                             }

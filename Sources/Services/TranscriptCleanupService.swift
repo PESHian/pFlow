@@ -174,7 +174,7 @@ final class TranscriptCleanupService: TranscriptCleaning {
         // Fresh sessions keep each section within the model's context window.
         guard let session = IntelligenceSettings.shared.session(
             instructions: Self.instructions(cleanup: cleanup, vocabulary: vocabulary), using: mode) else { return text }
-        let prompt = "Apply the editing rules to these words:\n<transcript>\n\(text)\n</transcript>"
+        let prompt = "Edit this transcript:\n<transcript>\n\(text)\n</transcript>"
 
         do {
             // Post-processing sits between transcription and paste, so a hung
@@ -193,7 +193,7 @@ final class TranscriptCleanupService: TranscriptCleaning {
             if edited.isEmpty || !Self.isFaithful(input: text, output: edited, vocabulary: vocabulary) { return text }
             return edited
         } catch {
-            NSLog("pFlow: cleanup could not finish; keeping the original text")
+            NSLog("pFlow: cleanup could not finish; keeping the original text (error type: %@)", String(reflecting: type(of: error)))
             return text
         }
     }

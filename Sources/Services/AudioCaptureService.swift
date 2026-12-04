@@ -85,7 +85,7 @@ final class AudioCaptureService {
             if paused { engine.pause() }
             requireResumedAudio()
         } catch {
-            NSLog("pFlow: recording could not resume on the new audio device")
+            NSLog("pFlow: recording could not resume on the new audio device (error type: %@)", String(reflecting: type(of: error)))
             stopGraph()
             isRunning = false
             onLost?()

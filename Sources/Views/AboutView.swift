@@ -29,7 +29,7 @@ struct AboutView: View {
 
     private var description: some View {
         VStack(spacing: Theme.cardInset, content: {
-            Text("pFlow turns speech into text on your Mac with Apple Speech or optional local Whisper. Audio stays here. You need no account or API key, and there is no subscription.")
+            Text("pFlow turns speech into text on your Mac with Apple Speech or optional local Whisper. Audio stays on your Mac. You need no account or API key, and there is no subscription.")
                 .font(.system(size: 12))
                 .padding(.horizontal, Theme.rowGap)
             Text("Cleanup and templates stay on this Mac by default. Optional Apple Private Cloud Compute sends text and formatting instructions to Apple only when selected.")

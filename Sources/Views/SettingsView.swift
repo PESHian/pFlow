@@ -273,23 +273,23 @@ struct SettingsContent: View {
                 VStack(spacing: 0) {
                     SettingsToggleRow(
                         title: "Launch at login",
-                        subtitle: "Open pFlow when you sign in.",
+                        subtitle: "Open pFlow when you log in.",
                         isOn: model.launchAtLogin
                     )
                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                     SettingsToggleRow(
                         title: "Show in Dock",
                         subtitle: model.showInMenuBar.wrappedValue
-                            ? "Hide the Dock icon and use the menu bar."
-                            : "Both icons will be hidden. Use Spotlight to reopen pFlow.",
+                            ? "Turn off to hide the Dock icon and use the menu bar."
+                            : "Both icons are hidden. Use Spotlight to reopen pFlow.",
                         isOn: model.showInDock
                     )
                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                     SettingsToggleRow(
                         title: "Show in menu bar",
                         subtitle: model.showInDock.wrappedValue
-                            ? "Hide the menu bar icon and use the Dock."
-                            : "Both icons will be hidden. Use Spotlight to reopen pFlow.",
+                            ? "Turn off to hide the menu bar icon and use the Dock."
+                            : "Both icons are hidden. Use Spotlight to reopen pFlow.",
                         isOn: model.showInMenuBar
                     )
                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
@@ -308,7 +308,7 @@ struct SettingsContent: View {
                     SettingsToggleRow(
                         title: "Clean up transcripts",
                         subtitle: model.cleanupAvailable
-                            ? "Punctuate your text, lay out lists, and follow spoken fixes with your selected Apple Intelligence option."
+                            ? "Punctuate your text, lay out lists, and apply corrections you speak with your selected Apple Intelligence option."
                             : "Turn on Apple Intelligence in System Settings to use this.",
                         isOn: model.cleanup
                     )
@@ -407,7 +407,7 @@ struct SettingsContent: View {
             HStack(spacing: Theme.rowInset, content: {
                 Image(systemName: "waveform").foregroundStyle(.secondary)
                 SettingsDetailRow(title: model.inputName ?? "Default microphone",
-                                  detail: "Your Mac’s selected input is used for each recording.", inset: false) {
+                                  detail: "Your Mac's selected input is used for each recording.", inset: false) {
                     EmptyView()
                 }
             })
@@ -450,7 +450,7 @@ struct SettingsContent: View {
             HStack(alignment: .top, spacing: Theme.rowInset) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .peshText(15).foregroundStyle(Self.warning)
-                SettingsDetailRow(title: "Allow access to finish setup",
+                SettingsDetailRow(title: "Allow access to use pFlow",
                     detail: "Check access so pFlow can record your voice and insert text in other apps.") {
                     Image(systemName: "chevron.right").peshText(12).foregroundStyle(.tertiary)
                 }

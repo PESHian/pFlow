@@ -29,7 +29,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: Theme.rowGap, content: {
             Text("💬").font(.system(size: 40))
             Text("Welcome to pFlow").font(.system(size: 22, weight: .bold))
-            Text("Turn speech into text on this Mac. Hold your key and talk to type in the app you’re using. Audio stays on your Mac. Cleanup is local unless you choose Apple cloud processing.")
+            Text("Turn speech into text on this Mac. Hold your activation key and talk to type in the app you're using. Audio stays on your Mac. Cleanup is local unless you choose Apple cloud processing.")
                 .font(.system(size: 13)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         })
@@ -42,7 +42,7 @@ struct OnboardingView: View {
          PermissionChoice(icon: "waveform", title: "Speech Recognition", detail: "To transcribe on-device.",
                           allowed: app.permissions.speech == .granted,
                           grant: { Task { await app.permissions.grantSpeech() } }),
-         PermissionChoice(icon: "accessibility", title: "Accessibility", detail: "To insert text in the app you’re using.",
+         PermissionChoice(icon: "accessibility", title: "Accessibility", detail: "To insert text in the app you're using.",
                           allowed: app.permissions.accessibility,
                           grant: { Task { await app.permissions.grantAccessibility() } })]
     }
@@ -61,7 +61,7 @@ struct OnboardingView: View {
         if app.permissions.allGranted {
             return "You're ready. Hold \(app.activationKey.name) to dictate; release to insert."
         }
-        return "Allow all four to begin. You can keep pFlow open."
+        return "Allow all three to begin. No restart is needed."
     }
 }
 

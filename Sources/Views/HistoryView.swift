@@ -57,7 +57,7 @@ struct HistoryView: View {
                 Text(search.isEmpty ? "Your history is empty" : "No matches")
                     .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
                 if search.isEmpty {
-                    Text("Hold your dictation key, then speak.").font(.system(size: 12)).foregroundStyle(.tertiary)
+                    Text("Hold your activation key, then speak.").font(.system(size: 12)).foregroundStyle(.tertiary)
                 }
             }).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
