@@ -48,7 +48,6 @@ internal sealed partial class InsertionTarget
                 do {
                     await Task.Delay(10);
                     if (Native.GetClipboardSequenceNumber() != before) {
-                        lease.SawExternalCopy(Native.GetClipboardSequenceNumber());
                         try { copied = lease.AcceptExternalCopy(before); }
                         catch (InvalidOperationException) { guard = "clipboard"; }
                         break;
@@ -57,7 +56,7 @@ internal sealed partial class InsertionTarget
                 lease.FinishExternalCopy();
                 copyMs = clock.ElapsedMilliseconds;
                 copiedLength = copied?.Length ?? 0;
-                match = copied != null && BlindLive.Matches(copied, field.TypedText[^selected..]);
+                match = copySent && copied != null && BlindLive.Matches(copied, field.TypedText[^selected..]);
                 if (!match && guard == "none") guard = copied == null ? "copyTimeout" : "copyMismatch";
                 return copySent ? copied : null;
             }, async text => {

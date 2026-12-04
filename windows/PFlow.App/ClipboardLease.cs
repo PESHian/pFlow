@@ -53,7 +53,7 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
     }
     internal static Func<uint, IntPtr> ReadData { get; set; } = Native.GetClipboardData;
     internal uint CopySequence => Installed ? InstalledSequence : SourceSequence;
-    /// Accept only the observed copy transition, under the lock. Every later write/restore still
+    /// Accept the target process copy transition only under the lock. Every later write/restore still
     /// requires this exact sequence; a second clipboard change makes the lease moot.
     uint externalProcess; IntPtr externalWindow;
     internal void BeginExternalCopy(uint process, IntPtr window) { externalProcess = process; externalWindow = window; BeginExternalCopy(Environment.TickCount64); }
@@ -61,9 +61,9 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
         Native.GetWindowThreadProcessId(GetClipboardOwner(), out uint pid);
         return ObserveExternalCopy(before, Native.GetClipboardSequenceNumber(), pid == externalProcess);
     }
-    internal void FinishExternalCopy(bool sent = true) => ResolveCopy(sent);
-    bool ResolveCopy(bool sent) => FinishExternalCopy(Environment.TickCount64, sent,
-        () => InsertionTarget.Answers(externalWindow, ClipboardReturn.AskWaitMs), () => {
+    internal void FinishExternalCopy(bool sent = true) => ResolveCopy(sent, ReadBack.AnswerMs);
+    bool ResolveCopy(bool sent, uint answerMs = ClipboardReturn.AskWaitMs) => FinishExternalCopy(Environment.TickCount64, sent,
+        () => InsertionTarget.Answers(externalWindow, answerMs), () => {
             if (!Native.OpenClipboard(owner)) return false;
             try {
                 Native.GetWindowThreadProcessId(GetClipboardOwner(), out uint pid);

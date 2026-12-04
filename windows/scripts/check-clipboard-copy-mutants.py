@@ -9,7 +9,10 @@ mutants = {
  'old-responsive-wait': ('if (ExternalCopyPending && responsive) AbandonExternalCopy();', ''),
  'old-unsent-armed': ('!sent || now - externalStarted', 'now - externalStarted'),
  'old-hung-cap': ('now - externalStarted >= ClipboardReturn.LimitMs', 'now - externalStarted >= ClipboardReturn.LimitMs && answers()'),
- 'old-manual-copy-adoption': ('current != observedCopy || ', ''),
+ 'foreign-copy-adoption': (' || !targetOwner', ''),
+ 'wrong-start-adoption': (' || before != SourceSequence', ''),
+ 'unchanged-copy-adoption': (' || current == before', ''),
+ 'old-1f5cf0b-pin': (original, subprocess.check_output(['git', 'show', '1f5cf0b:windows/PFlow.Core/ClipboardHold.cs'], cwd=root, text=True)),
 }
 try:
  for name, (old, new) in mutants.items():
