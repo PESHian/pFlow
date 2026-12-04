@@ -497,7 +497,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     /// sequence number the clipboard had when pFlow's words went on (after "restored": when the person's copy went back).
     /// The live checks log there who changed and who held the clipboard. Never set by the app.
     internal static Action<string, uint>? ClipboardStep { get; set; }
-    async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, Func<bool> answers, CancellationToken cancel, Func<Payload>? refresh = null, Func<string, Task<string>>? typeFallback = null)
+    async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, Func<bool> answers, CancellationToken cancel, Func<Payload>? refresh = null, Func<string, Task<string>>? typeFallback = null, Action? dispatched = null)
     {
         using var clipboardLifetime = lease;
         if (refresh == null) Validate(); cancel.ThrowIfCancellationRequested();
@@ -518,7 +518,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
             cancel.ThrowIfCancellationRequested();
             ClipboardStep?.Invoke("checked", lease.InstalledSequence);
             Ready(keys: false);
-            lease.DispatchPaste(); if (selectionWrite != null) selectionWrite.Written = true; Landing?.Invoke(false);
+            lease.DispatchPaste(dispatched); if (selectionWrite != null) selectionWrite.Written = true; Landing?.Invoke(false);
             ClipboardStep?.Invoke("pasted", lease.InstalledSequence);
             // Do not retry an uncertain paste. Restoration does not shorten when cancellation arrives.
             return await confirm();

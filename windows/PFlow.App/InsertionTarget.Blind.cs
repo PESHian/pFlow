@@ -1,56 +1,82 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
 namespace PFlow.Windows;
 
 internal sealed partial class InsertionTarget
 {
     internal async Task<string> DeliverStandInOverLive(string final, LiveBlindKeyField field, IntPtr owner, bool keep, CancellationToken cancel)
     {
-        using var lease = Lease(owner, keep);
-        string status = Pasted;
+        using var lease = Lease(owner, false);
         bool Safe() {
-            if (cancel.IsCancellationRequested || !field.Safe) return false;
-            try { Validate(); return true; } catch (InvalidOperationException) { return false; }
+            try { return !cancel.IsCancellationRequested && field.Safe; }
+            catch (Exception error) when (error is InvalidOperationException or ElementNotAvailableException or COMException) { return false; }
         }
-        int selected = 0, copiedLength = 0; long copyMs = 0; bool match = false;
+        int selected = 0, copiedLength = 0; long copyMs = 0;
+        bool match = false, busy = false, dispatched = false;
+        string status = Pasted, guard = "none";
+        IntPtr app = control != IntPtr.Zero ? control : foreground;
         try {
+            Validate();
             bool landed = await BlindLanding.Run(field.TypedText, final, Safe, n => {
                 selected = n;
-                // Each batch releases Shift, including a partially sent batch.
                 for (int at = 0; at < n; at += 32) {
+                    if (!Safe()) { guard = "focusOrInput"; return false; }
                     var keys = BlindLive.SelectKeys(Math.Min(32, n - at)).Select(k => Native.Key(k.Key, k.Up)).ToArray();
-                    if (!Safe() || !field.Send(keys)) { Native.Send(Native.Key(0x10, true)); return false; }
+                    // Each batch contains Shift-up; never send cleanup keys to a different window.
+                    if (!field.Send(keys)) { guard = "shortSend"; return false; }
                 }
                 return true;
             }, async () => {
                 uint before = lease.CopySequence;
-                if (Native.GetClipboardSequenceNumber() != before || !Safe()) return null;
+                if (Native.GetClipboardSequenceNumber() != before || !Safe()) { guard = "clipboardOrFocus"; return null; }
                 var clock = Stopwatch.StartNew();
-                if (!field.Send(Native.Key(0x11), Native.Key(0x43), Native.Key(0x43, true), Native.Key(0x11, true))) { Native.Send(Native.Key(0x11, true)); return null; }
-                uint after;
+                Native.GetWindowThreadProcessId(foreground, out uint process);
+                lease.BeginExternalCopy(process);
+                if (!field.Send(Native.Key(0x11), Native.Key(0x43), Native.Key(0x43, true), Native.Key(0x11, true))) { guard = "shortSend"; return null; }
+                // Once copy was dispatched, finish its handoff even after cancellation.
+                string? copied = null;
                 do {
-                    await Task.Delay(10, cancel);
-                    after = Native.GetClipboardSequenceNumber();
-                } while (after == before && clock.ElapsedMilliseconds < 1000);
+                    await Task.Delay(10);
+                    if (Native.GetClipboardSequenceNumber() != before) {
+                        try { copied = lease.AcceptExternalCopy(before); }
+                        catch (InvalidOperationException) { guard = "clipboard"; }
+                        break;
+                    }
+                } while (clock.ElapsedMilliseconds < 1000);
                 copyMs = clock.ElapsedMilliseconds;
-                string? copied = lease.AcceptExternalCopy(before, after);
                 copiedLength = copied?.Length ?? 0;
                 match = copied != null && BlindLive.Matches(copied, field.TypedText[^selected..]);
+                if (!match) guard = copied == null ? "copyTimeout" : "copyMismatch";
                 return copied;
             }, async text => {
                 if (!Safe()) throw new InvalidOperationException("The field changed. Your text is in History.");
-                // Existing paste checks the take watch immediately before Ctrl+V and returns the clipboard.
-                status = await Paste(lease, text, null, keep, "path=blind replace standIn=yes", async () => {
+                try { status = await Paste(lease, text, null, false, "path=blind replace standIn=yes", async () => {
                     await Task.Delay(300);
-                    return Pasted;
-                }, () => false, () => true, cancel);
-            }, () => field.Send(Native.Key(0x27), Native.Key(0x27, true)), async () => {
-                if (keep) return;
+                    busy = !Answers(app, ReadBack.AnswerMs);
+                    if (!busy) await Task.Delay(500);
+                    return busy ? Pasted + BusyNote : Pasted;
+                }, () => busy, () => Answers(app, ClipboardReturn.AskWaitMs), cancel,
+                    dispatched: () => dispatched = true); }
+                catch { if (dispatched) field.ReleaseModifiers(); throw; }
+            }, () => field.Collapse(), async () => {
+                // Paste owns deferred restoration when Chrome has not answered yet.
+                if (busy && dispatched) return;
                 bool restored = lease.Restore();
                 for (int i = 0; !restored && i < 10; i++) { await Task.Delay(50); restored = lease.Restore(); }
                 if (!restored) Log("blind clipboard restore pending");
-            });
+            }, () => dispatched, () => field.CleanupSafe);
+            if (landed && keep) {
+                if (busy) lease.AfterRestore(() => {
+                    try { ClipboardLease.KeepCopy(owner, final); }
+                    catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) { Log("blind finished clipboard copy failed"); }
+                });
+                else ClipboardLease.KeepCopy(owner, final);
+            }
+            if (!landed && guard == "none") guard = "focusOrInput";
             return landed ? status : LiveInlineText.LiveLeft;
         } finally {
-            Log($"typing.final mode=\"blind replace\" selected={selected} copiedLength={copiedLength} match={(match ? "yes" : "no")} copyMs={copyMs}");
+            Log($"typing.final mode=\"blind replace\" selected={selected} copiedLength={copiedLength} match={(match ? "yes" : "no")} copyMs={copyMs} guard={guard}");
         }
     }
 }

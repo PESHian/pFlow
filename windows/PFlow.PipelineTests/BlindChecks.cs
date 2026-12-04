@@ -6,7 +6,8 @@ internal static class BlindChecks
     internal static async Task Run(string root)
     {
         int count = 0;
-        foreach (string scenario in new[] { "plain", "identical", "append", "key", "click", "autocorrect", "readonly", "short", "focus", "cap", "unsupported" }) {
+        foreach (string scenario in new[] { "plain", "identical", "append", "key", "click", "autocorrect", "readonly", "short", "focus", "cap", "unsupported" })
+        foreach (bool keep in new[] { false, true }) {
             var field = new Field();
             var session = LiveInlineSession.Begin(scenario, field, out _) ?? throw new Exception("Blind begin failed");
             string typed = "Mellow otters wait";
@@ -17,12 +18,12 @@ internal static class BlindChecks
             if (scenario == "focus") field.Focus = false;
             if (scenario == "autocorrect") field.Doc = field.Doc[1..];
             if (scenario == "readonly") field.Doc = "Existing fictional paragraph";
-            if (scenario == "cap") session.UpdateCommitted(new string('a', BlindLive.Cap + 1), new string('a', BlindLive.Cap + 1));
+            if (scenario == "cap") session.UpdateCommitted(typed + " " + new string('a', BlindLive.Cap), typed + " " + new string('a', BlindLive.Cap));
             if (scenario == "unsupported") session.UpdateCommitted(typed + " 😀 tail", typed + " 😀");
             string before = field.Doc, clipboard = "marker", final = scenario == "identical" ? field.TypedText : scenario == "append" ? field.TypedText + " here." : "Violet foxes dance.";
             int selects = 0, pastes = 0, rights = 0;
             var target = new InsertionTarget("") { StandIn = true };
-            target.BlindFinish = async (text, _, _, _) => {
+            target.BlindFinish = async (text, _, keepCopy, _) => {
                 int selection = 0;
                 {
                     bool success = await BlindLanding.Run(field.TypedText, text, () => BlindLive.CanLand(field.Uncertain, field.Acted, field.Focus),
@@ -37,20 +38,24 @@ internal static class BlindChecks
                         },
                         () => { clipboard = field.Doc.Length >= selection ? field.Doc[^selection..] : field.Doc; return Task.FromResult<string?>(clipboard); },
                         value => { pastes++; clipboard = value; field.Doc = field.Doc[..(field.Doc.Length - selection)] + value; return Task.CompletedTask; }, () => rights++, () => { clipboard = "marker"; return Task.CompletedTask; });
+                    if (success && keepCopy) clipboard = text;
                     return success ? InsertionTarget.Pasted : LiveInlineText.LiveLeft;
                 }
             };
             var store = new StateStore(Path.Combine(root, "blind-" + scenario));
-            store.Preferences.CopyDictationToClipboard = false;
+            store.Preferences.CopyDictationToClipboard = keep;
             ClipboardLease.NextReady = new ClipboardLease();
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
             var payload = new DictationPipeline.Prepared(final, null, TextProcessing.WordCount(final), false, false);
             var result = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default,
                 new LiveTyping(session.Finalize, () => session.Touched, session.Cancel, session.Collapse, () => session.Selection));
+            if (scenario == "cap" && field.AttemptedLength <= BlindLive.Cap) throw new Exception("Cap scenario never reached the write cap");
+            if (ClipboardLease.LastKeep) throw new Exception("Blind internal copy did not preserve the clipboard");
+            if (ClipboardLease.LastTypeable) throw new Exception("Blind clipboard wait shortened");
             bool refused = new[] { "key", "click", "autocorrect", "readonly", "short", "focus" }.Contains(scenario);
-            if (field.Doc != (refused ? before : final) || clipboard != "marker" || (result.Prompt != null) != refused)
+            if (field.Doc != (refused ? before : final) || clipboard != (keep && !refused ? final : "marker") || (result.Prompt != null) != refused)
                 throw new Exception("Blind pipeline failed: " + scenario);
-            if (scenario is "key" or "short" or "focus" && selects != 0 || scenario == "click" && pastes != 0 || scenario == "identical" && (selects != 0 || pastes != 0) || scenario == "append" && selects != 0
+            if (scenario is "key" or "short" or "focus" && selects != 0 || scenario == "click" && (pastes != 0 || rights != 0) || scenario == "identical" && (selects != 1 || pastes != 1) || scenario == "append" && selects != 1
                 || scenario is "autocorrect" or "readonly" && rights != 1) throw new Exception("Blind guard failed: " + scenario);
             count++;
         }
@@ -62,6 +67,7 @@ internal static class BlindChecks
         public string TypedText { get; private set; } = "";
         public bool Uncertain { get; set; }
         public bool Acted, Focus = true;
+        public int AttemptedLength;
         public string LineBreak => " ";
         public bool AppendOnly => true;
         public bool LastReplaceSentKeys { get; private set; }
@@ -70,6 +76,7 @@ internal static class BlindChecks
         public bool PersonActedDuringTake() => Acted;
         public bool Replace(TextSpan range, string text) {
             LastReplaceSentKeys = false;
+            AttemptedLength = TypedText.Length + text.Length;
             if (Acted || !Focus || Uncertain || range != new TextSpan(TypedText.Length, 0) || !BlindLive.Allowed(TypedText + text)) return false;
             LastReplaceSentKeys = true; TypedText += text; Doc += text; return true;
         }

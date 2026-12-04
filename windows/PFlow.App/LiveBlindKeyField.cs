@@ -22,9 +22,9 @@ internal sealed class LiveBlindKeyField : IBlindLiveTextField
     internal bool Safe => BlindLive.CanLand(Uncertain, PersonActedDuringTake(), guard.Unsafe() == null);
     public bool PersonActedDuringTake() => takeWatch?.ActedSoFar() ?? true;
     public bool PersonActedSinceSelect() => PersonActedDuringTake();
-    public bool CanWriteRanges() => Safe && !LiveTextField.TargetAboveUs(process);
+    public bool CanWriteRanges() => !Uncertain && !PersonActedDuringTake() && guard.Unsafe(false) == null && !LiveTextField.TargetAboveUs(process);
     public LiveFieldState State() => new(process, LiveFieldState.Target, false, true,
-        Safe ? TypedText : null, Safe ? new TextSpan(TypedText.Length, 0) : null);
+        CanWriteRanges() ? TypedText : null, CanWriteRanges() ? new TextSpan(TypedText.Length, 0) : null);
     public bool Replace(TextSpan range, string text)
     {
         LastReplaceSentKeys = false;
@@ -36,9 +36,18 @@ internal sealed class LiveBlindKeyField : IBlindLiveTextField
         return true;
     }
     public bool Select(TextSpan range) => false; // Only the guarded landing may select with keys.
+    internal void Collapse() { if (CleanupSafe) guard.SendChecked(Native.Key(0x27), Native.Key(0x27, true)); }
+    internal bool CleanupSafe => !PersonActedDuringTake() && guard.Unsafe() == null;
+    internal void ReleaseModifiers() {
+        if (guard.Unsafe(false) == null) {
+            try { Native.Send(Native.Key(0x10, true), Native.Key(0x11, true)); }
+            catch (InvalidOperationException) { }
+        }
+    }
     internal bool Send(params Native.Input[] inputs)
     {
-        if (!Safe || !guard.SendChecked(inputs)) { Uncertain = true; return false; }
+        if (Uncertain || PersonActedDuringTake()) return false;
+        if (!guard.SendChecked(inputs)) { Uncertain = true; if (guard.LastSendDispatched) ReleaseModifiers(); return false; }
         return true;
     }
 }
