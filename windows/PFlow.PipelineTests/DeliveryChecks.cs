@@ -209,7 +209,6 @@ namespace PFlow.Windows {
         internal void CompleteDeferred() { Restore(); afterRestore?.Invoke(); }
         internal uint CopySequence => BlindNative.Sequence;
         internal void BeginExternalCopy(uint process, IntPtr window) { }
-        internal void SawExternalCopy(uint current) { }
         internal void FinishExternalCopy(bool sent = true) { }
         internal string? AcceptExternalCopy(uint before, uint after) => AcceptExternalCopy(before);
         internal string? AcceptExternalCopy(uint before) => BlindNative.Copied;
