@@ -2,6 +2,8 @@ using PFlow.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+BlindLiveChecks.Run();
+if (args.Contains("--blind-live-only")) return;
 StandInChecks.Run();
 if (args.Contains("--stand-in-only")) return;
 ListenerDefaultChecks.Run();
