@@ -21,10 +21,10 @@ internal static partial class Program
         GetWindowThreadProcessId(GetOpenClipboardWindow(), out uint id);
         string holder = "unknown";
         try { holder = Process.GetProcessById((int)id).ProcessName; } catch (ArgumentException) { }
-        Console.WriteLine($"HARNESS skip clipboardBusyMs={timer.ElapsedMilliseconds} holder={holder}");
+        Console.WriteLine($"HARNESS fail clipboardBusyMs={timer.ElapsedMilliseconds} holder={holder}");
         if (holder.Equals("pFlow", StringComparison.OrdinalIgnoreCase) || holder.Equals("pFlowDev", StringComparison.OrdinalIgnoreCase))
             throw new Exception("Product finding: pFlow holds clipboard");
-        return false;
+        throw new Exception("Harness clipboard unavailable; no take skipped");
     }
     static string DocsRead(bool allowEmpty = false)
     {
@@ -33,6 +33,13 @@ internal static partial class Program
             try { string text = System.Windows.Forms.Clipboard.GetText(); if (allowEmpty || text.Length > 0 || timer.ElapsedMilliseconds >= 5000) return text; Thread.Sleep(100); }
             catch (ExternalException) when (timer.ElapsedMilliseconds < 5000) { Thread.Sleep(100); }
         }
+    }
+    static async Task<string> DocsSnapshot()
+    {
+        await DocsClipboard("pflow snapshot sentinel");
+        Keys(0x11, 0x41); await Task.Delay(150); Keys(0x11, 0x43); await Task.Delay(1200);
+        string value = DocsRead(true); Keys(0x27); await Task.Delay(200);
+        return value == "pflow snapshot sentinel" ? "" : value;
     }
     static async Task<bool> DocsMode(IntPtr window, string from, string to)
     {
@@ -106,14 +113,15 @@ internal static partial class Program
                 output.Write((short)2); output.Write((short)16); output.Write("data"u8); output.Write(longBytes);
                 for (int repeat = 0; repeat < 4; repeat++) output.Write(source, dataAt + 8, pcmBytes);
             }
-            foreach (string audio in takes.Concat(new[] { "short-1.wav", "short-1.wav", "short-1.wav", "medium-1.wav", "short-2.wav", "short-3.wav", "short-1.wav", "short-2.wav", "docs-long.wav", "medium-2.wav", "short-4.wav", "short-2.wav", "short-3.wav", "short-4.wav", "medium-1.wav", "medium-2.wav", "short-1.wav", "medium-1.wav", "short-1.wav", "short-2.wav", "short-3.wav", "short-1.wav", "short-1.wav" }).Skip(index)) {
+            foreach (string audio in takes.Concat(new[] { "short-1.wav", "short-1.wav", "short-1.wav", "medium-1.wav", "short-2.wav", "short-3.wav", "short-1.wav", "short-2.wav", "docs-long.wav", "medium-2.wav", "short-4.wav", "short-2.wav", "short-3.wav", "short-4.wav", "medium-1.wav", "medium-2.wav", "short-1.wav", "medium-1.wav", "short-1.wav", "short-2.wav", "short-3.wav", "short-1.wav", "short-1.wav", "short-3.wav", "short-3.wav", "short-3.wav", "short-3.wav", "short-3.wav", "short-3.wav" }).Skip(index)) {
                 int take = ++index;
                 string? only = harnessArgs.FirstOrDefault(a => a.StartsWith("--docs-only="));
+                if (take == 1) Console.WriteLine($"HARNESS requested={only?.Split('=')[1].Split(',').Length ?? 39}");
                 if (only != null && !only.Split('=')[1].Split(',').Contains(take.ToString())) continue;
-                bool comment = take == 33; bool guard = take is >= 11 and <= 13; bool template = take is 14 or 20, middle = take is 15 or 21, off = take is 16 or 22, regression = take is 17 or 18 or >= 23 and <= 26 or 33; bool drift = take is 27 or 31; bool viewOnly = take == 32; bool refusal = guard || drift || viewOnly;
+                bool comment = take == 33; bool guard = take is >= 11 and <= 13; bool template = take is 14 or 20, middle = take is 15 or 21, off = take is 16 or 22, regression = take is 17 or 18 or >= 23 and <= 26 or 33; bool drift = take is 27 or 31 or >= 34; bool viewOnly = take == 32; bool refusal = guard || drift || viewOnly;
                 modelMs = insertMs = recognitionMs = 0;
                 LiveKeyField.BlindEnabled = !off;
-                store.Preferences.CopyDictationToClipboard = take is >= 28 and <= 31;
+                store.Preferences.CopyDictationToClipboard = take is >= 28 and <= 31 or >= 34 and <= 36;
                 store.Preferences.Templates.Clear(); store.Preferences.ActiveTemplateId = null;
                 if (template) { var notes = DictationTemplate.GeneralNotes(); store.Preferences.Templates.Add(notes); store.Preferences.ActiveTemplateId = notes.Id; store.Preferences.UseLocalAI = true; }
                 Front(chromeWindow); await Task.Delay(400);
@@ -130,8 +138,10 @@ internal static partial class Program
                 const string prefix = "The fictional garden is quiet. ", suffix = " The fictional lantern is blue.";
                 if (middle) { DocsText(prefix + suffix); for (int n = 0; n < suffix.Length; n++) Keys(0x25); }
                 if (comment) { Keys(0x11, 0x12, 0x4D); await Task.Delay(800); }
-                if (viewOnly && !await DocsMode(chromeWindow, "Editing", "Viewing")) { Console.WriteLine("NOTRUN viewOnly modeUnavailable"); continue; }
+                if (viewOnly && !await DocsMode(chromeWindow, "Editing", "Viewing")) { throw new Exception("View-only mode unavailable; acceptance not run"); }
                 if (viewOnly) { SetCursorPos(650, 372); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); await Task.Delay(300); }
+                string initialSnapshot = take >= 34 ? await DocsSnapshot() : "";
+                var batchClock = Stopwatch.StartNew(); var batches = new List<(long Ms, int Count)>(); long driftAt = -1;
                 using var watch = LiveKeyField.BeginTakeTracking();
                 var target = InsertionTarget.Capture();
                 for (int retry = 0; retry < 4 && !target.StandIn; retry++) { await Task.Delay(300); target = InsertionTarget.Capture(); }
@@ -158,12 +168,17 @@ internal static partial class Program
                             if (take == 12) { SetCursorPos(620, 372); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); }
                             if (take == 13) SetForegroundWindow(owner.Handle);
                         }
-                    }, typed: (text, committed) => { slot.ReconcileCommitted(take.ToString(), text, committed); if (regression && slot.Typed(take.ToString())) liveLength = Math.Max(liveLength, text.Length); }, showCard: false);
+                    }, typed: (text, committed) => { int prior = (field as IBlindLiveTextField)?.TypedText.Length ?? 0; slot.ReconcileCommitted(take.ToString(), text, committed); int delta = ((field as IBlindLiveTextField)?.TypedText.Length ?? 0) - prior; if (delta > 0) batches.Add((batchClock.ElapsedMilliseconds, delta)); if (regression && slot.Typed(take.ToString())) liveLength = Math.Max(liveLength, text.Length); }, showCard: false);
                 string file = Path.Combine(root, audio);
                 string beforeFinish = "";
-                if (drift) { Keys(0x10, 0x25); DocsText("z"); }
+                string liveSnapshot = take >= 34 ? await DocsSnapshot() : "";
+                bool seenBefore = (field as IBlindLiveTextField)?.PersonActedDuringTake() ?? false;
+                if (drift) { driftAt = batchClock.ElapsedMilliseconds; Keys(0x10, 0x25); DocsText("z"); }
+                bool seenAfter = (field as IBlindLiveTextField)?.PersonActedDuringTake() ?? false;
+                string driftSnapshot = take >= 34 ? await DocsSnapshot() : "";
+                if (take >= 34) Console.WriteLine($"DIAG {take} keep={store.Preferences.CopyDictationToClipboard} before={initialSnapshot.Length} live={liveSnapshot.Length} drift={driftSnapshot.Length} watchBefore={seenBefore} watchAfter={seenAfter}");
                 if (regression) liveProven = liveLength > 0;
-                if (refusal) { if (take == 13) { Front(chromeWindow); await Task.Delay(200); } Keys(0x11, 0x41); await Task.Delay(100); Keys(0x11, 0x43); await Task.Delay(250); beforeFinish = DocsRead(); Keys(0x27); await Task.Delay(250); if (take == 13) SetForegroundWindow(owner.Handle); }
+                if (refusal) { if (take == 13) { Front(chromeWindow); await Task.Delay(200); } beforeFinish = await DocsSnapshot(); if (take == 13) SetForegroundWindow(owner.Handle); }
                 if (!await DocsClipboard("pflow fictional clipboard marker")) continue;
                 var timer = Stopwatch.StartNew();
                 var result = await pipeline.Run(file, report.AudioMs / 1000, target, directory, owner.Handle, (_, _) => {}, default, report.LiveWords,
@@ -175,9 +190,10 @@ internal static partial class Program
                 bool noSelection = DocsRead() == (store.Preferences.CopyDictationToClipboard && !refusal ? store.History[0].Text : "pflow fictional clipboard marker");
                 Console.WriteLine($"SELECTION {take} none={noSelection}");
                 Keys(0x11, 0x41); await Task.Delay(100); Keys(0x11, 0x43); await Task.Delay(250);
-                string actual = DocsRead(viewOnly), final = store.History[0].Text;
+                await Task.Delay(1000); string actual = DocsRead(viewOnly), final = store.History[0].Text;
                 Keys(0x27);
                 // Includes window-switch take 13: switching back must reveal exactly the pre-release document.
+                if (take >= 34) { Console.WriteLine($"DIAG {take} after={actual.Length} beforeFinish={beforeFinish.Length} postDriftBatches={batches.Count(b => b.Ms >= driftAt)}"); foreach (var b in batches) Console.WriteLine($"BATCH {take} relativeMs={b.Ms-driftAt} chars={b.Count}"); }
                 bool exact = refusal ? (actual == beforeFinish) : BlindLive.Matches(Normalize(actual).TrimEnd('\n'), Normalize(middle ? prefix + final + suffix : final).TrimEnd('\n'));
                 bool pass = (viewOnly || (off ? liveLength == 0 : liveLength > 0)) && (viewOnly || off || liveProven) && (!template || !result.TemplateNeedsDownload) && noSelection && exact && (take is not (9 or 10) || TextProcessing.WordCount(final) >= 80) && clipboard && (result.Prompt != null) == refusal;
                 Console.WriteLine($"DOCS {take} liveLength={liveLength} finalLength={final.Length} finalWords={TextProcessing.WordCount(final)} actualLength={actual.Length} beforeLength={beforeFinish.Length} exact={exact} clipboard={clipboard} card={result.Prompt != null} releaseMs={releaseMs} recognitionMs={recognitionMs:F0} drainMs={report.StopMs:F0} modelMs={modelMs:F0} insertMs={insertMs:F0} template={template} templateNeedsDownload={result.TemplateNeedsDownload} lineBreaks={final.Count(c => c == '\n')} middle={middle} off={off} passed={pass}");
