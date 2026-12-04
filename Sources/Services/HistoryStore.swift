@@ -51,7 +51,7 @@ enum HistoryContainer {
         do {
             return (try open(), false)
         } catch {
-            NSLog("pFlow: History file could not be opened, History is in memory for this launch: \(error)")
+            NSLog("pFlow: History file could not be opened, History is in memory for this launch")
             // An in-memory store cannot fail for want of a file.
             let memory = try! ModelContainer(for: Transcript.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
             return (memory, true)

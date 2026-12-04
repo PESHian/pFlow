@@ -269,7 +269,7 @@ final class PermissionsManager {
         switch outcome {
         case .success(0): return true
         case .success(let status): NSLog("pFlow: tccutil reset exited \(status)")
-        case .failure(let failure): NSLog("pFlow: tccutil reset failed: \(failure.localizedDescription)")
+        case .failure: NSLog("pFlow: tccutil reset failed")
         }
         return false
     }

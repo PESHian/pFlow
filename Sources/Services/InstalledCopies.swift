@@ -212,7 +212,7 @@ enum InstalledCopies {
             try register()
             return true
         } catch {
-            NSLog("pFlow: could not re-point launch at login: \(error.localizedDescription)")
+            NSLog("pFlow: could not re-point launch at login")
             return false
         }
     }
