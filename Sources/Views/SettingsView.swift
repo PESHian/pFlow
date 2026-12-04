@@ -308,7 +308,7 @@ struct SettingsContent: View {
                     SettingsToggleRow(
                         title: "Clean up transcripts",
                         subtitle: model.cleanupAvailable
-                            ? "Fix punctuation, format lists, and apply spoken corrections with your selected Apple Intelligence option."
+                            ? "Punctuate your text, lay out lists, and follow spoken fixes with your selected Apple Intelligence option."
                             : "Turn on Apple Intelligence in System Settings to use this.",
                         isOn: model.cleanup
                     )

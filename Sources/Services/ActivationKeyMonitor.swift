@@ -306,7 +306,7 @@ final class KeyTap: @unchecked Sendable {
         guard let port = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
                                            eventsOfInterest: mask, callback: callback,
                                            userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
-            if !loggedFailure { NSLog("pFlow: could not create the activation key event tap; is Accessibility granted?") }
+            if !loggedFailure { NSLog("pFlow: key monitoring is unavailable; check Accessibility access") }
             loggedFailure = true
             return false
         }
