@@ -4,11 +4,30 @@ import SwiftUI
 @MainActor
 @Observable
 final class HUDModel {
-    static let waveformSampleCount = 32
+    private struct Meter {
+        var latest: Float = 0
+        var trail = Array<Float>(repeating: 0, count: 32)
 
+        mutating func push(_ sample: Float) {
+            latest = sample
+            trail = Array((trail + [sample]).suffix(32))
+        }
+        mutating func reset() {
+            self = Meter()
+        }
+    }
+    private var meter = Meter()
+    static let waveformSampleCount = 32
+    var level: Float {
+        get { meter.latest }
+        set { meter.latest = newValue }
+    }
+    var levels: [Float] {
+        get { meter.trail }
+        set { meter.trail = newValue }
+    }
     var phase: HUDPhase = .listening
-    var level: Float = 0
-    var levels: [Float] = Array(repeating: 0, count: HUDModel.waveformSampleCount)
+
     /// Display text only: the end of a long transcript. History keeps it all.
     var partial: String = ""
     /// Live words stopped early, for example; shown in the preview header.
@@ -51,8 +70,7 @@ final class HUDModel {
         livePreview = preview
         clearTakeText()
         phase = .listening
-        level = 0
-        levels = .init(repeating: 0, count: Self.waveformSampleCount)
+        meter.reset()
         let appearance = AppearanceSettings.shared
         colorScheme = appearance.mode.colorScheme
         waveformStyle = appearance.waveformStyle
@@ -66,7 +84,6 @@ final class HUDModel {
     }
 
     func appendLevel(_ sample: Float) {
-        level = sample
-        levels = Array((levels + [sample]).suffix(Self.waveformSampleCount))
+        meter.push(sample)
     }
 }

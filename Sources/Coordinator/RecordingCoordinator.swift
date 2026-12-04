@@ -316,9 +316,12 @@ final class RecordingCoordinator {
         showCard(note: "Live words stopped")
     }
 
-    private var cancelArmed = false
-    private var cancelArmTask: Task<Void, Never>?
-    private let cancelArmWindow: Duration = .milliseconds(2500)
+    private struct EscapeConfirmation {
+        var expiry: Task<Void, Never>?
+        var awaitingSecondPress = false
+        let gracePeriod: Duration = .milliseconds(2500)
+    }
+    private var escapeConfirmation = EscapeConfirmation()
 
     init(
         session: DictationSessioning,
@@ -407,7 +410,7 @@ final class RecordingCoordinator {
         switch state {
         case .transcribing where waitingOnModel:
             armStopWaiting()
-        case .recording where cancelArmed:
+        case .recording where escapeConfirmation.awaitingSecondPress:
             disarmCancel()
             schedule(.discard)
         case .recording:
@@ -417,10 +420,10 @@ final class RecordingCoordinator {
     }
 
     private func askBeforeDiscarding() {
-        cancelArmed = true
+        escapeConfirmation.awaitingSecondPress = true
         hud.setPhase(.confirmCancel)
-        cancelArmTask = Task { [weak self] in
-            let window = self?.cancelArmWindow ?? .milliseconds(2500)
+        escapeConfirmation.expiry = Task { [weak self] in
+            let window = self?.escapeConfirmation.gracePeriod ?? .milliseconds(2500)
             do { try await Task.sleep(for: window) } catch { return }
             guard !Task.isCancelled else { return }
             self?.cancelConfirmationExpired()
@@ -428,15 +431,15 @@ final class RecordingCoordinator {
     }
 
     private func cancelConfirmationExpired() {
-        guard cancelArmed else { return }
-        cancelArmed = false
+        guard escapeConfirmation.awaitingSecondPress else { return }
+        escapeConfirmation.awaitingSecondPress = false
         if state == .recording { hud.setPhase(.listening) }
     }
 
     /// Escape while Apple Intelligence works on a take: the first press asks, a second one stops the
     /// wait. A report keeps what is sorted and every word; a cleanup gives back the words as they were.
     private func armStopWaiting() {
-        if cancelArmed {
+        if escapeConfirmation.awaitingSecondPress {
             disarmCancel()
             stopWaitingRequested = true
             formatter?.stopWaiting()
@@ -445,16 +448,16 @@ final class RecordingCoordinator {
             return
         }
         hud.setPhase(.confirmStop)
-        cancelArmed = true
-        let window = cancelArmWindow
-        cancelArmTask = Task { [weak self] in
+        escapeConfirmation.awaitingSecondPress = true
+        let window = escapeConfirmation.gracePeriod
+        escapeConfirmation.expiry = Task { [weak self] in
             do { try await Task.sleep(for: window) } catch { return }
             self?.expireStopConfirmation()
         }
     }
 
     private func expireStopConfirmation() {
-        guard cancelArmed else { return }
+        guard escapeConfirmation.awaitingSecondPress else { return }
         disarmCancel()
         if waitingOnModel && state == .transcribing { hud.setPhase(.cleaning) }
     }
@@ -472,16 +475,16 @@ final class RecordingCoordinator {
     /// Apple Intelligence is done with this take, or was stopped: the capsule says so again.
     private func endWaitingOnModel() {
         waitingOnModel = false
-        if cancelArmed {
+        if escapeConfirmation.awaitingSecondPress {
             disarmCancel()
             hud.setPhase(.cleaning)
         }
     }
 
     private func disarmCancel() {
-        let timer = cancelArmTask
-        cancelArmed = false
-        cancelArmTask = nil
+        let timer = escapeConfirmation.expiry
+        escapeConfirmation.awaitingSecondPress = false
+        escapeConfirmation.expiry = nil
         timer?.cancel()
     }
 
