@@ -16,7 +16,7 @@ public static class StandInEditor
         return Matches(pages);
     }
 
-    public static bool CountsMouse(bool buttonPress, bool ownWindow) => buttonPress && !ownWindow;
+    public static bool CountsMouse(bool buttonPress, bool ownWindow, bool clickThrough) => buttonPress && (!ownWindow || clickThrough);
 
     static readonly (string Host, string Path)[] Editors = [("docs.google.com", "/document/")];
     public static bool Matches(IReadOnlyList<string?> pages) => pages.Count >= 2 && pages[0] == "about:blank"

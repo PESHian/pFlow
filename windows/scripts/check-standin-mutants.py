@@ -14,10 +14,13 @@ root = Path(__file__).resolve().parents[2]
 mutants = [
     ('unnamed Documents count as pages', 'windows/PFlow.Core/StandInEditor.cs', 'if (page(node) is { Length: > 0 } address) pages.Add(address);', 'pages.Add(page(node));', 'PFlow.Tests', '--stand-in-only'),
     ('short ancestor walk', 'windows/PFlow.Core/StandInEditor.cs', 'seen++ < 256', 'seen++ < 8', 'PFlow.Tests', '--stand-in-only'),
-    ('own capsule click counts', 'windows/PFlow.Core/StandInEditor.cs', 'buttonPress && !ownWindow', 'buttonPress', 'PFlow.Tests', '--stand-in-only'),
+    ('own capsule click counts', 'windows/PFlow.Core/StandInEditor.cs', 'buttonPress && (!ownWindow || clickThrough)', 'buttonPress', 'PFlow.Tests', '--stand-in-only'),
+    ('click-through preview ignored', 'windows/PFlow.Core/StandInEditor.cs', '(!ownWindow || clickThrough)', '!ownWindow', 'PFlow.Tests', '--stand-in-only'),
+    ('mouse move counts', 'windows/PFlow.Core/StandInEditor.cs', 'buttonPress && (!ownWindow || clickThrough)', '(!ownWindow || clickThrough)', 'PFlow.Tests', '--stand-in-only'),
     ('rule disabled', 'windows/PFlow.Core/StandInEditor.cs', 'pages.Count >= 2', 'false && pages.Count >= 2', 'PFlow.Tests', '--stand-in-only'),
     ('all Docs paths', 'windows/PFlow.Core/StandInEditor.cs', '"/document/"', '"/"', 'PFlow.Tests', '--stand-in-only'),
     ('blank frame optional', 'windows/PFlow.Core/StandInEditor.cs', 'pages[0] == "about:blank"', 'true', 'PFlow.Tests', '--stand-in-only'),
+    ('stand-in typed fallback enabled', 'windows/PFlow.App/InsertionTarget.Delivery.cs', 'cancel, null, null);', 'cancel, null, words => TypeFallback(words, words, cancel));', 'PFlow.PipelineTests', '--delivery-only'),
     ('paste reports failure', 'windows/PFlow.App/InsertionTarget.Delivery.cs', 'return busy ? Pasted + BusyNote : Pasted;', 'return Unconfirmed;', 'PFlow.PipelineTests', '--delivery-only'),
 ]
 for name, relative, old, new, project, flag in mutants:

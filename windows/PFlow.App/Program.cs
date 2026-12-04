@@ -93,6 +93,7 @@ internal sealed partial class Program : Application
             // Only our abandoned private recording folders are removed. History/settings remain.
             foreach (var stale in Directory.EnumerateDirectories(directory, "recording-*")) Directory.Delete(stale, true);
             capsule = new Capsule(store); capsule.OpenSettings += OpenSettings; capsule.Cancel += Cancel; capsule.ToggleRecording += ToggleRecording; capsule.OpenHistory += OpenHistory;
+            capsule.SourceInitialized += (_, _) => InputWatch.SetCapsuleWindow(new System.Windows.Interop.WindowInteropHelper(capsule).Handle);
             capsule.AudioLevel = () => recorder?.Level ?? 0;
             preview = new LivePreview(store) { KeepOpen = true };
             prompt = new PromptCard(store); prompt.SecondaryPressed += OpenSettings;

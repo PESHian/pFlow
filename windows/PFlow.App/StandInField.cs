@@ -9,11 +9,11 @@ internal static class StandInField
     {
         try {
             var current = field.Current;
+            if (current.FrameworkId != "Chrome" || current.ControlType != ControlType.Edit
+                || !current.IsEnabled || !current.IsKeyboardFocusable || current.IsPassword) return false;
             Native.GetWindowThreadProcessId(window, out uint pid);
             using var process = Process.GetProcessById((int)pid);
-            if (current.FrameworkId != "Chrome" || current.ControlType != ControlType.Edit
-                || !current.IsEnabled || !current.IsKeyboardFocusable || current.IsPassword
-                || !(process.ProcessName.Equals("chrome", StringComparison.OrdinalIgnoreCase) || process.ProcessName.Equals("msedge", StringComparison.OrdinalIgnoreCase))) return false;
+            if (!(process.ProcessName.Equals("chrome", StringComparison.OrdinalIgnoreCase) || process.ProcessName.Equals("msedge", StringComparison.OrdinalIgnoreCase))) return false;
             if (!field.TryGetCurrentPattern(TextPattern.Pattern, out var text)
                 || ((TextPattern)text).DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute) is true) return false;
             var walker = TreeWalker.RawViewWalker;

@@ -23,8 +23,9 @@ internal static class StandInChecks
         var field = new Node(null, chain);
         if (!StandInEditor.MatchesAncestors(field, n => n.Parent, n => n == root, n => n.Page))
             throw new Exception("Stand-in rule failed: deep unnamed Document ancestors");
-        if (StandInEditor.CountsMouse(true, true) || !StandInEditor.CountsMouse(true, false)
-            || StandInEditor.CountsMouse(false, false)) throw new Exception("Stand-in rule failed: own window click");
+        if (StandInEditor.CountsMouse(true, true, false) || !StandInEditor.CountsMouse(true, true, true)
+            || !StandInEditor.CountsMouse(true, false, false) || StandInEditor.CountsMouse(false, false, false)
+            || StandInEditor.CountsMouse(false, true, true)) throw new Exception("Stand-in rule failed: own window click");
         Console.WriteLine($"stand-in: {cases.Length} rules PASS");
     }
     sealed record Node(string? Page, Node? Parent);
