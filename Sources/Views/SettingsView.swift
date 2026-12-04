@@ -281,7 +281,9 @@ struct SettingsContent: View {
                         title: "Show in Dock",
                         subtitle: model.showInMenuBar.wrappedValue
                             ? "Turn off to hide the Dock icon and use the menu bar."
-                            : "Both icons are hidden. Use Spotlight to reopen pFlow.",
+                            : (model.showInDock.wrappedValue
+                                ? "Turn off to hide both icons. Use Spotlight to reopen pFlow."
+                                : "Both icons are hidden. Use Spotlight to reopen pFlow."),
                         isOn: model.showInDock
                     )
                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
@@ -289,7 +291,9 @@ struct SettingsContent: View {
                         title: "Show in menu bar",
                         subtitle: model.showInDock.wrappedValue
                             ? "Turn off to hide the menu bar icon and use the Dock."
-                            : "Both icons are hidden. Use Spotlight to reopen pFlow.",
+                            : (model.showInMenuBar.wrappedValue
+                                ? "Turn off to hide both icons. Use Spotlight to reopen pFlow."
+                                : "Both icons are hidden. Use Spotlight to reopen pFlow."),
                         isOn: model.showInMenuBar
                     )
                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
