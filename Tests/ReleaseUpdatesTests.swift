@@ -114,6 +114,10 @@ struct ReleaseUpdatesTests {
             #expect(throws: (any Error).self) { try ReleaseCatalog.version(value) }
         }
         #expect(try ReleaseCatalog.version("0.3.9").lexicographicallyPrecedes(ReleaseCatalog.version("0.3.12")))
+        for installed in ["0.3.25", "0.3.26"] {
+            #expect(try ReleaseCatalog.version(installed).lexicographicallyPrecedes(ReleaseCatalog.version("2026.3.27")))
+            #expect(InstalledCopies.compare(installed, "2026.3.27") == .orderedAscending)
+        }
         #expect(UpdateNetwork.allowed(URL(string: "https://release-assets.githubusercontent.com/fixture")!))
         #expect(!UpdateNetwork.allowed(URL(string: "http://github.com/fixture")!))
         #expect(!UpdateNetwork.allowed(URL(string: "https://github.com.attacker.example/fixture")!))
@@ -126,9 +130,9 @@ struct ReleaseUpdatesTests {
         let job = root.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: job, withIntermediateDirectories: false)
         let app = root.appendingPathComponent("pFlow.app")
-        let plan = MacUpdatePlan(source: root.appendingPathComponent("stage.app"), destination: app, version: "0.3.27", pid: 123, started: 1)
+        let plan = MacUpdatePlan(source: root.appendingPathComponent("stage.app"), destination: app, version: "2026.3.27", pid: 123, started: 1)
         try JSONEncoder().encode(plan).write(to: job.appendingPathComponent("plan.json"))
-        func take(_ version: String = "0.3.27", _ copy: URL? = nil) -> Bool {
+        func take(_ version: String = "2026.3.27", _ copy: URL? = nil) -> Bool {
             MacUpdateNotice.take(version: version, app: copy ?? app, jobs: root)
         }
         #expect(!take())
@@ -138,7 +142,7 @@ struct ReleaseUpdatesTests {
         }
         try Data("installed".utf8).write(to: job.appendingPathComponent("result"))
         #expect(!take("0.3.25"))
-        #expect(!take("0.3.27", root.appendingPathComponent("other.app")))
+        #expect(!take("2026.3.27", root.appendingPathComponent("other.app")))
         #expect(take())
         #expect(!take())
         // The on-disk claim survives a fresh app process; no defaults flag can
@@ -146,11 +150,11 @@ struct ReleaseUpdatesTests {
         #expect(fm.fileExists(atPath: job.appendingPathComponent("notice-shown").path))
         let next = root.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: next, withIntermediateDirectories: false)
-        let nextPlan = MacUpdatePlan(source: plan.source, destination: app, version: "0.3.29", pid: 123, started: 1)
+        let nextPlan = MacUpdatePlan(source: plan.source, destination: app, version: "2026.3.29", pid: 123, started: 1)
         try JSONEncoder().encode(nextPlan).write(to: next.appendingPathComponent("plan.json"))
         try Data("installed".utf8).write(to: next.appendingPathComponent("result"))
-        #expect(take("0.3.29"))
-        #expect(!take("0.3.29"))
+        #expect(take("2026.3.29"))
+        #expect(!take("2026.3.29"))
     }
     @Test func replacementKeepsDataAndRollsBackFailedLaunch() throws {
         let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent("pflow-update-fictional-\(UUID().uuidString)")

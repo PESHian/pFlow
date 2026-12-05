@@ -41,6 +41,20 @@ class UpdateFeedTests(unittest.TestCase):
         self.assertEqual(self.previous,original)
         self.assertTrue(feed['targets']['mac-arm64']['url'].endswith('-testing.dmg'))
 
+    def test_year_first_mac_release_is_newer_and_keeps_windows(self):
+        for installed in ['0.3.25', '0.3.26']:
+            with self.subTest(installed=installed):
+                self.previous['targets']['mac-arm64']['version'] = installed
+                self.mac.update(asset('pFlow-Mac-2026.3.27-testing.dmg'))
+                self.receipt.update(version='2026.3.27', file=self.mac['name'])
+                feed, found = self.merge()
+                self.assertEqual(found, 1)
+                self.assertEqual(feed['targets']['mac-arm64']['version'], '2026.3.27')
+                self.assertTrue(feed['targets']['mac-arm64']['url'].endswith('pFlow-Mac-2026.3.27-testing.dmg'))
+                for arch in ['x64', 'x86', 'arm64']:
+                    self.assertEqual(feed['targets']['windows-'+arch], self.previous['targets']['windows-'+arch])
+                self.assertGreater(publisher.version('2026.3.27'), publisher.version(installed))
+
     def test_no_receipt_or_changed_receipt_blocks_mac(self):
         with self.assertRaises(ValueError): publisher.merge(self.release,self.previous)
         for key,value in [('sha256','b'*64),('bytes',124),('teamID','OTHERTEAM1'),('gatekeeper',False),('appStapled',False),('dmgStapled',False),('version','0.3.7'),('sourceCommit','')]:
