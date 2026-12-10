@@ -58,16 +58,19 @@ static class SettingsChecks
         var unsupported = new TextModelAvailability(Supported: false, FilesPresent: false, Enabled: true);
         var ready = new TextModelAvailability(Supported: true, FilesPresent: true, Enabled: true);
 
-        // 7a: templates needing AI cannot be chosen when missing/off/unsupported, with one-line reason; plain + no-model stay choosable.
+        // 7a: templates needing AI cannot be chosen when missing/off/unsupported, with one short line; plain + no-model stay choosable.
         Check(TemplateAvailability.CanChoose(null, missing) && TemplateAvailability.CanChoose(null, unsupported), "Plain dictation always choosable");
         Check(TemplateAvailability.CanChoose(plainTemplate, missing) && TemplateAvailability.CanChoose(plainTemplate, disabled) && TemplateAvailability.CanChoose(plainTemplate, unsupported),
             "template needing no model stays choosable");
-        Check(!TemplateAvailability.CanChoose(aiTemplate, missing) && TemplateAvailability.UnavailableReason(aiTemplate, missing)!.Contains("Download", StringComparison.OrdinalIgnoreCase),
-            "AI template disabled with download reason when model missing");
-        Check(!TemplateAvailability.CanChoose(aiTemplate, disabled) && TemplateAvailability.UnavailableReason(aiTemplate, disabled)!.Contains("Turn on", StringComparison.OrdinalIgnoreCase),
-            "AI template disabled with switch reason when switch off");
-        Check(!TemplateAvailability.CanChoose(aiTemplate, unsupported) && TemplateAvailability.UnavailableReason(aiTemplate, unsupported) != null,
-            "AI template disabled with reason when unsupported");
+        string? missingReason = TemplateAvailability.UnavailableReason(aiTemplate, missing);
+        string? disabledReason = TemplateAvailability.UnavailableReason(aiTemplate, disabled);
+        string? unsupportedReason = TemplateAvailability.UnavailableReason(aiTemplate, unsupported);
+        Check(!TemplateAvailability.CanChoose(aiTemplate, missing) && missingReason != null && missingReason.Contains("Download", StringComparison.OrdinalIgnoreCase) && !missingReason.Contains('\n') && missingReason.Length < 100,
+            "AI template disabled with one-line download reason when model missing");
+        Check(!TemplateAvailability.CanChoose(aiTemplate, disabled) && disabledReason != null && disabledReason.Contains("Use the local text model for report templates", StringComparison.Ordinal) && !disabledReason.Contains('\n') && disabledReason.Length < 100,
+            "AI template disabled with one-line real switch label reason when switch off");
+        Check(!TemplateAvailability.CanChoose(aiTemplate, unsupported) && unsupportedReason != null && !unsupportedReason.Contains('\n') && unsupportedReason.Count(c => c == '.') == 1 && unsupportedReason.Length < 80,
+            "AI template disabled with one short line when unsupported");
         Check(TemplateAvailability.CanChoose(aiTemplate, ready) && TemplateAvailability.UnavailableReason(aiTemplate, ready) == null,
             "AI template choosable with no reason when model ready");
 
@@ -81,7 +84,19 @@ static class SettingsChecks
         p.ActiveTemplateId = plainTemplate.Id; p.UseLocalAI = false;
         Check(!TemplateAvailability.ClearUnavailableSaved(p, missing) && p.ActiveTemplateId == plainTemplate.Id, "saved no-model template kept when model missing");
 
-        // 7c: notice gate rules.
+        // 7c: pure Outcome mapping in Core + notice gate rules.
+        Check(TemplateAvailability.Outcome(null, missing, spoken: false, modelSucceeded: false) == TemplateTakeOutcome.None, "no template maps to None");
+        Check(TemplateAvailability.Outcome(plainTemplate, missing, spoken: false, modelSucceeded: false) == TemplateTakeOutcome.Succeeded, "no-model template maps to Succeeded when model missing");
+        foreach (var notReady in new[] { missing, disabled, unsupported }) {
+            var savedNotReady = TemplateAvailability.Outcome(aiTemplate, notReady, spoken: false, modelSucceeded: false);
+            Check(savedNotReady == TemplateTakeOutcome.SavedUnavailable, "model not ready on saved template is SavedUnavailable, never SavedReadyFailed");
+            Check(new TemplateNoticeGate().TakeNotice(savedNotReady, delivered: true) == null, "model not ready on saved template never shows notice");
+            Check(TemplateAvailability.Outcome(aiTemplate, notReady, spoken: true, modelSucceeded: false) == TemplateTakeOutcome.SpokenDidNotRun, "model not ready on spoken template is SpokenDidNotRun");
+        }
+        Check(TemplateAvailability.Outcome(aiTemplate, ready, spoken: false, modelSucceeded: true) == TemplateTakeOutcome.Succeeded, "ready model success on saved template maps to Succeeded");
+        Check(TemplateAvailability.Outcome(aiTemplate, ready, spoken: false, modelSucceeded: false) == TemplateTakeOutcome.SavedReadyFailed, "ready model failure on saved template maps to SavedReadyFailed");
+        Check(TemplateAvailability.Outcome(aiTemplate, ready, spoken: true, modelSucceeded: false) == TemplateTakeOutcome.SpokenDidNotRun, "ready model failure on spoken template maps to SpokenDidNotRun");
+
         var gate = new TemplateNoticeGate();
         Check(gate.TakeNotice(TemplateTakeOutcome.SavedUnavailable, delivered: true) == null, "saved unavailable template never shows notice");
         Check(gate.TakeNotice(TemplateTakeOutcome.SpokenDidNotRun, delivered: false) == null, "refused spoken template never shows notice");

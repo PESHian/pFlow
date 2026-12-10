@@ -272,10 +272,10 @@ internal static class DeliveryChecks
         {
             var emptyDocs = new FieldState(500, 100, "", "", 0, 0);
 
-            // (a) Saved template needing model + model missing -> cleared on load, and no note after take.
+            // (a) Saved template needing model + model missing -> cleared at startup and on Settings load, and no note after take.
             {
-                string dir = Path.Combine(root, "tpl7-saved-missing");
-                var setup = new StateStore(dir);
+                string startupDir = Path.Combine(root, "tpl7-startup-missing");
+                var setup = new StateStore(startupDir);
                 var aiTpl = setup.Preferences.Templates.Single();
                 setup.Preferences.ActiveTemplateId = aiTpl.Id;
                 setup.Preferences.UseLocalAI = true;
@@ -283,14 +283,23 @@ internal static class DeliveryChecks
                 setup.SavePreferences();
 
                 var missingModel = new LocalTextModel { Ready = false };
-                var loaded = new StateStore(dir);
-                bool cleared = TemplateAvailability.ClearUnavailableSaved(loaded.Preferences, missingModel.Availability(loaded.Preferences));
-                loaded.SavePreferences();
-                Check(cleared && loaded.Preferences.ActiveTemplateId == null && new StateStore(dir).Preferences.ActiveTemplateId == null,
-                    "saved AI template cleared on load when model missing");
+                var started = PFlow.Windows.Program.LoadStartupStore(startupDir, missingModel);
+                Check(started.Preferences.ActiveTemplateId == null && new StateStore(startupDir).Preferences.ActiveTemplateId == null,
+                    "startup path clears saved AI template when model missing");
+
+                // Settings load path also clears an unavailable saved choice and persists Plain dictation.
+                string settingsDir = Path.Combine(root, "tpl7-settings-load-missing");
+                var settingsSetup = new StateStore(settingsDir);
+                var settingsAi = settingsSetup.Preferences.Templates.Single();
+                settingsSetup.Preferences.ActiveTemplateId = settingsAi.Id;
+                settingsSetup.SavePreferences();
+                var loaded = new StateStore(settingsDir);
+                bool settingsCleared = SettingsWindow.OnSettingsLoad(loaded, missingModel);
+                Check(settingsCleared && loaded.Preferences.ActiveTemplateId == null && new StateStore(settingsDir).Preferences.ActiveTemplateId == null,
+                    "Settings load path clears saved AI template when model missing");
 
                 // Even if an un-cleared saved AI template reaches Shape/Deliver with model missing, no note shows.
-                loaded.Preferences.ActiveTemplateId = aiTpl.Id;
+                loaded.Preferences.ActiveTemplateId = settingsAi.Id;
                 var pipeline = new DictationPipeline(loaded, new Whisper(), missingModel, new TemplateNoticeGate());
                 var prep = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
                 var lease = new ClipboardLease(); ClipboardLease.NextReady = lease;
@@ -298,14 +307,24 @@ internal static class DeliveryChecks
                 Check(res.Status == "Inserted" && res.Notice == null && res.Prompt == null, "saved AI template with model missing gives no note after take");
             }
 
-            // (b) Model switch turned off with AI template saved -> choice cleared.
+            // (b) Settings switch-off and Plain dictation radio selection through real SettingsWindow actions.
             {
-                var store = new StateStore(Path.Combine(root, "tpl7-switch-off"));
-                store.Preferences.ActiveTemplateId = store.Preferences.Templates.Single().Id;
-                store.Preferences.UseLocalAI = false;
-                var readyFiles = new LocalTextModel { Ready = true };
-                bool cleared = TemplateAvailability.ClearUnavailableSaved(store.Preferences, readyFiles.Availability(store.Preferences));
-                Check(cleared && store.Preferences.ActiveTemplateId == null, "turning model switch off clears saved AI template");
+                var store = new StateStore(Path.Combine(root, "tpl7-settings-actions"));
+                var aiTpl = store.Preferences.Templates.Single();
+                var readyModel = new LocalTextModel { Ready = true };
+                var missingModel = new LocalTextModel { Ready = false };
+
+                Check(!SettingsWindow.OnTemplateChoiceSelected(store, missingModel, aiTpl) && store.Preferences.ActiveTemplateId == null,
+                    "Settings refuses selecting AI template when model missing");
+                Check(SettingsWindow.OnTemplateChoiceSelected(store, readyModel, aiTpl) && store.Preferences.ActiveTemplateId == aiTpl.Id,
+                    "Settings selects AI template when model ready");
+                Check(SettingsWindow.OnTemplateChoiceSelected(store, readyModel, null) && store.Preferences.ActiveTemplateId == null,
+                    "Settings selecting Plain dictation turns off saved template");
+
+                SettingsWindow.OnTemplateChoiceSelected(store, readyModel, aiTpl);
+                SettingsWindow.OnUseLocalAIChanged(store, readyModel, false);
+                Check(!store.Preferences.UseLocalAI && store.Preferences.ActiveTemplateId == null,
+                    "Settings model switch turning off clears saved AI template");
             }
 
             // (c) Voice command + model missing -> one note on delivered take, none on refused take.

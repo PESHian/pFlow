@@ -15,7 +15,7 @@ public enum TemplateTakeOutcome
 }
 
 /// One shared rule (plan Settings item 7) for whether a template can be chosen,
-/// clearing an unusable saved choice, and when a take may show "The template did not run."
+/// clearing an unusable saved choice, deciding a take's outcome, and gating notices.
 public static class TemplateAvailability
 {
     public const string DidNotRunNotice = "The template did not run. Plain dictation was used instead.";
@@ -23,12 +23,22 @@ public static class TemplateAvailability
     public static bool CanChoose(DictationTemplate? template, TextModelAvailability model) =>
         template == null || !template.NeedsAI || model.Ready;
 
-    public static string? UnavailableReason(DictationTemplate? template, TextModelAvailability model, string? unsupportedReason = null)
+    public static string? UnavailableReason(DictationTemplate? template, TextModelAvailability model)
     {
         if (CanChoose(template, model)) return null;
-        if (!model.Supported) return unsupportedReason ?? "Needs a 64-bit PC to run the local text model.";
+        if (!model.Supported) return "The local text model is not supported on this computer.";
         if (!model.FilesPresent) return "Download the local text model in Settings to use this template.";
-        return "Turn on \"Use the local text model\" in Settings to use this template.";
+        return "Turn on \"Use the local text model for report templates\" in Settings to use this template.";
+    }
+
+    /// Maps a take's template inputs to the outcome the notice gate evaluates (item 7c).
+    public static TemplateTakeOutcome Outcome(DictationTemplate? template, TextModelAvailability model, bool spoken, bool modelSucceeded)
+    {
+        if (template == null) return TemplateTakeOutcome.None;
+        if (!template.NeedsAI) return TemplateTakeOutcome.Succeeded;
+        if (!CanChoose(template, model)) return spoken ? TemplateTakeOutcome.SpokenDidNotRun : TemplateTakeOutcome.SavedUnavailable;
+        if (modelSucceeded) return TemplateTakeOutcome.Succeeded;
+        return spoken ? TemplateTakeOutcome.SpokenDidNotRun : TemplateTakeOutcome.SavedReadyFailed;
     }
 
     /// Clears a saved template that cannot run now to Plain dictation. Returns true when cleared.

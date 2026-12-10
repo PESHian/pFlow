@@ -51,31 +51,23 @@ internal sealed partial class DictationPipeline
         var template = spoken?.Template ?? preferences.Templates.FirstOrDefault(x => x.Id == preferences.ActiveTemplateId);
         InsertionLog.Record("take template: " + (spoken != null ? "spoken command" : template != null ? "saved default" : "none"));
         if (string.IsNullOrWhiteSpace(text)) return new Prepared("", null, 0, TemplateTakeOutcome.None);
-        TemplateTakeOutcome templateOutcome = TemplateTakeOutcome.None;
+        bool modelSucceeded = false;
         string? rtf = null;
-        if (template != null && template.NeedsAI) {
-            if (availability.Ready) {
-                state(Phase.Processing, "Formatting");
-                using var formatting = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-                formatting.CancelAfter(TimeSpan.FromMinutes(3));
-                bool succeeded = false;
-                try {
-                    var report = await Measure("reportMs", () => textModel.Report(text, template, folder, formatting.Token));
-                    if (report != null) { text = report.Value.Text; rtf = report.Value.Rtf; succeeded = true; }
-                } catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { }
-                catch (Exception error) when (error is not OperationCanceledException) { InsertionLog.Record("report formatting failed: " + error.GetType().Name); }
-                templateOutcome = succeeded
-                    ? TemplateTakeOutcome.Succeeded
-                    : spoken != null ? TemplateTakeOutcome.SpokenDidNotRun : TemplateTakeOutcome.SavedReadyFailed;
-            } else {
-                templateOutcome = spoken != null ? TemplateTakeOutcome.SpokenDidNotRun : TemplateTakeOutcome.SavedUnavailable;
-            }
-        } else if (template != null) {
+        if (template != null && template.NeedsAI && TemplateAvailability.CanChoose(template, availability)) {
+            state(Phase.Processing, "Formatting");
+            using var formatting = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            formatting.CancelAfter(TimeSpan.FromMinutes(3));
+            try {
+                var report = await Measure("reportMs", () => textModel.Report(text, template, folder, formatting.Token));
+                if (report != null) { text = report.Value.Text; rtf = report.Value.Rtf; modelSucceeded = true; }
+            } catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { }
+            catch (Exception error) when (error is not OperationCanceledException) { InsertionLog.Record("report formatting failed: " + error.GetType().Name); }
+        } else if (template != null && !template.NeedsAI) {
             var formatted = RichText.Render(text, template);
             text = formatted.Text;
             rtf = formatted.Rtf;
-            templateOutcome = TemplateTakeOutcome.Succeeded;
         }
+        var templateOutcome = TemplateAvailability.Outcome(template, availability, spoken != null, modelSucceeded);
         cancel.ThrowIfCancellationRequested();
         return new Prepared(text, rtf, TextProcessing.WordCount(raw), templateOutcome);
     }

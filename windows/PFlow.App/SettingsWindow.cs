@@ -24,8 +24,7 @@ internal sealed partial class SettingsWindow : Window
     {
         this.store = store; this.whisper = whisper; this.keyboard = keyboard; this.appearance = appearance; this.busy = busy;
         this.textModel = textModel; this.checkUpdates = checkUpdates;
-        if (TemplateAvailability.ClearUnavailableSaved(store.Preferences, textModel.Availability(store.Preferences)))
-            try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        OnSettingsLoad(store, textModel);
         Title = "pFlow by Pesh"; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var area = SystemParameters.WorkArea; double availableWidth = Math.Max(240, area.Width - 32), availableHeight = Math.Max(240, area.Height - 32);
         Width = Math.Min(460, availableWidth); Height = Math.Min(740, availableHeight); MinWidth = Math.Min(420, availableWidth); MinHeight = Math.Min(420, availableHeight);
@@ -219,10 +218,7 @@ internal sealed partial class SettingsWindow : Window
         p.Children.Add(Text("Cleanup removes filler words and fixes capitals and spacing right away. Other languages keep their recognized words."));
         p = Section(root, "Report templates (optional)");
         if (textModel.Supported) {
-        Check(p, "Use the local text model for report templates", store.Preferences.UseLocalAI, x => {
-            store.Preferences.UseLocalAI = x;
-            TemplateAvailability.ClearUnavailableSaved(store.Preferences, textModel.Availability(store.Preferences));
-        });
+        Check(p, "Use the local text model for report templates", store.Preferences.UseLocalAI, x => OnUseLocalAIChanged(store, textModel, x));
         p.Children.Add(Text("A report template with its own sections uses the local text model to sort your sentences into them; it keeps every word as spoken. Plain dictation and full narrative templates never use it."));
         modelStatus.Text = textModel.Status; p.Children.Add(modelStatus);
         textDownload = new DownloadControl("Text model", LocalTextModel.Current.Size, () => textModel.CurrentInstalled, textModel.Download, Blocked, () => modelStatus.Text = textModel.Status); p.Children.Add(textDownload);
@@ -332,10 +328,8 @@ internal sealed partial class SettingsWindow : Window
     UIElement Templates()
     {
         var p = Panel();
-        if (!textModel.FilesPresent) {
-            p.Children.Add(Text(textModel.Supported ? "General notes needs a one-time text model download (2.5 GB). Plain dictation still works while it downloads." : LocalTextModel.UnsupportedReason));
-            if (textModel.Supported) p.Children.Add(Button("Get the text model in Settings", ShowHome));
-        } else if (!store.Preferences.UseLocalAI) p.Children.Add(Text("Turn on the local text model in Settings to use General notes."));
+        if (textModel.Supported && !textModel.FilesPresent)
+            p.Children.Add(Button("Get the text model in Settings", ShowHome));
         p.Children.Add(Text("General notes is an example you can use or change. Choose a template below, or use plain dictation without a format."));
         p.Children.Add(Text("For one take, start with 'Template' and the name, its spoken name or most of it. Say 'Template General notes. Call Sam about the roof.' for General notes. Choose plain dictation below to turn off the saved format."));
         var choices = new StackPanel(); p.Children.Add(choices);
@@ -364,13 +358,12 @@ internal sealed partial class SettingsWindow : Window
         bool refreshingChoices = false;
         void RefreshChoices() {
             refreshingChoices = true;
+            OnSettingsLoad(store, textModel);
             var availability = textModel.Availability(store.Preferences);
-            if (TemplateAvailability.ClearUnavailableSaved(store.Preferences, availability))
-                try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             choices.Children.Clear();
             void AddChoice(string label, DictationTemplate? template) {
                 bool choosable = TemplateAvailability.CanChoose(template, availability);
-                string? reason = TemplateAvailability.UnavailableReason(template, availability, LocalTextModel.UnsupportedReason);
+                string? reason = TemplateAvailability.UnavailableReason(template, availability);
                 var choice = new RadioButton {
                     Content = label,
                     GroupName = "ActiveTemplate",
@@ -381,7 +374,10 @@ internal sealed partial class SettingsWindow : Window
                 };
                 choice.SetResourceReference(Control.ForegroundProperty, choosable ? "PeshText" : "PeshMuted");
                 System.Windows.Automation.AutomationProperties.SetName(choice, label);
-                choice.Checked += (_, _) => { if (refreshingChoices || !choosable) return; store.Preferences.ActiveTemplateId = template?.Id; ShowTemplate(template); Save(); };
+                choice.Checked += (_, _) => {
+                    if (refreshingChoices || !OnTemplateChoiceSelected(store, textModel, template)) return;
+                    ShowTemplate(template); Save();
+                };
                 choices.Children.Add(choice);
                 if (reason != null) {
                     var why = Muted(reason);

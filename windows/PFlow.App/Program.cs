@@ -63,16 +63,14 @@ internal sealed partial class Program : Application
             StaleCopies.RepointRunKey(); StaleCopies.ListenForNewerCopy(() => Dispatcher.InvokeAsync(Quit));
             StaleCopies.ListenForOpenSettings(() => Dispatcher.InvokeAsync(OpenSettings)); StaleCopies.ListenForUninstall(() => Dispatcher.InvokeAsync(QuitForUninstall));
             _ = Task.Run(Uninstaller.Register);
-            store = new StateStore(directory);
+            textModel = new LocalTextModel(directory);
+            store = LoadStartupStore(directory, textModel);
             // W5: Settings > Troubleshooting log, off unless the person turned it on: the old always-on files go, and
             // while it is off nothing is written anywhere (no file, no take kept in memory).
             InsertionLog.Log = TroubleshootingLog.Start(directory, store.Preferences.TroubleshootingLog, Diagnostics.Recorder);
             // The diagnostic recorder's compact lines (what typing did, why it stopped) go to the log too.
             Diagnostics.Recorder.Compact = InsertionLog.Append;
             whisper = new Whisper(directory) { SelectedEngine = () => SpeechListeners.Resolve(store.Preferences.SpeechListener) };
-            textModel = new LocalTextModel(directory);
-            if (TemplateAvailability.ClearUnavailableSaved(store.Preferences, textModel.Availability(store.Preferences)))
-                try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             if (whisper.OwnCopyNote is { } ownCopy) InsertionLog.Record(ownCopy);
             try { whisper.SweepPartials(); textModel.SweepPartials(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             // The speech models 0.1.25 could download are gone since 0.1.26: their files, checked by size and checksum, are
