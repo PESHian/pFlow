@@ -232,4 +232,19 @@ internal static partial class Program
         Check($"take end {arch}: the scenario was reached (the press posted inside the call, before the wait's end; the call past it)", reached);
         Check($"take end {arch}: a press as the wait runs out keeps the take going to the second release (every word, once, held {kept.HoldMs:F0} ms)", whole && once && kept.HoldMs > 5000 && kept.CutMs == 0);
     }
+
+    static void Part10Timing(string file)
+    {
+        using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+        var numbers = new HashSet<string>(("releaseDelayMs microphoneOpenMs captureMs holdMs microphoneStopMs audioCutMs liveStopMs liveWindows recognitionMs reportMs historySaveMs insertionMs firstLiveUpdateMs releaseToTextMs liveSlowWindows finalThreads liveThreads totalAfterReleaseMs recordingSeconds warmModelReused modelInitializationMs workerCpuMs nativeRecognitionMs audioContextFrames encoderMs decoderMs").Split(' '));
+        bool good = json.RootElement.EnumerateObject().All(p => p.Value.ValueKind == System.Text.Json.JsonValueKind.Number
+            ? numbers.Contains(p.Name) && p.Value.TryGetDouble(out double n) && double.IsFinite(n)
+            : p.Value.ValueKind == System.Text.Json.JsonValueKind.String && (p.Name switch {
+                "engine" => new[] { "pflow-whisper.exe", "pflow-whisper-avx.exe", "pflow-whisper-avx2.exe" }.Contains(p.Value.GetString()),
+                "liveStopCode" => new[] { "none", "failed" }.Contains(p.Value.GetString()),
+                _ => false
+            }));
+        Check("timing record contains only allowlisted numbers, engine filename and stop code", good);
+        Check("timing record has thread, CPU, first-live and release metrics", new[] { "engine", "liveStopCode", "finalThreads", "liveThreads", "firstLiveUpdateMs", "releaseToTextMs" }.All(k => json.RootElement.TryGetProperty(k, out _)));
+    }
 }

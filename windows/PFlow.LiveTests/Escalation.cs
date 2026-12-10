@@ -22,7 +22,7 @@ internal static partial class Program
         public bool CanInsert => true;
         public string ApplicationName => "Fictional target";
         public string ApplicationId => "fictional-target";
-        public Task<string> Insert(string text, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null) { Inserted.Add(text); return Task.FromResult("Inserted"); }
+        public Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null) { Inserted.Add(text); return Task.FromResult(new DeliveryResult(true, "Inserted")); }
     }
 
     /// --final-priority: live windows that outlive their limit are canceled and
@@ -40,11 +40,9 @@ internal static partial class Program
             Check("the worker is warm before the take", worker != null);
             const string audio = "medium-1.wav";
             var pipeline = new DictationPipeline(store, whisper, new LocalTextModel(directory, PackageAssets));
-            // 1. Every live window outlives a 1 ms limit: canceled, counted as slow, live words end with the plain note.
-            var report = await FeedTake("final-priority", audio, LiveTextModes.TypeInApp, false, whisper, store, preview, capsule, windowLimit: TimeSpan.FromMilliseconds(1));
-            Check("two live windows slower than the limit end live words with the plain note", report.TooSlowAtMs > 0 && report.Windows == LiveSession.SlowWindowsBeforeStop && preview.Note == LiveTake.TooSlowNote);
-            Check("canceled live windows leave the warm worker running", whisper.WorkerId == worker);
-            Check("live stop returned at once after the slow windows", report.StopMs < 3000);
+            // 1. Slow live windows never end live words, warm worker survives, finished text inserted once.
+            var report = await FeedTake("final-priority", audio, LiveTextModes.Show, false, whisper, store, preview, capsule, windowLimit: TimeSpan.FromMilliseconds(1));
+            Check("slow live windows keep running and leave warm worker intact", whisper.WorkerId == worker && report.StopMs < 3000);
             var target = new FakeTarget();
             var result = await pipeline.Run(Path.Combine(root, audio), report.AudioMs / 1000, target, directory, capsule.Handle, (_, _) => { }, CancellationToken.None, report.LiveWords);
             Check("the finished text is inserted exactly once", result.Status == "Inserted" && target.Inserted.Count == 1 && target.Inserted[0].Split(' ').Length > 20);

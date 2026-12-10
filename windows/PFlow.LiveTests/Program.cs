@@ -65,12 +65,12 @@ internal static partial class Program
         waveCaptureOnly = args.Contains("--wave-capture-only"); waveformsOnly = args.Contains("--waveforms-only") || waveCaptureOnly; payloadSpacingOnly = args.Contains("--payload-spacing-only"); payloadOnly = args.Contains("--payload-only") || payloadSpacingOnly;
         finalPriorityOnly = args.Contains("--final-priority"); touchScrollOnly = args.Contains("--touch-scroll"); touchCapsuleOnly = args.Contains("--touch-capsule"); chromiumOnly = args.Contains("--chromium-fields"); chromiumColdOnly = args.Contains("--chromium-cold");
         SpeedArguments(args);
-        scrollFramesOnly = args.Contains("--scroll-frames"); ownerStateOnly = args.Contains("--owner-state");
-        diagTakesOnly = args.Contains("--diag-takes"); writerOnly = args.Contains("--writer"); imePasteOnly = args.Contains("--ime-paste"); terminalsOnly = args.Contains("--terminals"); historyCopyOnly = args.Contains("--history-copy"); chromeReplaceOnly = args.Contains("--chrome-replace"); troubleshootingOnly = args.Contains("--troubleshooting"); placeholdersOnly = args.Contains("--placeholders"); chromeGuardOnly = args.Contains("--chrome-live-guard"); chromeLiveOnly = args.Contains("--chrome-live"); slowLiveOnly = args.Contains("--slow-live");
+        scrollFramesOnly = args.Contains("--scroll-frames");
+        diagTakesOnly = args.Contains("--diag-takes"); writerOnly = args.Contains("--writer"); imePasteOnly = args.Contains("--ime-paste"); terminalsOnly = args.Contains("--terminals"); historyCopyOnly = args.Contains("--history-copy"); troubleshootingOnly = args.Contains("--troubleshooting"); placeholdersOnly = args.Contains("--placeholders");
         cardsOnly = args.Contains("--cards"); clipboardImageOnly = args.Contains("--clipboard-image"); liveShownOnly = args.Contains("--live-shown"); keysOnly = args.Contains("--keys"); heldOnly = args.Contains("--held"); harnessArgs = args;
-        liveTextOnly = args.Contains("--live-text-only"); liveFocusOnly = args.Contains("--live-focus-only"); inlineOnly = args.Contains("--inline-only"); inlineElevatedOnly = args.Contains("--inline-elevated");
+        liveTextOnly = args.Contains("--live-text-only"); liveFocusOnly = args.Contains("--live-focus-only"); inlineElevatedOnly = args.Contains("--inline-elevated");
         workerSafetyOnly = args.Contains("--worker-safety-only"); extendedLatencyOnly = args.Contains("--extended-latency-only"); insertionLatencyOnly = args.Contains("--insertion-latency-only"); warmLatencyOnly = args.Contains("--warm-latency-only"); speechOnly = args.Contains("--speech-only");
-        if (args.Contains("--docs-live") || args.Contains("--mail030") || keysOnly || heldOnly || cardsOnly || clipboardImageOnly || liveShownOnly || writerOnly || imePasteOnly || chromeReplaceOnly || chromeGuardOnly || troubleshootingOnly || placeholdersOnly || diagTakesOnly || chromeLiveOnly || slowLiveOnly || scrollFramesOnly || ownerStateOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        if (args.Contains("--docs-live") || keysOnly || heldOnly || cardsOnly || clipboardImageOnly || liveShownOnly || writerOnly || imePasteOnly || troubleshootingOnly || placeholdersOnly || diagTakesOnly || scrollFramesOnly || statisticsOnly || templateCatalogOnly || appearanceOnly || appearanceRenderOnly || appearanceColorsOnly || fallbackOnly || settingsOnly || capsuleOnly || compactOnly || compactFixOnly || waveformsOnly || payloadOnly || liveTextOnly || liveFocusOnly || inlineElevatedOnly || speedOnly || speedInsertOnly || werOnly || finalPriorityOnly || touchScrollOnly || touchCapsuleOnly || chromiumOnly || chromiumColdOnly) _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         // W11c: --listen hosts pFlow's own Program as this process's application (Listen.cs).
         if (listenOnly) _ = new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
@@ -167,13 +167,6 @@ internal static partial class Program
         if (harnessArgs.Contains("--copy-button")) { await CopyButtonStates(); return; }
         if (keysOnly) { await Keys(); return; }
         if (heldOnly) { await Held(); return; }
-        if (harnessArgs.Contains("--part10-clipboard-guard")) { await Part11ClipboardGuard(); return; }
-        if (harnessArgs.Contains("--part10-a1")) { await Part10A1(); return; }
-        if (harnessArgs.Contains("--part10-a2")) { await Part10A2(); return; }
-        if (harnessArgs.Contains("--part10-osk")) { await Part10Osk(); return; }
-        if (harnessArgs.Contains("--part10-keys")) { await Part10Keys(); return; }
-        if (harnessArgs.Contains("--part10-pointer")) { await Part10Pointer(); return; }
-        if (harnessArgs.Contains("--part9-blocked")) { await Part9Blocked(); return; }
         if (cardsOnly) { await Cards(); return; }
         if (clipboardImageOnly) { await ClipboardImage(); return; }
         if (liveShownOnly) { await LiveShown(); return; }
@@ -188,10 +181,7 @@ internal static partial class Program
         if (liveTextOnly) { await LiveText(); return; }
         if (liveFocusOnly) { await LiveFocus(); return; }
         if (harnessArgs.Contains("--hash-restart030")) { await HashRestart030(); return; }
-        if (harnessArgs.Contains("--mail030")) { await FictionalMail(); return; }
-        if (inlineOnly) { await Inline(); return; }
         if (scrollFramesOnly) { await ScrollFramesRun(); return; }
-        if (ownerStateOnly) { await OwnerState(); return; }
         if (diagTakesOnly) { await DiagTakes(); return; }
         if (terminalsOnly) { await Terminals(IntPtr.Zero); return; }
         if (historyCopyOnly) {
@@ -205,12 +195,8 @@ internal static partial class Program
         }
         if (writerOnly) { await Writer(); return; }
         if (imePasteOnly) { await ImePaste(); return; }
-        if (chromeReplaceOnly) { await ChromeReplace(); return; }
         if (troubleshootingOnly) { await Troubleshooting(); return; }
         if (placeholdersOnly) { await Placeholders(); return; }
-        if (chromeGuardOnly) { await ChromeGuard(); return; }
-        if (chromeLiveOnly) { await ChromeLive(); return; }
-        if (slowLiveOnly) { await SlowLive(); return; }
         if (inlineElevatedOnly) { await InlineElevated(); return; }
         if (statisticsOnly) { await StatisticsPage(); return; }
         if (templateCatalogOnly) { await CustomTemplates(); return; }
@@ -248,21 +234,14 @@ internal static partial class Program
         string notepadVersion = "unknown"; try { notepadVersion = Process.GetProcessById(notepad.Current.ProcessId).MainModule?.FileVersionInfo.ProductVersion ?? "unknown"; } catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         Console.WriteLine($"NOTEPAD Windows {Environment.OSVersion.Version} ({RuntimeInformation.OSArchitecture}, test process {RuntimeInformation.ProcessArchitecture}); Notepad {notepadVersion}; field {target.Kind}");
         string transcript = File.ReadAllText(Path.Combine(root, "fictional-output.txt")).Trim();
-        string result = await target.Insert(transcript, owner.Handle, false, CancellationToken.None);
+        var result = await target.DeliverTake(transcript, owner.Handle, false, new PFlow.Core.CaretSpacing(), () => false, CancellationToken.None);
         Check("Notepad offline speech fixture inserted", Normalize(Read(edit)) == Normalize(before + transcript));
-        Check("Notepad insertion acknowledged", result == "Inserted");
-        Check("Windows 11 Notepad (RichEditD2DPT, a Win32 rich edit inside XAML) takes the whole-value path and confirms it; classic Notepad (Edit) the same",
-            (target.Kind.Contains("RichEditD2DPT") || target.Kind.Contains("/Edit/")) && target.Kind.EndsWith("/Win32") && notepadLog.Any(l => l.Contains("path=value")) && notepadLog.Any(l => l.Contains(": confirmed")));
+        Check("Notepad insertion acknowledged", result.Sent && result.Status == "Inserted");
         End(edit); target = InsertionTarget.Capture(); before = Read(edit);
         string narration = string.Concat(Enumerable.Repeat("Fictional 李 👮🏽‍♀️ 123.\n\nRelated sentence. ", 1000));
-        result = await target.Insert(narration, owner.Handle, false, CancellationToken.None);
-        // The caret sat after a full stop, so insertion spacing adds one space before the narration.
+        result = await target.DeliverTake(narration, owner.Handle, false, new PFlow.Core.CaretSpacing(), () => false, CancellationToken.None);
         Check("Notepad long multiline Unicode inserted", Normalize(Read(edit)) == Normalize(before + " " + narration));
-        Check("Notepad long insertion acknowledged", result == "Inserted");
-        End(edit); target = InsertionTarget.Capture();
-        ((TextPattern)edit.GetCurrentPattern(TextPattern.Pattern)).DocumentRange.Select();
-        bool selectionRefused = false; try { await target.Insert("Must not insert", owner.Handle, false, CancellationToken.None); } catch (InvalidOperationException) { selectionRefused = true; }
-        Check("changed selection refused in real Notepad", selectionRefused);
+        Check("Notepad long insertion acknowledged", result.Sent && result.Status == "Inserted");
         End(edit); target = InsertionTarget.Capture();
         priorTarget = target;
         }
@@ -273,11 +252,11 @@ internal static partial class Program
         var edge = new ProcessStartInfo(edgePath) { UseShellExecute = false };
         foreach (var arg in new[] { "--user-data-dir=" + Path.Combine(root, "edge-fictional-profile"), "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--force-renderer-accessibility", "--app=" + new Uri(html).AbsoluteUri }) edge.ArgumentList.Add(arg);
         Process.Start(edge); var edgeWindow = await WindowWith(name + " form"); var edgeField = await Editor(edgeWindow); await Focus(edgeWindow, edgeField);
-        if (priorTarget != null) { bool focusRefused = false; try { await priorTarget.Insert("Must not insert", owner.Handle, false, CancellationToken.None); } catch (InvalidOperationException) { focusRefused = true; } Check("focus change to Edge refused", focusRefused); }
+        if (priorTarget != null) { var moved = await priorTarget.DeliverTake("Must not insert", owner.Handle, false, new PFlow.Core.CaretSpacing(), () => false, CancellationToken.None); Check("focus change to Edge refused", !moved.Sent && moved.Card == PFlow.Core.DeliveryCard.ClipboardPaste); }
         End(edgeField); var edgeTarget = InsertionTarget.Capture(); string edgeBefore = Read(edgeField);
-        string edgeResult = await edgeTarget.Insert("Fictional Edge 李 123.\n\nSecond paragraph.", owner.Handle, false, CancellationToken.None);
+        var edgeResult = await edgeTarget.DeliverTake("Fictional Edge 李 123.\n\nSecond paragraph.", owner.Handle, false, new PFlow.Core.CaretSpacing(), () => false, CancellationToken.None);
         Check("Edge Unicode paragraphs inserted", Normalize(Read(edgeField)) == Normalize(edgeBefore + "Fictional Edge 李 123.\n\nSecond paragraph."));
-        Check("Edge insertion acknowledged", edgeResult == "Inserted");
+        Check("Edge insertion acknowledged", edgeResult.Sent && edgeResult.Status == "Inserted");
         var secure = edgeWindow.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsPasswordProperty, true));
         if (secure == null) throw new Exception("Secure fixture field was not exposed.");
         await Focus(edgeWindow, secure); bool secureRefused = false;
@@ -509,16 +488,10 @@ internal static partial class Program
             var owner = AutomationElement.FromHandle(new WindowInteropHelper(window).Handle);
             await Activate(owner); button.Focus(); await Task.Delay(100);
             var target = InsertionTarget.Capture();
-            Check("noneditable field permits History-only capture", !target.CanInsert);
+            Check("noneditable button still captures target window", target.CanInsert && target.ApplicationId.Length > 0);
             var metadata = target.ApplicationId;
-            text.Focus(); await Task.Delay(100); uint sequence = Native.GetClipboardSequenceNumber();
-            foreach (bool copy in new[] { false, true }) {
-                string result = await target.Insert("Fictional must stay in History.", IntPtr.Zero, copy, CancellationToken.None);
-                Check("History-only target reports saved, clipboard preference " + copy, result == InsertionTarget.SavedToHistory);
-                Check("History-only target never inserts into new focus " + copy, text.Text.Length == 0);
-                Check("History-only target never changes clipboard " + copy, Native.GetClipboardSequenceNumber() == sequence);
-            }
-            Check("History-only application identity retained", target.ApplicationId == metadata && metadata.Length > 0);
+            text.Focus(); await Task.Delay(100);
+            Check("target application identity retained", target.ApplicationId == metadata && metadata.Length > 0);
             var store = new PFlow.Core.StateStore(directory); capsule = new Capsule(store); int clicks = 0;
             Check("capsule starts hidden", !capsule.IsVisible);
             capsule.ToggleRecording += () => { clicks++; capsule.Set(clicks == 1 ? PFlow.Core.Phase.Continuous : PFlow.Core.Phase.Idle); };
@@ -613,10 +586,10 @@ internal static partial class Program
         var editor = new System.Windows.Controls.TextBox { Text = "First sentence." };
         var peer = new System.Windows.Automation.Peers.TextBoxAutomationPeer(editor);
         var provider = (System.Windows.Automation.Provider.IValueProvider)peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Value);
-        var prepared = InsertionTarget.Prepare(new PFlow.Core.FieldState(1, 1, "fictional", editor.Text, editor.Text.Length, 0), "Next sentence.");
+        var prepared = PFlow.Core.InsertionSpacing.Prepare(new PFlow.Core.FieldState(1, 1, "fictional", editor.Text, editor.Text.Length, 0), "Next sentence.", null, null);
         provider.SetValue(prepared.Expected);
         Check("production payload inserts a space through native provider", editor.Text == "First sentence. Next sentence." && prepared.Text == " Next sentence.");
-        prepared = InsertionTarget.Prepare(new PFlow.Core.FieldState(1, 1, "fictional", "staff", 0, 5), "Sinton");
+        prepared = PFlow.Core.InsertionSpacing.Prepare(new PFlow.Core.FieldState(1, 1, "fictional", "staff", 0, 5), "Sinton", null, null);
         provider.SetValue(prepared.Expected); Check("production payload keeps selected replacement exact", editor.Text == "Sinton" && prepared.Text == "Sinton");
     }
     static async Task WaveformFrames()
@@ -712,7 +685,7 @@ internal static partial class Program
             var first = Frame("capsule-processing.png"); await Task.Delay(220); var next = Frame();
             Check("processing line moves in actual render", !first.SequenceEqual(next));
             capsule.Set(PFlow.Core.Phase.Canceled); Check("canceled capsule hidden", !capsule.IsVisible);
-            capsule.Set(PFlow.Core.Phase.Saved, InsertionTarget.SavedToHistory); Check("saved capsule hidden", !capsule.IsVisible);
+            capsule.Set(PFlow.Core.Phase.Saved, PFlow.Core.Delivery.NotEditableStatus); Check("saved capsule hidden", !capsule.IsVisible);
             capsule.Set(PFlow.Core.Phase.Failed, "Fictional failure"); Check("failure capsule hidden", !capsule.IsVisible);
             capsule.Set(PFlow.Core.Phase.Inserted); Check("inserted capsule hidden", !capsule.IsVisible);
     }

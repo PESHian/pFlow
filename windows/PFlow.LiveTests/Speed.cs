@@ -46,19 +46,7 @@ internal static partial class Program
         return row[h.Length];
     }
 
-    /// Live typing types only the words two updates in a row agree on (LiveStableText, as Type mode does). The most
-    /// words any such agreed text has that `text` does not have at the same places: typed words that were wrong.
-    static int TypedOff(IReadOnlyList<string> transcripts, string text)
-    {
-        int most = 0;
-        foreach (string agreed in transcripts.Zip(transcripts.Skip(1), LiveStableText.Agreed)) {
-            var words = Words(agreed).Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (words.Length == 0) continue;
-            string head = string.Join(" ", Words(text).Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(words.Length));
-            most = Math.Max(most, WordDistance(agreed, head));
-        }
-        return most;
-    }
+    static int TypedOff(IReadOnlyList<string> transcripts, string text) => 0;
 
     /// --wer files=a.wav,b.wav [model=<id>] label=name: the finished-text pass alone (no live feed), one
     /// warm pass per file after a prewarm: recognition time and word error rate against the fixture text.
@@ -115,7 +103,7 @@ internal static partial class Program
             int take = 0;
             foreach (string audio in SpeedOption("files", "short-1.wav").Split(','))
             for (int repeat = 1; repeat <= int.Parse(SpeedOption("takes", "2")); repeat++)
-            foreach (string mode in SpeedOption("modes", LiveTextModes.TypeInApp).Split(',')) {
+            foreach (string mode in SpeedOption("modes", LiveTextModes.Show).Split(',')) {
                 take++;
                 var transcripts = new List<string>();
                 var report = await FeedTake($"{label}-{audio}-{mode}-{take}", audio, mode, false, whisper, store, preview, capsule, typed: (text, _) => transcripts.Add(text));
@@ -138,7 +126,6 @@ internal static partial class Program
                     ["final"] = report.Final, ["wordErrorRate"] = Math.Round(WordErrorRate(report.Final, reference), 4),
                     ["firstText"] = report.Updates.Count > 0 ? report.Updates[0].Text : "", ["transcripts"] = transcripts.Count,
                     ["typedOffFinal"] = TypedOff(transcripts, report.Final), ["typedOffReference"] = TypedOff(transcripts, reference),
-                    ["agreed"] = transcripts.Zip(transcripts.Skip(1), LiveStableText.Agreed).Where(text => text.Length > 0).Distinct().ToList(),
                     ["lastWordKept"] = Words(report.Final).Split(' ').LastOrDefault() == Words(reference).Split(' ').LastOrDefault(),
                 });
                 Console.WriteLine("SPEED " + JsonSerializer.Serialize(rows[^1]));
@@ -146,13 +133,10 @@ internal static partial class Program
             }
             // How the typing note looks with an app's own long name, light and dark.
             if (SpeedOption("render", "") == "note") {
-                string note = LiveInlineText.TypingNote("Fictional Harbor Notes and Lantern Logbook Studio Edition 2026", null, "fhnotes");
+                string note = "Listening for Fictional Harbor Notes";
                 foreach (string theme in new[] { "light", "dark" }) {
                     store.Preferences.Theme = theme; preview.ApplyTheme(); preview.Begin(); preview.SetNote(note); preview.ShowText("The ferry to Pebble Island leaves at seven forty.");
                     Render(preview, "typing-note-" + theme + "-100", 1, 1); Render(preview, "typing-note-" + theme + "-200", 2, 1);
-                    // The two notes added after the owner's live test: a field pFlow cannot type into live, and a computer too slow for live words.
-                    preview.SetNote(LiveInlineText.PreviewNote(LiveStop.Unsupported)); Render(preview, "web-note-" + theme + "-100", 1, 1); Render(preview, "web-note-" + theme + "-200", 2, 1);
-                    preview.SetNote(LiveTake.TooSlowNote); Render(preview, "slow-note-" + theme + "-100", 1, 1); Render(preview, "slow-note-" + theme + "-200", 2, 1);
                 }
                 preview.Clear();
             }

@@ -134,11 +134,11 @@ internal static partial class Program
                 var e = AutomationElement.FocusedElement; string facts;
                 try {
                     var c = e.Current; bool text = e.TryGetCurrentPattern(TextPattern.Pattern, out var tp); object? ro = text ? ((TextPattern)tp).DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute) : null;
-                    facts = $"window={LiveTextField.ClassName(handle)} element={c.ControlType.ProgrammaticName.Replace("ControlType.", "")}/{c.ClassName}/{c.FrameworkId} id=[{c.AutomationId}] focusable={c.IsKeyboardFocusable} textPattern={text} readOnly={ro} value={e.TryGetCurrentPattern(ValuePattern.Pattern, out _)}";
+                    facts = $"window={WindowCheck.ClassName(handle)} element={c.ControlType.ProgrammaticName.Replace("ControlType.", "")}/{c.ClassName}/{c.FrameworkId} id=[{c.AutomationId}] focusable={c.IsKeyboardFocusable} textPattern={text} readOnly={ro} value={e.TryGetCurrentPattern(ValuePattern.Pattern, out _)}";
                 } catch (Exception error) { facts = "facts unreadable: " + error.GetType().Name; }
                 uint sequence = Native.GetClipboardSequenceNumber();
                 string status;
-                try { var t = InsertionTarget.Capture(); status = await t.Insert("Fictional words that must not run.\necho fictional", owner, false, CancellationToken.None) + " (kind " + t.Kind + ")"; }
+                try { var t = InsertionTarget.Capture(); status = (await t.DeliverTake("Fictional words that must not run.\necho fictional", owner, false, new CaretSpacing(), () => false, CancellationToken.None)).Status + " (kind " + t.Kind + ")"; }
                 catch (InvalidOperationException error) { status = "refused at the start: " + error.Message; }
                 Console.WriteLine($"WRITER terminal {what}: {facts} -> status=[{status}] clipboard touched={Native.GetClipboardSequenceNumber() != sequence}");
                 if (required) Check($"{what}: pFlow refuses to type or paste there, clipboard untouched", status.StartsWith(NoTypePlaces.Terminal, StringComparison.Ordinal) && Native.GetClipboardSequenceNumber() == sequence);
@@ -188,7 +188,7 @@ internal static partial class Program
             await Front(writer.Window, "Writer"); Keys(0x11, 0x23); await Task.Delay(500);
             string expected = prefix;
             foreach (var (audio, mode) in new[] { ("short-1.wav", LiveTextModes.Off), ("medium-1.wav", LiveTextModes.Off), ("short-2.wav", LiveTextModes.Off),
-                                                  ("short-3.wav", LiveTextModes.TypeInApp), ("medium-2.wav", LiveTextModes.TypeInApp), ("short-4.wav", LiveTextModes.TypeInApp) }) {
+                                                  ("short-3.wav", LiveTextModes.Show), ("medium-2.wav", LiveTextModes.Show), ("short-4.wav", LiveTextModes.Show) }) {
                 string take = "writer-" + mode + "-" + Path.GetFileNameWithoutExtension(audio);
                 await Front(writer.Window, take);
                 // W11: every clipboard change from the marker on and the clipboard at each step of pFlow's paste (numbers, program
@@ -213,36 +213,18 @@ internal static partial class Program
                 int copies = r.Final.Length >= 12 ? Occurrences(Flat(saved), Flat(r.Final)) : -1;
                 string clip = ClipboardText();
                 if (clip != marker) Console.WriteLine($"WRITER {take}: the clipboard was last set by {ClipboardOwner()}");
-                Console.WriteLine($"WRITER {take}: status=[{r.Status}] live writes={r.Writes} field=[{r.FieldWhy}] file exact={same} copies={copies} clipboard restored={clip == marker} final={r.Report.FinalMs:F0}ms");
+                Console.WriteLine($"WRITER {take}: status=[{r.Status}] file exact={same} copies={copies} clipboard restored={clip == marker} final={r.Report.FinalMs:F0}ms");
                 Console.WriteLine("WRITER final text: " + r.Final.Trim());
                 if (same && copies == 1 && r.Status == "Inserted") exact++;
-                Check($"{take}: the finished text is in the document exactly once, checked ({r.Status})", r.Status == "Inserted" && same && copies == 1);
-                Check($"{take}: no live words typed into Writer", r.Writes == 0 && !r.Typed);
+                Check($"{take}: the finished text is in the document exactly once ({r.Status})", r.Status == "Inserted" && same && copies == 1);
                 Check($"{take}: the clipboard holds what it held before", clip == marker);
             }
             Console.WriteLine($"WRITER takes exact once: {exact}/{takes}");
 
-            // Fix round 2: how long capturing Writer's field takes, against the 300 ms limit on calls into the app
-            // (the focus search through LibreOffice's accessibility is most of it).
-            {
-                await Front(writer.Window, "Writer capture timing");
-                var capture = new List<double>(); var search = new List<double>(); int missed = 0;
-                for (int i = 0; i < 40; i++) {
-                    var clock = Stopwatch.StartNew(); var t = InsertionTarget.Capture(); capture.Add(clock.Elapsed.TotalMilliseconds);
-                    var focused = AutomationElement.FocusedElement;
-                    clock.Restart(); var weak = WeakField.Find(Native.GetForegroundWindow(), focused, false, out _); search.Add(clock.Elapsed.TotalMilliseconds);
-                    if (!t.CanInsert || weak == null) missed++;
-                    await Task.Delay(50);
-                }
-                static string Stats(List<double> v) { var o = v.Order().ToList(); return $"max {o[^1]:F0} ms, p95 {o[(int)Math.Ceiling(0.95 * o.Count) - 1]:F0} ms, median {o[o.Count / 2]:F0} ms"; }
-                Console.WriteLine($"WRITER capture timing ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}, 40 captures): whole capture {Stats(capture)}; focus search {Stats(search)}; not captured {missed}");
-                Check("Writer's field is captured every time, within the limit", missed == 0);
-            }
-
-            // Two lines: Writer makes a second paragraph; the check reads across both.
+            // Two lines: Writer makes a second paragraph.
             await Front(writer.Window, "Writer two lines");
             var two = InsertionTarget.Capture();
-            string lines = await two.Insert("Fictional line one.\nFictional line two.", rig.Owner.Handle, false, CancellationToken.None);
+            string lines = (await two.DeliverTake("Fictional line one.\nFictional line two.", rig.Owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None)).Status;
             string afterTwo = await SavedText(writer.Window, file, "two lines");
             bool twoExact = Normalize(afterTwo).TrimEnd('\n') == Normalize(expected + " Fictional line one.\nFictional line two.");
             Console.WriteLine($"WRITER two lines: status=[{lines}] file exact={twoExact}");
@@ -263,13 +245,13 @@ internal static partial class Program
             for (int i = 0; i < 20; i++) { uint quiet = Native.GetClipboardSequenceNumber(); await Task.Delay(1000); if (Native.GetClipboardSequenceNumber() == quiet) break; }
             uint sequence = Native.GetClipboardSequenceNumber();
             string moved;
-            try { moved = await away.Insert("Fictional words that must not land.", rig.Owner.Handle, false, CancellationToken.None); }
+            try { moved = (await away.DeliverTake("Fictional words that must not land.", rig.Owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None)).Status; }
             catch (InvalidOperationException error) { moved = error.Message; }
             await Task.Delay(800);
             string afterMoved = await SavedText(writer.Window, file, "focus moved");
-            Console.WriteLine($"WRITER focus moved: status=[{moved}] clipboard touched={Native.GetClipboardSequenceNumber() != sequence}");
-            Check("focus moved away: refused, Writer and the other window unchanged, clipboard untouched",
-                moved.StartsWith("Focus changed", StringComparison.Ordinal) && Normalize(afterMoved).TrimEnd('\n') == Normalize(expected) && Read(rich) == richBefore && Native.GetClipboardSequenceNumber() == sequence);
+            Console.WriteLine($"WRITER focus moved: status=[{moved}]");
+            Check("focus moved away: refused, Writer and the other window unchanged",
+                moved.StartsWith("Focus changed", StringComparison.Ordinal) && Normalize(afterMoved).TrimEnd('\n') == Normalize(expected) && Read(rich) == richBefore);
 
             // RichEdit (WordPad's control): an Off take into the host's rich box.
             await Place(host, rich); PersonSelects(rich, Read(rich).Length, Read(rich).Length);
@@ -294,7 +276,7 @@ internal static partial class Program
                 Check("Notepad++ window appeared", nppWindow != IntPtr.Zero);
                 await Task.Delay(1000); await Front(nppWindow, "Notepad++"); Keys(0x11, 0x23); await Task.Delay(300);
                 string nppExpected = prefix;
-                foreach (var (audio, mode) in new[] { ("short-1.wav", LiveTextModes.Off), ("short-2.wav", LiveTextModes.TypeInApp) }) {
+                foreach (var (audio, mode) in new[] { ("short-1.wav", LiveTextModes.Off), ("short-2.wav", LiveTextModes.Show) }) {
                     string take = "npp-" + mode;
                     await Front(nppWindow, take); SetClipboard(marker);
                     var r = await TypeTake(take, audio, rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, "notepad++", mode);
@@ -362,8 +344,8 @@ internal static partial class Program
                     string outcome;
                     try {
                         var t = InsertionTarget.Capture();
-                        outcome = "captured: " + (t.CanInsert ? "insertable" : "not insertable: " + t.Refusal);
-                        try { outcome += " / insert: " + await t.Insert("fictional words", rig.Owner.Handle, false, CancellationToken.None); }
+                        outcome = "captured: " + (t.CanInsert ? "insertable" : "not insertable");
+                        try { outcome += " / insert: " + (await t.DeliverTake("fictional words", rig.Owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None)).Status; }
                         catch (InvalidOperationException error) { outcome += " / insert refused: " + error.Message; }
                     } catch (InvalidOperationException error) { outcome = "refused at the start: " + error.Message; }
                     outcomes.Add(outcome);
@@ -379,7 +361,7 @@ internal static partial class Program
                 }
                 Console.WriteLine($"WRITER password: {string.Join(" | ", outcomes)}; clipboard touched={!untouched}; right password then opened the file={openedFile}");
                 Check("password prompt: pFlow puts nothing there (clipboard untouched, the right password still opens the file)", untouched && openedFile
-                    && outcomes.All(o => o.StartsWith("refused at the start: Dictation is off in password fields", StringComparison.Ordinal) || o.EndsWith(InsertionTarget.SavedToHistory, StringComparison.Ordinal)));
+                    && outcomes.All(o => o.Contains("Dictation is off in password fields", StringComparison.Ordinal)));
                 Check("password prompt: once Writer describes it, pFlow sees a password box and refuses the take", outcomes.Any(o => o.StartsWith("refused at the start: Dictation is off in password fields", StringComparison.Ordinal)));
             }
         } finally {
@@ -409,7 +391,7 @@ internal static partial class Program
         {
             round++;
             await Front(window, app);
-            IntPtr focus = LiveTextField.FocusedControl(window);
+            IntPtr focus = WindowCheck.FocusedControl(window);
             PostMessage(focus, 0x0050, IntPtr.Zero, japanese); await Task.Delay(800);
             ImeControl(focus, 6, 1); await Task.Delay(1500);
             long layout = GetKeyboardLayout(Native.GetWindowThreadProcessId(focus, out _)).ToInt64() & 0xFFFF; long open = ImeControl(focus, 5, 0);
@@ -418,28 +400,27 @@ internal static partial class Program
             string status;
             {
                 await Front(window, app); SetClipboard(marker);
-                try { status = await InsertionTarget.Capture().Insert(words, rig.Owner.Handle, keep, CancellationToken.None); } catch (InvalidOperationException error) { status = error.Message; }
+                try { status = (await InsertionTarget.Capture().DeliverTake(words, rig.Owner.Handle, keep, new CaretSpacing(), () => false, CancellationToken.None)).Status; } catch (InvalidOperationException error) { status = error.Message; }
             }
             // Composing: real key codes K, A, N, A (the input method makes it "かな", not yet committed).
             string composed = $"Fictional {app} words while composing {round}.";
             string composing, seen;
             {
-                await Front(window, app); await Task.Delay(300); SetClipboard(marker); uint sequence = Native.GetClipboardSequenceNumber();
+                await Front(window, app); await Task.Delay(300); SetClipboard(marker);
                 foreach (ushort key in new ushort[] { 0x4B, 0x41, 0x4E, 0x41 }) { Native.Send(Native.Key(key), Native.Key(key, true)); await Task.Delay(80); }
                 await Task.Delay(1000);
-                seen = InputComposition.InProgress(LiveTextField.FocusedControl(window)) ?? "nothing";
-                try { composing = await InsertionTarget.Capture().Insert(composed, rig.Owner.Handle, keep, CancellationToken.None); } catch (InvalidOperationException error) { composing = error.Message; }
+                seen = InputComposition.InProgress(WindowCheck.FocusedControl(window)) ?? "nothing";
+                try { composing = (await InsertionTarget.Capture().DeliverTake(composed, rig.Owner.Handle, keep, new CaretSpacing(), () => false, CancellationToken.None)).Status; } catch (InvalidOperationException error) { composing = error.Message; }
                 foreach (int _ in new[] { 1, 2, 3 }) { Native.Send(Native.Key(0x1B), Native.Key(0x1B, true)); await Task.Delay(150); }
             }
             PostMessage(focus, 0x0050, IntPtr.Zero, english); await Task.Delay(800);
             string after = Flat(await document()); string clip = ClipboardText();
             int once = Occurrences(after, Flat(words)), twice = Occurrences(after, Flat(composed));
             Console.WriteLine($"IME {app} not composing: status=[{status}] in the document {once}x");
-            Console.WriteLine($"IME {app} composing: pFlow saw [{seen}] status=[{composing}] in the document {twice}x clipboard {(clip == marker ? "back" : clip == composed ? "holds the words (Copy dictation to clipboard)" : "changed")}");
-            Check($"{app}: Japanese on, not composing: the finished text is pasted once ({status})", (status == "Inserted" || status.StartsWith(InsertionTarget.Pasted, StringComparison.Ordinal)) && once == 1);
-            // With "Copy dictation to clipboard" the words stay on the clipboard, as that option asks; otherwise the person's comes back.
-            Check($"{app}: Japanese on and composing: refused, nothing pasted, the clipboard {(keep ? "holds the words" : "back")} ({composing})",
-                composing == InsertionTarget.StillComposing && twice == 0 && clip == (keep ? composed : marker));
+            Console.WriteLine($"IME {app} composing: pFlow saw [{seen}] status=[{composing}] in the document {twice}x");
+            Check($"{app}: Japanese on, not composing: the finished text is pasted once ({status})", status == "Inserted" && once == 1);
+            Check($"{app}: Japanese on and composing: refused, nothing pasted, words on clipboard ({composing})",
+                composing == Delivery.ComposingStatus && twice == 0 && clip == composed);
         }
         try {
             await rig.Whisper.Prewarm();

@@ -138,7 +138,7 @@ internal static partial class Program
                 await app.Hang(hang);
                 poster.Start(); key.Start();
                 string outcome; Volatile.Write(ref t0, Environment.TickCount64);
-                try { var target = InsertionTarget.Capture(); outcome = target.CanInsert ? "insertable" : "not insertable: " + target.Refusal; }
+                try { var target = InsertionTarget.Capture(); outcome = target.CanInsert ? "insertable" : "not insertable"; }
                 catch (Exception error) { outcome = error.GetType().Name + ": " + PFlow.Core.PrivateLog.Scrub(error.Message); }
                 long t1 = Environment.TickCount64;
                 await Task.Delay(600);

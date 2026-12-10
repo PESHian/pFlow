@@ -64,7 +64,7 @@ internal static partial class Program
                     typed?.Invoke(reconciler.Text, update.Committed);
                 }),
                 () => preview.Dispatcher.InvokeAsync(() => { report.FailedAtMs = clock.Elapsed.TotalMilliseconds; preview.SetNote("Live words stopped"); }),
-                onTooSlow: () => preview.Dispatcher.InvokeAsync(() => { report.TooSlowAtMs = clock.Elapsed.TotalMilliseconds; preview.SetNote(LiveTake.TooSlowNote); }), windowLimit: windowLimit, vocabulary: store.Preferences.DictionaryTerms, liveEnabled: LiveTextModes.ShowsPreview(report.Mode));
+                windowLimit: windowLimit, vocabulary: store.Preferences.DictionaryTerms, liveEnabled: LiveTextModes.ShowsPreview(report.Mode));
             live = recognizer; reconciler.Begin(recognizer.SessionName); preview.Begin();
         }
         capsule.Set(continuous ? PFlow.Core.Phase.Continuous : PFlow.Core.Phase.Recording);
@@ -131,8 +131,8 @@ internal static partial class Program
             var pipeline = new DictationPipeline(store, whisper, new LocalTextModel(directory, PackageAssets));
             var reports = new List<TakeReport>();
             foreach (var (name, audio, mode, continuous, tail) in new[] {
-                ("hold", "latency-long.wav", LiveTextModes.TypeInApp, false, "to its owner"),
-                ("continuous", "latency-extended.wav", LiveTextModes.TypeInApp, true, "went home"),
+                ("hold", "latency-long.wav", LiveTextModes.Show, false, "to its owner"),
+                ("continuous", "latency-extended.wav", LiveTextModes.Show, true, "went home"),
                 ("off", "latency-extended.wav", LiveTextModes.Off, true, "went home") }) {
                 var report = await FeedTake(name, audio, mode, continuous, whisper, store, preview, capsule);
                 capsule.Set(PFlow.Core.Phase.Processing);
@@ -184,12 +184,12 @@ internal static partial class Program
             try {
                 window.Show(); await Task.Delay(150); window.UpdateLayout();
                 var tiles = Descendants<System.Windows.Controls.RadioButton>(window).Where(x => x.GroupName == "LiveText").ToList();
-                Check("Live text offers the two choices as visible tiles, no drop-down", tiles.Select(x => (string)x.Tag).SequenceEqual(new[] { LiveTextModes.Off, LiveTextModes.TypeInApp })
+                Check("Live text offers the two choices as visible tiles, no drop-down", tiles.Select(x => (string)x.Tag).SequenceEqual(new[] { LiveTextModes.Off, LiveTextModes.Show })
                     && tiles.All(x => x.IsVisible) && !Descendants<System.Windows.Controls.ComboBox>(window).Any(x => System.Windows.Automation.AutomationProperties.GetName(x) == "Live text"));
                 if (theme == "light" && width > 500) {
                     Check("Live text starts Off", tiles.Single(x => x.IsChecked == true).Tag as string == LiveTextModes.Off);
                     tiles[1].IsChecked = true; await Task.Delay(50); window.UpdateLayout();
-                    Check("Type in the current app is saved", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.TypeInApp);
+                    Check("Show words while I talk is saved", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Show);
                     Check("Settings explains typing into the app", Descendants<System.Windows.Controls.TextBlock>(window).Any(x => x.Text.StartsWith("Types your words into the app as you talk")));
                 }
                 Descendants<System.Windows.Controls.TextBlock>(window).First(x => x.Text.StartsWith("Types your words into the app") || x.Text.StartsWith("Words appear in your app")).BringIntoView();
@@ -288,7 +288,7 @@ internal static partial class Program
                         }
                     }
                 }
-                var report = await FeedTake(take, "latency-long.wav", LiveTextModes.TypeInApp, take == "crash", whisper, store, preview, capsule, During, Watch);
+                var report = await FeedTake(take, "latency-long.wav", LiveTextModes.Show, take == "crash", whisper, store, preview, capsule, During, Watch);
                 Check(take + " preview never took focus, the caret or the clipboard", checks > 10 && focusKept);
                 Check(take + " preview is no-activate and click-through", styleKept);
                 Check(take + " preview stays above the control inside the work area", inside);

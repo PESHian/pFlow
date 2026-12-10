@@ -120,23 +120,4 @@ internal static partial class Program
             await run("vscode-find", () => Bring("Find box", e => e.GetRuntimeId().SequenceEqual(findId)), () => Task.FromResult(Value(find)));
         } finally { await CloseVsCode(code); }
     }
-
-    /// --inline-only: live words never go into an Electron app as typed keys (LiveKeyField: Chrome and Edge only), so the
-    /// file stays as it was and the take's words show in the card (W10, measured by --live-shown).
-    static async Task VsCodeInline(List<string> matrix)
-    {
-        var code = await OpenVsCode("Dear Sam, ");
-        if (code == null) { matrix.Add("Electron (VS Code): not installed, NOT RUN"); return; }
-        try {
-            string before = VsCodeFile(code);
-            var (target, slot, refused) = Begin("vscode");
-            target.LiveField(out string why);
-            slot.Reconcile("vscode", "harbor lights"); slot.Reconcile("vscode", "harbor lights glow");
-            await Task.Delay(600);
-            bool untouched = VsCodeFile(code) == before;
-            var cancel = slot.Cancel("vscode");
-            Check($"VS Code editor: no live typing ({refused}: {why}), the file untouched ({cancel.Result})", refused != null && untouched && VsCodeFile(code) == before);
-            matrix.Add($"Electron (VS Code {code.Version} editor): no live typing ({why}), file untouched; the words show in the card");
-        } finally { await CloseVsCode(code); }
-    }
 }

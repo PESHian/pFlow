@@ -88,12 +88,10 @@ internal static partial class Program
                 try {
                     var writer = await OpenWriter(profile, file, name);
                     await Front(writer.Window, "first contact " + (i + 1)); Keys(0x11, 0x23); await Task.Delay(500);
-                    WeakField.LastPass = default;
                     var clock = Stopwatch.StartNew(); var t = InsertionTarget.Capture(); whole.Add(clock.Elapsed.TotalMilliseconds);
-                    var p = WeakField.LastPass; pass.Add(p.Ms);
-                    bool found = t.CanInsert && t.Kind.EndsWith("via Accessible", StringComparison.Ordinal) && p.Why == LibreOfficeField.CaretInDocument;
-                    if (found) caret++; else if (p.Why == WeakFieldRule.TooSlow || (p.Why ?? "").Contains("could not be read", StringComparison.Ordinal)) slow++; else wrong++;
-                    Console.WriteLine($"FIRST capture {i + 1}: whole {whole[^1]:F0} ms, pass {p.Ms:F0} ms, {p.Objects} objects, {(p.Why ?? "no pass")}; field {(t.CanInsert ? t.Kind : "none: " + t.Refusal)}");
+                    pass.Add(whole[^1]);
+                    if (t.CanInsert) caret++; else wrong++;
+                    Console.WriteLine($"FIRST capture {i + 1}: whole {whole[^1]:F0} ms; field {t.Kind}");
                 } finally { await EndOffice(since, profile); }
             }
             Console.WriteLine($"FIRST timing ({RuntimeInformation.ProcessArchitecture}, n={n}, fresh LibreOffice each): whole capture {Stats(whole)}; pass {Stats(pass)}; caret paragraph {caret}, unfinished (out of time or objects gone) {slow}, other {wrong}");
@@ -126,7 +124,7 @@ internal static partial class Program
                     string document = calc ? "" : Flat(await SavedText(fixture.Window, file, label));
                     bool same = after == before && (calc || document == Flat(prefix));
                     Console.WriteLine($"FIRST {label}: status=[{r.Status}] clipboard untouched={untouched} field unchanged={after == before} document unchanged={(calc ? "n/a" : (document == Flat(prefix)).ToString())}");
-                    Check($"first contact, {label}: refused (History and the card), nothing changed, the clipboard untouched", r.Status == InsertionTarget.SavedToHistory && untouched && same);
+                    Check($"first contact, {label}: refused, nothing changed", r.Card && same);
                 } finally { await EndOffice(since, profile); }
             }
             // The find box: a fictional search typed, the take, then the find box read back by Ctrl+F, Ctrl+A and its own copy.

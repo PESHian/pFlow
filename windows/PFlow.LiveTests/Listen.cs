@@ -274,7 +274,6 @@ internal static partial class Program
                 await Refused(pflow, cable, "pFlow's own window in front", async () => { pflow.Capsule.Reveal(); await Task.Delay(400); Front(new WindowInteropHelper(pflow.Capsule).Handle); await Task.Delay(400); }, "own window");
             }
             if (chosen.Contains("takeend")) await TakeEnd(pflow, cable, arch);
-            if (chosen.Contains("repress")) await Part10Repress(pflow,cable);
             foreach (var (app, values) in opens.Where(o => o.Value.Count > 0)) {
                 var sorted = values.OrderBy(v => v).ToList();
                 Console.WriteLine($"LISTEN key press to microphone open {arch} {app}: n={sorted.Count} min {sorted[0]:F0} median {sorted[sorted.Count / 2]:F0} max {sorted[^1]:F0} ms (aim under 30 ms: {(sorted[^1] < 30 ? "met" : "NOT met")})");

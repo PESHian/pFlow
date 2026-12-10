@@ -144,12 +144,8 @@ internal static partial class Program
                     string before = read == null ? "" : Flat(await read());
                     var r = await TypeTake($"{label}-{i}", audios[turn++ % audios.Length], rig.Whisper, rig.Store, rig.Text, rig.Preview, rig.Capsule, rig.Owner.Handle, rig.Directory, app);
                     tally.Takes++;
-                    if (r.Typed || r.LateBegin || r.LookBegin) tally.Started++;
-                    if (r.LookBegin) tally.StartedAfterLook++;
-                    if (r.LateBegin) tally.StartedLate++;
-                    if (r.CardWordsMs >= 0) tally.InCard++;
-                    bool visible = r.FirstWriteMs >= 0 && r.FirstWriteMs < r.Report.AudioEndMs || r.CardWordsMs >= 0 && r.CardWordsMs < r.Report.AudioEndMs;
-                    if (visible) tally.VisibleBeforeRelease++;
+                    bool visible = r.Report.FirstUpdateMs >= 0 && r.Report.FirstUpdateMs < r.Report.AudioEndMs;
+                    if (visible) { tally.InCard++; tally.VisibleBeforeRelease++; }
                     if (r.Card) tally.Cards++;
                     string landed = "";
                     if (read != null) {
@@ -159,7 +155,7 @@ internal static partial class Program
                         tally.Read++; if (r.Card && added == 1) tally.CardsWithWords++; if (!r.Card && added != 1) tally.NoCardMissing++; if (added > 1) tally.Twice++;
                         landed = $" wordsAdded={added}";
                     }
-                    Console.WriteLine($"SHOWN {label}-{i}: typed={r.Typed} look={r.LookBegin} late={r.LateBegin} refused={r.Refused ?? "-"} field=[{r.FieldWhy}] firstWrite={r.FirstWriteMs:F0}ms cardWords={r.CardWordsMs:F0}ms note=[{r.CardNote}] release={r.Report.AudioEndMs:F0}ms visible={visible} stops={string.Join(",", r.Stops)} status=[{r.Status}] card={r.Card}{landed}");
+                    Console.WriteLine($"SHOWN {label}-{i}: firstUpdate={r.Report.FirstUpdateMs:F0}ms release={r.Report.AudioEndMs:F0}ms visible={visible} status=[{r.Status}] card={r.Card}{landed}");
                 }
             }
             if (!VsCodeOnly) {
