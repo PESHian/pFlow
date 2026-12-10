@@ -69,7 +69,6 @@ enum InjectionOutcome: Equatable {
     case unconfirmed
     case leftOnClipboard
     case savedToHistory(InsertionBlock)
-    /// Another app holds Secure Event Input, which blocks synthetic keystrokes.
     case blockedBySecureInput(String?)
 }
 
@@ -77,8 +76,7 @@ enum InjectionOutcome: Equatable {
 protocol TextInjecting {
     var targetApplicationName: String? { get }
     var targetApplicationBundleID: String? { get }
-    /// Records which app to paste into. Called the moment recording starts,
-    /// before any PFlow UI appears, so the target can't be mistaken for our own HUD.
+    /// Remember the destination before showing pFlow controls.
     func captureTarget()
     func deliver(_ text: String) async -> InjectionOutcome
     func deliver(_ text: String, formatted: NSAttributedString?) async -> InjectionOutcome
@@ -1557,12 +1555,15 @@ final class TextInjector: TextInjecting {
     static let keyWait: TimeInterval = 0.6
 
     func waitForKeysToClear() async {
-        let deadline = Date().addingTimeInterval(Self.keyWait)
-        while Date() < deadline {
-            if !PersonInput.modifiersHeld() && !PersonInput.somethingHeld() { return }
-            try? await Task.sleep(nanoseconds: 15_000_000)
+        let clock = ContinuousClock()
+        let expiry = clock.now.advanced(by: .seconds(Self.keyWait))
+        while clock.now < expiry {
+            if PersonInput.modifiersHeld() || PersonInput.somethingHeld() {
+                try? await clock.sleep(for: .milliseconds(15))
+            } else { return }
         }
     }
+
 }
 
 enum PasteboardSnapshot {
@@ -1572,18 +1573,19 @@ enum PasteboardSnapshot {
     /// type gives no data (a promise its app no longer keeps, an Excel range's lazy formats): a
     /// partial copy would come back without them, so the clipboard is not used at all then. Nil too
     /// when it changed while being read.
+    private enum SnapshotError: Error { case missingRepresentation }
+    static func contents(_ item: NSPasteboardItem) throws -> [NSPasteboard.PasteboardType: Data] {
+        try Dictionary(item.types.map { type in
+            guard let bytes = item.data(forType: type) else { throw SnapshotError.missingRepresentation }
+            return (type, bytes)
+        }, uniquingKeysWith: { _, latest in latest })
+    }
     static func capture(_ pasteboard: NSPasteboard = .general) -> [[NSPasteboard.PasteboardType: Data]]? {
-        let before = pasteboard.changeCount
-        var saved: [[NSPasteboard.PasteboardType: Data]] = []
-        for item in pasteboard.pasteboardItems ?? [] {
-            var representation: [NSPasteboard.PasteboardType: Data] = [:]
-            for type in item.types {
-                guard let data = item.data(forType: type) else { return nil }
-                representation[type] = data
-            }
-            saved.append(representation)
-        }
-        return pasteboard.changeCount == before ? saved : nil
+        let revision = pasteboard.changeCount
+        do {
+            let items = try (pasteboard.pasteboardItems ?? []).map(contents)
+            return revision == pasteboard.changeCount ? items : nil
+        } catch { return nil }
     }
 
     static func isOwned(_ pasteboard: NSPasteboard, change: Int, session: String) -> Bool {
@@ -1600,18 +1602,16 @@ enum PasteboardSnapshot {
     }
 
     static func restore(_ saved: [[NSPasteboard.PasteboardType: Data]], to pasteboard: NSPasteboard = .general) {
+        var rebuilt: [NSPasteboardItem] = []
+        for formats in saved {
+            let restored = NSPasteboardItem()
+            formats.forEach { restored.setData($0.value, forType: $0.key) }
+            rebuilt.append(restored)
+        }
         pasteboard.clearContents()
-        let items = saved.map { representation -> NSPasteboardItem in
-            let item = NSPasteboardItem()
-            for (type, data) in representation {
-                item.setData(data, forType: type)
-            }
-            return item
-        }
-        if !items.isEmpty {
-            pasteboard.writeObjects(items)
-        }
+        if rebuilt.count > 0 { pasteboard.writeObjects(rebuilt) }
     }
+
 }
 
 /// When another app last came forward or the desktop (Space) last changed, on the clock PersonInput

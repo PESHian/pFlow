@@ -12,12 +12,10 @@ settings:
     SWIFT_STRICT_CONCURRENCY: minimal
     SWIFT_SERIALIZE_DEBUGGING_OPTIONS: NO
     OTHER_SWIFT_FLAGS: '$(inherited) -file-prefix-map "$(SRCROOT)=/_/pflow" -debug-prefix-map "$(SRCROOT)=/_/pflow"'
-    MARKETING_VERSION: "0.3.24"
-    CURRENT_PROJECT_VERSION: "68"
+    MARKETING_VERSION: "2026.3.27"
+    CURRENT_PROJECT_VERSION: "71"
     PFLOW_DEVELOPER_TEAM: ""
     DEAD_CODE_STRIPPING: YES
-    # Apple Silicon only. The on-device SpeechAnalyzer needs it, and the Intel
-    # fallback sent audio to Apple, which we won't do.
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: NO
 
@@ -38,6 +36,8 @@ targets:
     platform: macOS
     sources:
       - path: Sources
+      - path: shared/us-english/rules.json
+        buildPhase: resources
       - path: THIRD-PARTY-LICENSES.txt
         buildPhase: resources
     dependencies:
@@ -53,6 +53,13 @@ targets:
         script: 'bash "$SRCROOT/scripts/build-whisper.sh"'
         basedOnDependencyAnalysis: false
     postBuildScripts:
+      - name: Require shared spelling resource
+        script: |
+          test -s "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/rules.json" || {
+            echo "error: US spelling rules were not copied into pFlow"
+            exit 1
+          }
+        basedOnDependencyAnalysis: false
       # A copy step, not `embed: true`: the input method's product name differs by
       # configuration, and an embed step only knows one of them (Release failed to
       # find "pFlow Dictation Debug.app"). Runs before the app is signed.

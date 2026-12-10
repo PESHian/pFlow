@@ -13,22 +13,6 @@ struct PasteboardSnapshotTests {
         #expect(!PasteboardSnapshot.isOwned(board, change: board.changeCount, session: "other-session"))
     }
 
-    @Test func restoresPreviousStringContents() throws {
-        // Use a private, named pasteboard so we don't disturb the user's clipboard.
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("com.pesh.pflow.tests"))
-        pasteboard.clearContents()
-        pasteboard.setString("original", forType: .string)
-
-        let snapshot = try #require(PasteboardSnapshot.capture(pasteboard))
-
-        pasteboard.clearContents()
-        pasteboard.setString("temporary", forType: .string)
-        #expect(pasteboard.string(forType: .string) == "temporary")
-
-        PasteboardSnapshot.restore(snapshot, to: pasteboard)
-        #expect(pasteboard.string(forType: .string) == "original")
-    }
-
     @Test func temporaryPasteRestoresImageAndEveryItemType() throws {
         let board = NSPasteboard(name: .init("pflow.snapshot.tests.\(UUID())"))
         defer { board.releaseGlobally() }
@@ -96,5 +80,30 @@ struct PasteboardSnapshotTests {
         withExtendedLifetime(provider) { #expect(PasteboardSnapshot.capture(board) == nil, "never a partial copy") }
         #expect(board.changeCount == count && board.string(forType: .string) == "Fictional cell A1")
         #expect(InsertionBlock.clipboardUnsaved.reason.contains("left it alone"))
+    }
+}
+
+extension PasteboardSnapshotTests {
+    @Test func privateClipboardRoundTripReplacesTemporaryText() throws {
+        let isolated = NSPasteboard.withUniqueName()
+        defer { isolated.releaseGlobally() }
+        #expect(isolated.setString("saved before take", forType: .string))
+        let original = try #require(PasteboardSnapshot.capture(isolated))
+        isolated.clearContents()
+        #expect(isolated.setString("take in progress", forType: .string))
+        PasteboardSnapshot.restore(original, to: isolated)
+        #expect(isolated.string(forType: .string) == "saved before take")
+    }
+}
+
+extension PasteboardSnapshotTests {
+    @Test func duplicateAdvertisedTypeDoesNotCrashSnapshot() throws {
+        final class RepeatedRepresentation: NSPasteboardItem {
+            override var types: [NSPasteboard.PasteboardType] { [.string, .string] }
+            override func data(forType type: NSPasteboard.PasteboardType) -> Data? { Data("one representation".utf8) }
+        }
+        let captured = try PasteboardSnapshot.contents(RepeatedRepresentation())
+        #expect(captured.count == 1)
+        #expect(captured[.string] == Data("one representation".utf8))
     }
 }

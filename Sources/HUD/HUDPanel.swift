@@ -57,21 +57,18 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
         invalidateShadow()
     }
 
-    // Layout is forced before measuring: reading `fittingSize` while SwiftUI still has a stale layout returns the wrong size, so the panel would appear at one size and visibly snap to another.
     func reposition(avoidingCaret: Bool = false) {
         positioning = true
         dragSize = nil
         defer { positioning = false }
-        // Anchor to the screen holding the app being dictated into. Fall back to
-        // the mouse's screen, then the main one, so the widget still lands
-        // somewhere sensible when no focused window can be resolved.
-        guard let screen = FocusedWindow.screen()
-            ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
-            ?? NSScreen.main else { return }
-        let visible = screen.visibleFrame
+        let candidates = [FocusedWindow.screen(),
+                          NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) },
+                          NSScreen.main]
+        guard let placementScreen = candidates.compactMap({ $0 }).first else { return }
+        let visible = placementScreen.visibleFrame
         if model.livePreview {
             // Narrow screens get a narrower card instead of one that runs off the edge.
-            model.previewMaxWidth = max(160, min(HUDModel.previewWidth, visible.width - 2 * Theme.s4))
+            model.previewMaxWidth = max(160, min(HUDModel.previewWidth, visible.width - 2 * Theme.cardInset))
         }
 
         contentView?.layoutSubtreeIfNeeded()
@@ -81,8 +78,6 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
         invalidateShadow()
 
         for key in Self.oldSpotKeys where defaults.object(forKey: key) != nil { defaults.removeObject(forKey: key) }
-        // The window includes a transparent shadow margin, so offset by it to
-        // keep the visible card where it looks right.
         var origin = NSPoint(x: visible.midX - size.width / 2, y: visible.minY + 40)
         var bounds = visible
         if defaults.object(forKey: Self.spotX) != nil {
@@ -158,7 +153,7 @@ enum HUDPlacement {
     /// Moves a card that would cover the text caret: above the caret when it
     /// fits on screen, otherwise below it. Left alone when neither fits.
     static func origin(for frame: NSRect, avoiding caret: NSRect?, in bounds: NSRect,
-                       gap: CGFloat = Theme.s3) -> NSPoint {
+                       gap: CGFloat = Theme.rowInset) -> NSPoint {
         guard let caret, frame.intersects(caret.insetBy(dx: -gap / 2, dy: -gap / 2)) else { return frame.origin }
         let above = caret.maxY + gap
         if above + frame.height <= bounds.maxY { return NSPoint(x: frame.minX, y: above) }

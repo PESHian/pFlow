@@ -11,8 +11,8 @@ struct StatisticsView: View {
         VStack(spacing: 0) {
             PageHeader(title: "Usage statistics", onBack: onBack)
             ScrollView {
-                VStack(alignment: .leading, spacing: Theme.s5) {
-                    HStack(spacing: Theme.s4) {
+                VStack(alignment: .leading, spacing: Theme.pageInset) {
+                    HStack(spacing: Theme.cardInset) {
                         metric("Words dictated", value: metrics.total.words.formatted())
                         metric("Dictations", value: metrics.total.dictations.formatted())
                         metric("Time tracked", value: time(metrics.total.seconds))
@@ -57,7 +57,7 @@ struct StatisticsView: View {
                     Text("Stored only on this Mac. Clearing history also clears these statistics.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                .padding(Theme.s5)
+                .padding(Theme.pageInset)
             }
         }
     }

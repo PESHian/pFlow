@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 
-// System dependencies are injected as protocols so this logic can be unit-tested with fakes.
 @MainActor
 @Observable
 final class RecordingCoordinator {
@@ -35,14 +34,25 @@ final class RecordingCoordinator {
     static let cleanupLimit: Duration = .seconds(60)
     private(set) var lastOutcome: InjectionOutcome?
 
-    private let session: DictationSessioning
-    private let injector: TextInjecting
-    private let history: HistoryStoring
-    private let hud: HUDControlling
-    private let sounds: SoundPlaying
-    private let cleaner: TranscriptCleaning
+    private struct Services {
+        let session: DictationSessioning
+        let injector: TextInjecting
+        let history: HistoryStoring
+        let hud: HUDControlling
+        let sounds: SoundPlaying
+        let cleaner: TranscriptCleaning
+    }
+    private let services: Services
+    private var session: DictationSessioning { services.session }
+    private var injector: TextInjecting { services.injector }
+    private var history: HistoryStoring { services.history }
+    private var hud: HUDControlling { services.hud }
+    private var sounds: SoundPlaying { services.sounds }
+    private var cleaner: TranscriptCleaning { services.cleaner }
     private let cleanupEnabled: () -> Bool
     private let vocabulary: () -> [String]
+    private let spellingLanguage: () -> String
+    private let spellingProtected: () -> [String]
     private let replacements: () -> [DictionaryReplacement]
     private let formatter: TemplateFormatting?
     private let activeTemplate: () -> DictationTemplate?
@@ -151,7 +161,7 @@ final class RecordingCoordinator {
             guard let self else { return }
             do { try await self.session.start(take: take, live: self.takeLiveTextMode.showsPreview) }
             catch {
-                NSLog("pFlow: failed to start recording: \(error)")
+                NSLog("pFlow: recording could not begin (error type: %@)", String(reflecting: type(of: error)))
                 ReasonLog.note("take ended: recording could not start")
                 #if DEBUG
                 self.lastStartError = "\(error)"
@@ -306,9 +316,12 @@ final class RecordingCoordinator {
         showCard(note: "Live words stopped")
     }
 
-    private var cancelArmed = false
-    private var cancelArmTask: Task<Void, Never>?
-    private let cancelArmWindow: Duration = .milliseconds(2500)
+    private struct EscapeConfirmation {
+        var expiry: Task<Void, Never>?
+        var awaitingSecondPress = false
+        let gracePeriod: Duration = .milliseconds(2500)
+    }
+    private var escapeConfirmation = EscapeConfirmation()
 
     init(
         session: DictationSessioning,
@@ -321,6 +334,8 @@ final class RecordingCoordinator {
         vocabulary: @escaping () -> [String],
         deviceName: @escaping () -> String?,
         replacements: @escaping () -> [DictionaryReplacement] = { [] },
+        spellingLanguage: @escaping () -> String = { Locale.current.identifier },
+        spellingProtected: @escaping () -> [String] = { [] },
         formatter: TemplateFormatting? = nil,
         activeTemplate: @escaping () -> DictationTemplate? = { nil },
         availableTemplates: @escaping () -> [DictationTemplate] = { [] },
@@ -330,14 +345,12 @@ final class RecordingCoordinator {
         typingRetryDeadline: TimeInterval = 2,
         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
-        self.session = session
-        self.injector = injector
-        self.history = history
-        self.hud = hud
-        self.sounds = sounds
-        self.cleaner = cleaner
+        services = Services(session: session, injector: injector, history: history,
+                            hud: hud, sounds: sounds, cleaner: cleaner)
         self.cleanupEnabled = cleanupEnabled
         self.vocabulary = vocabulary
+        self.spellingLanguage = spellingLanguage
+        self.spellingProtected = spellingProtected
         self.replacements = replacements
         self.formatter = formatter
         self.activeTemplate = activeTemplate
@@ -349,26 +362,43 @@ final class RecordingCoordinator {
         self.typingRetryEvery = typingRetryEvery
         self.typingRetryDeadline = typingRetryDeadline
 
-        session.onLevel = { [weak self] level in self?.hud.setLevel(level) }
-        session.onTranscript = { [weak self] update in self?.receive(update) }
+        connectSessionAndCard()
+    }
+
+    private func connectSessionAndCard() {
+        session.onLevel = { [weak self] in self?.hud.setLevel($0) }
+        session.onTranscript = { [weak self] in self?.receive($0) }
         session.onLiveStopped = { [weak self] in self?.liveStopped() }
         session.onMicrophoneLost = { [weak self] in self?.microphoneStopped() }
+        hud.setActions(onConfirm: { [weak self] in self?.schedule(.confirm) },
+                       onCancel: { [weak self] in self?.schedule(.discard) })
+    }
 
-        hud.setActions(
-            onConfirm: { [weak self] in Task { await self?.toggle() } },
-            onCancel: { [weak self] in Task { await self?.cancel() } }
-        )
+    private enum CardAction { case confirm, discard }
+
+    private func schedule(_ action: CardAction) {
+        Task { [weak self] in
+            switch action {
+            case .confirm: await self?.toggle()
+            case .discard: await self?.cancel()
+            }
+        }
+    }
+
+    private func finishCapture(discard: Bool) {
+        disarmCancel()
+        stopAwaitingTyping()
+        if discard { transcript.cancel() }
+        state = .transcribing
+        sounds.playStop()
+        if discard { hideAfterLiveTyping() }
+        else { hud.setPhase(.transcribing) }
+        pauseCapture(true)
     }
 
     func cancel() async {
-        guard state == .recording else { return }
-        disarmCancel()
-        stopAwaitingTyping()
-        transcript.cancel()
-        state = .transcribing
-        sounds.playStop()
-        hideAfterLiveTyping()
-        pauseCapture(true)
+        if state != .recording { return }
+        finishCapture(discard: true)
         await startTask?.value
         startFailed = nil
         await session.cancel()
@@ -376,31 +406,40 @@ final class RecordingCoordinator {
         state = .idle
     }
 
-    // Two-step cancel: first press arms it, a second press within the window discards. Prevents a stray Escape (dismissing a menu, say) from destroying a dictation in progress.
     func handleEscape() {
-        if state == .transcribing, waitingOnModel { armStopWaiting(); return }
-        guard state == .recording else { return }
-
-        if cancelArmed {
+        switch state {
+        case .transcribing where waitingOnModel:
+            armStopWaiting()
+        case .recording where escapeConfirmation.awaitingSecondPress:
             disarmCancel()
-            Task { await cancel() }
-            return
+            schedule(.discard)
+        case .recording:
+            askBeforeDiscarding()
+        default: break
         }
+    }
 
-        cancelArmed = true
+    private func askBeforeDiscarding() {
+        escapeConfirmation.awaitingSecondPress = true
         hud.setPhase(.confirmCancel)
-        cancelArmTask = Task { [weak self] in
-            try? await Task.sleep(for: self?.cancelArmWindow ?? .milliseconds(2500))
-            guard !Task.isCancelled, let self, self.cancelArmed else { return }
-            self.cancelArmed = false
-            if self.state == .recording { self.hud.setPhase(.listening) }
+        escapeConfirmation.expiry = Task { [weak self] in
+            let window = self?.escapeConfirmation.gracePeriod ?? .milliseconds(2500)
+            do { try await Task.sleep(for: window) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.cancelConfirmationExpired()
         }
+    }
+
+    private func cancelConfirmationExpired() {
+        guard escapeConfirmation.awaitingSecondPress else { return }
+        escapeConfirmation.awaitingSecondPress = false
+        if state == .recording { hud.setPhase(.listening) }
     }
 
     /// Escape while Apple Intelligence works on a take: the first press asks, a second one stops the
     /// wait. A report keeps what is sorted and every word; a cleanup gives back the words as they were.
     private func armStopWaiting() {
-        if cancelArmed {
+        if escapeConfirmation.awaitingSecondPress {
             disarmCancel()
             stopWaitingRequested = true
             formatter?.stopWaiting()
@@ -408,14 +447,19 @@ final class RecordingCoordinator {
             ReasonLog.note("escape twice while Apple Intelligence works: it stops, every word is kept")
             return
         }
-        cancelArmed = true
         hud.setPhase(.confirmStop)
-        cancelArmTask = Task { [weak self] in
-            try? await Task.sleep(for: self?.cancelArmWindow ?? .milliseconds(2500))
-            guard !Task.isCancelled, let self, self.cancelArmed else { return }
-            self.cancelArmed = false
-            if self.state == .transcribing, self.waitingOnModel { self.hud.setPhase(.cleaning) }
+        escapeConfirmation.awaitingSecondPress = true
+        let window = escapeConfirmation.gracePeriod
+        escapeConfirmation.expiry = Task { [weak self] in
+            do { try await Task.sleep(for: window) } catch { return }
+            self?.expireStopConfirmation()
         }
+    }
+
+    private func expireStopConfirmation() {
+        guard escapeConfirmation.awaitingSecondPress else { return }
+        disarmCancel()
+        if waitingOnModel && state == .transcribing { hud.setPhase(.cleaning) }
     }
 
     private func lastTakeDone(quiet: Bool) {
@@ -431,43 +475,32 @@ final class RecordingCoordinator {
     /// Apple Intelligence is done with this take, or was stopped: the capsule says so again.
     private func endWaitingOnModel() {
         waitingOnModel = false
-        if cancelArmed {
+        if escapeConfirmation.awaitingSecondPress {
             disarmCancel()
             hud.setPhase(.cleaning)
         }
     }
 
     private func disarmCancel() {
-        cancelArmTask?.cancel()
-        cancelArmTask = nil
-        cancelArmed = false
+        let timer = escapeConfirmation.expiry
+        escapeConfirmation.awaitingSecondPress = false
+        escapeConfirmation.expiry = nil
+        timer?.cancel()
     }
 
     func toggle() async {
-        switch state {
-        case .idle:
-            await startRecording()
-        case .recording:
-            await stopRecording()
-        case .transcribing, .inserting:
-            // Pressed while the last take is finished: a take starts once it is done (pressed again: none).
-            if startFailed == nil { pendingStart.toggle() }
+        if state == .idle {
+            begin()
+            await startTask?.value
+            return
         }
-    }
-
-    private func startRecording() async {
-        begin()
-        await startTask?.value
+        if state == .recording { await stopRecording(); return }
+        if startFailed == nil { pendingStart = !pendingStart }
     }
 
     private func stopRecording() async {
         let duration = startedAt.map { max(0, clock() - $0) }
-        disarmCancel()
-        stopAwaitingTyping()
-        state = .transcribing
-        sounds.playStop()
-        hud.setPhase(.transcribing)
-        pauseCapture(true)
+        finishCapture(discard: false)
         await startTask?.value
         startTask = nil
         if let failed = startFailed, failed == take {
@@ -516,17 +549,17 @@ final class RecordingCoordinator {
                 return
             }
 
-            // Deterministic passes first: instant, on device, no model needed.
             text = FillerRemoval.strip(text)
             let terms = vocabulary()
             let rules = replacements()
+            text = USSpelling.finish(text, language: spellingLanguage(),
+                protected: terms + spellingProtected() + rules.flatMap { [$0.heard, $0.replacement] })
             if !terms.isEmpty {
                 let exactTargets = Set(rules.map { $0.replacement.lowercased() })
                 let learned = terms.filter { !exactTargets.contains($0.lowercased()) }
                 text = DictionaryCorrection.correctFirstLetterMisses(in: text, terms: learned, excluding: rules.map(\.heard))
             }
 
-            // Removing fillers can empty a transcript that was only "um uh".
             guard !text.isEmpty else {
                 hideAfterLiveTyping()
                 state = .idle
@@ -666,7 +699,7 @@ final class RecordingCoordinator {
             }
             noteAccessibilityIfMissing()
         } catch {
-            NSLog("pFlow: failed to finish recording: \(error.localizedDescription)")
+            NSLog("pFlow: recording did not complete (error type: %@)", String(reflecting: type(of: error)))
             keepRecoverableText(after: error, duration: duration)
         }
         state = .idle

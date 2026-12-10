@@ -12,26 +12,22 @@ struct InputMethodSetupRow: View {
     static let doneDetail = "pFlow Dictation is on. Words show in your app as you talk."
 
     var body: some View {
-        HStack(alignment: .top, spacing: Theme.s3) {
-            ZStack {
-                RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
-                    .fill(Theme.surface)
-                    .frame(width: 36, height: 36)
-                Image(systemName: "keyboard")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.primary)
-            }
+        HStack(alignment: .top, spacing: Theme.rowInset) {
+            Image(systemName: "keyboard")
+                .peshText(15, .medium)
+                .frame(width: 36, height: 36)
+                .modifier(PeshSurface(radius: Theme.controlCorner, borderWidth: 0))
             VStack(alignment: .leading, spacing: 2) {
                 Text(Self.title).font(.system(size: 13, weight: .semibold))
                 Text(enabled ? Self.doneDetail : Self.steps)
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: Theme.s2)
+            Spacer(minLength: Theme.rowGap)
             if enabled {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 18))
-                    .foregroundStyle(Theme.success)
+                    .foregroundStyle(Theme.completionTint)
                     .accessibilityLabel("Done")
             } else {
                 Button("Open Keyboard Settings") { NSWorkspace.shared.open(InputMethodInstall.keyboardSettings) }
@@ -39,12 +35,8 @@ struct InputMethodSetupRow: View {
                     .controlSize(.small)
             }
         }
-        .padding(Theme.s3)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                .strokeBorder(Theme.hairline, lineWidth: 1)
-        )
+        .padding(Theme.rowInset)
+        .modifier(PeshSurface())
         // Checked only while the row is on screen.
         .onReceive(timer) { _ in
             let now = InputMethodInstall.enabled

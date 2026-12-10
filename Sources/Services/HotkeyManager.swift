@@ -6,14 +6,13 @@ extension KeyboardShortcuts.Name {
 
 @MainActor
 final class HotkeyManager {
-    private var handler: (() -> Void)?
-
+    private var action: (() -> Void)?
     func disable() { KeyboardShortcuts.disable(.toggleRecording) }
-
     func onToggle(_ action: @escaping () -> Void) {
-        handler = action
+        self.action = action
         KeyboardShortcuts.onKeyDown(for: .toggleRecording) { [weak self] in
-            self?.handler?()
+            guard let owner = self else { return }
+            owner.action?()
         }
     }
 }

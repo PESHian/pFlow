@@ -29,6 +29,9 @@ class MacReleaseTests(unittest.TestCase):
             (self.app / 'Contents' / name).write_bytes(bytes.fromhex('cffaedfe') + b'fictional')
         info = dict(CFBundleIdentifier='com.pesh.pflow', CFBundleExecutable='pFlow', CFBundleShortVersionString='0.3.6', PFLOWUpdateTeamID=TEAM)
         (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+        key = self.root / 'fixture.p8'; key.write_text('fictional key')
+        self.env = dict(ENV, PFLOW_NOTARY_KEY=str(key), PFLOW_NOTARY_KEY_ID='ABC123DE45',
+                        PFLOW_NOTARY_ISSUER='12345678-1234-1234-1234-123456789012')
         self.dist = self.root / 'dist'
         self.calls = []
         self.status = 'Accepted'
@@ -75,7 +78,7 @@ class MacReleaseTests(unittest.TestCase):
         return b''
 
     def package(self, **kwargs):
-        return release.package(self.app, self.dist, env=ENV, **kwargs)
+        return release.package(self.app, self.dist, env=self.env, **kwargs)
 
     def test_release_rejects_the_debug_self_test_entry(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -158,6 +161,13 @@ class MacReleaseTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         release.preflight(dict(ENV, **(values | {field: bad})))
                     self.assertFalse(any(a[:2] == ('xcrun', 'notarytool') for a in self.calls))
+
+    def test_missing_api_auth_never_uses_a_keychain_profile(self):
+        for profile in ['', 'fictional-profile']:
+            self.calls.clear()
+            with self.assertRaisesRegex(ValueError, 'all three'):
+                release.preflight(dict(ENV, PFLOW_NOTARY_PROFILE=profile))
+            self.assertFalse(any(a[:2] == ('xcrun', 'notarytool') for a in self.calls))
 
     def test_notary_exit_zero_without_accepted_is_rejected(self):
         for status in ['Invalid', 'In Progress', 'Rejected', '']:

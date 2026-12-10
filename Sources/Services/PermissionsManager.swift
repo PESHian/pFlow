@@ -9,17 +9,34 @@ import Security
 @MainActor
 @Observable
 final class PermissionsManager {
-    enum Status: Equatable {
-        case granted, denied, notDetermined
+    enum Consent: Equatable {
+        case notDetermined
+        case granted
+        case denied
     }
 
-    var microphone: Status = .notDetermined
-    var speech: Status = .notDetermined
-    var accessibility: Bool = false
+    private var microphoneConsent: Consent = .notDetermined
+    private var recognitionConsent: Consent = .notDetermined
+    private var insertionTrusted = false
+
+    var accessibility: Bool {
+        get { insertionTrusted }
+        set { insertionTrusted = newValue }
+    }
+    var microphone: Consent {
+        get { microphoneConsent }
+        set { microphoneConsent = newValue }
+    }
+    var speech: Consent {
+        get { recognitionConsent }
+        set { recognitionConsent = newValue }
+    }
     var requiresSpeechRecognition = true
     /// What the last Accessibility Grant press did, for the hint under the step.
     var accessibilityGrant: AccessibilityGrantOutcome?
     private var pollTimer: Timer?
+    private var privacyObserver: NSObjectProtocol?
+    private var activationObserver: NSObjectProtocol?
     /// The key and click watch that follows the grant; tests pass their own.
     var watch: PersonInput = .shared
     /// The Accessibility trust check; tests pass their own.
@@ -32,7 +49,7 @@ final class PermissionsManager {
     /// pane once refused, nothing once granted. Never both at once.
     enum GrantPath: Equatable { case prompt, openSettings, nothing }
 
-    static func grantPath(for status: Status) -> GrantPath {
+    static func grantPath(for status: Consent) -> GrantPath {
         switch status {
         case .granted: return .nothing
         case .notDetermined: return .prompt
@@ -132,7 +149,7 @@ final class PermissionsManager {
         await grant(speech, prompt: prompt ?? requestSpeech, open: open ?? { Self.openPrivacyPane(.speechRecognition) })
     }
 
-    private func grant(_ status: Status, prompt: () async -> Void, open: () -> Void) async {
+    private func grant(_ status: Consent, prompt: () async -> Void, open: () -> Void) async {
         switch Self.grantPath(for: status) {
         case .prompt: await prompt()
         case .openSettings: open()
@@ -154,59 +171,44 @@ final class PermissionsManager {
         watch.follow(trusted: accessibility)
     }
 
-    /// Three signals, because none alone is dependable: the (undocumented)
-    /// system accessibility-change notification for latency, app activation
-    /// (Apple DTS's suggested mechanism), and a sparse poll as the backstop.
     func startObserving() {
-        DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.apple.accessibility.api"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            // Fires slightly before the trust value actually flips.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                self?.refreshAndNotify()
-            }
+        let privacy = DistributedNotificationCenter.default()
+        let activation = NSWorkspace.shared.notificationCenter
+        if let token = privacyObserver { privacy.removeObserver(token) }
+        if let token = activationObserver { activation.removeObserver(token) }
+        privacyObserver = privacy.addObserver(forName: .init("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + 0.25) { self?.refreshAndNotify() }
         }
-
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
+        activationObserver = activation.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                     object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.refreshAndNotify() }
         }
-
-        setPolling(interval: accessibility ? 5.0 : 1.0)
+        setPolling(interval: accessibility ? 5 : 1)
     }
 
     private func setPolling(interval: TimeInterval) {
         pollTimer?.invalidate()
-        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+        pollTimer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshAndNotify() }
         }
-        timer.tolerance = interval / 4
-        // .common so it keeps firing while a menu is being tracked.
-        RunLoop.main.add(timer, forMode: .common)
-        pollTimer = timer
+        pollTimer?.tolerance = interval * 0.25
+        if let timer = pollTimer { RunLoop.main.add(timer, forMode: .common) }
     }
 
     private func refreshAndNotify() {
-        let wasGranted = accessibility
+        let previous = accessibility
         refresh()
-        guard wasGranted != accessibility else { return }
-        // Back off once granted; poll attentively while we're still waiting.
-        setPolling(interval: accessibility ? 5.0 : 1.0)
+        if previous != accessibility { setPolling(interval: accessibility ? 5 : 1) }
     }
 
     func requestMicrophone() async {
-        _ = await AVCaptureDevice.requestAccess(for: .audio)
+        let _ = await AVCaptureDevice.requestAccess(for: AVMediaType.audio)
         refresh()
     }
 
     func requestSpeech() async {
-        await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { _ in continuation.resume() }
+        let _: Void = await withCheckedContinuation { completion in
+            SFSpeechRecognizer.requestAuthorization { _ in completion.resume(returning: ()) }
         }
         refresh()
     }
@@ -255,23 +257,21 @@ final class PermissionsManager {
     /// Runs off the main actor: a press of Grant during a take must not
     /// stop the waveform or the live words while tccutil finishes.
     private static func resetOwnAccessibilityRow() async -> Bool {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return false }
-        return await Task.detached(priority: .userInitiated) {
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-            task.arguments = ["reset", "Accessibility", bundleID]
-            do {
-                try task.run()
-                task.waitUntilExit()
-                if task.terminationStatus != 0 {
-                    NSLog("pFlow: tccutil reset exited \(task.terminationStatus)")
-                }
-                return task.terminationStatus == 0
-            } catch {
-                NSLog("pFlow: tccutil reset failed: \(error.localizedDescription)")
-                return false
+        guard let identifier = Bundle.main.bundleIdentifier else { return false }
+        let outcome = await Task.detached(priority: .userInitiated) { () -> Result<Int32, Error> in
+            Result {
+                let command = try Process.run(URL(fileURLWithPath: "/usr/bin/tccutil"),
+                                              arguments: ["reset", "Accessibility", identifier])
+                command.waitUntilExit()
+                return command.terminationStatus
             }
         }.value
+        switch outcome {
+        case .success(0): return true
+        case .success(let status): NSLog("pFlow: tccutil reset exited \(status)")
+        case .failure: NSLog("pFlow: tccutil reset failed")
+        }
+        return false
     }
 
     private static func promptForAccessibility() {
@@ -325,19 +325,10 @@ final class PermissionsManager {
         }
     }
 
-    private static func map(_ status: AVAuthorizationStatus) -> Status {
-        switch status {
-        case .authorized: return .granted
-        case .notDetermined: return .notDetermined
-        default: return .denied
-        }
+    private static func map(_ status: AVAuthorizationStatus) -> Consent {
+        status == .authorized ? .granted : status == .notDetermined ? .notDetermined : .denied
     }
-
-    private static func map(_ status: SFSpeechRecognizerAuthorizationStatus) -> Status {
-        switch status {
-        case .authorized: return .granted
-        case .notDetermined: return .notDetermined
-        default: return .denied
-        }
+    private static func map(_ status: SFSpeechRecognizerAuthorizationStatus) -> Consent {
+        status == .authorized ? .granted : status == .notDetermined ? .notDetermined : .denied
     }
 }

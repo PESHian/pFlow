@@ -35,9 +35,9 @@ extension DictationSessioning {
 /// Where a take's audio comes from: the microphone in the app, a recording
 /// played in real time in timing runs.
 protocol AudioCapturing: AnyObject {
-    /// Called on the audio thread for each captured buffer.
+    /// Audio callbacks borrow these buffers on the capture thread.
     var onBuffer: ((AVAudioPCMBuffer) -> Void)? { get set }
-    /// Called on the audio thread with a normalized 0...1 level.
+    /// Capture-thread meter values use the closed interval from zero to one.
     var onLevel: ((Float) -> Void)? { get set }
     func start() throws
     func stop()
@@ -76,14 +76,9 @@ final class DictationSession: DictationSessioning {
         if paused { capture.pause() } else { try capture.resume() }
     }
 
-    /// The user's dictionary, read fresh at the start of each dictation so edits
-    /// take effect on the next press with no restart.
     var contextualStrings: () -> [String] = { [] }
     var selectedEngine: () -> TranscriptionEngine = { .apple }
 
-    /// The locale the on-device transcriber will actually run, resolved from the
-    /// user's locale. `.unsupported` means no on-device model covers it. We stop
-    /// there rather than fall back to anything that would leave the device.
     enum Resolution {
         case supported(Locale)
         case unsupported
@@ -122,95 +117,87 @@ final class DictationSession: DictationSessioning {
     #endif
 
     static func resolve(for locale: Locale) async -> Resolution {
-        if let supported = await TranscriptionService.resolvedLocale(for: locale) {
-            return .supported(supported)
-        }
-        return .unsupported
+        let available = await TranscriptionService.resolvedLocale(for: locale)
+        return available.map(Resolution.supported) ?? .unsupported
     }
 
     static func prewarm(locale: Locale = .current) async {
-        let resolution = await resolve(for: locale)
-        resolutions[locale.identifier] = resolution
-        guard case .supported(let resolved) = resolution else { return }
-        await TranscriptionService.prepareModel(for: resolved)
+        let requestedKey = locale.identifier
+        let answer = await resolve(for: locale)
+        resolutions[requestedKey] = answer
+        if case let .supported(modelLocale) = answer { await TranscriptionService.prepareModel(for: modelLocale) }
     }
 
-    func start(take: String, live: Bool) async throws {
-        feed?.close()
-        let feed = LiveTranscriptFeed(session: take) { [weak self] update in self?.onTranscript?(update) }
-        self.feed = feed
-        let choice = selectedEngine()
-        finishedEngine = choice
-        if choice == .whisper, !WhisperModelStore.hasModel(at: whisperModel) {
-            throw WhisperError.modelNeeded
-        }
-        // Open the microphone FIRST. Preparing the speech stack takes a moment,
-        // and anything said during it would otherwise be lost — which is what
-        // made the first press feel laggy.
+    private func beginCapture(for channel: LiveTranscriptFeed) throws {
         relay.reset()
+        microphoneLost = false
         capture.onLevel = { [weak self] level in
             Task { @MainActor in self?.onLevel?(level) }
         }
-        capture.onBuffer = { [weak self] buffer in
-            self?.relay.receive(buffer)
-        }
-        microphoneLost = false
+        capture.onBuffer = { [weak self] audio in self?.relay.receive(audio) }
         capture.onLost = { [weak self] in
             Task { @MainActor in
-                guard let self, self.feed === feed else { return }
-                self.microphoneLost = true
-                self.onMicrophoneLost?()
+                if let owner = self, owner.feed === channel {
+                    owner.microphoneLost = true
+                    owner.onMicrophoneLost?()
+                }
             }
         }
         try capture.start()
         if capturePaused { capture.pause() }
+    }
 
-        let resolution: Resolution
+    private func makeEngine(_ choice: TranscriptionEngine, live: Bool) -> StreamingTranscriber {
         if choice == .whisper {
-            resolution = .supported(locale)
-        } else if let cached = Self.resolutions[locale.identifier] {
-            resolution = cached
-        } else {
-            let asked = locale
-            resolution = await Self.resolve(for: asked)
-            Self.resolutions[asked.identifier] = resolution
+            let model = whisperModel
+            return WhisperTranscriber(modelURL: model, liveWorker: live ? { WhisperLiveProcess(model: model) } : nil)
         }
+        let apple: StreamingTranscriber
+        if live, let fast = appleLiveEngine { apple = DualTranscriber(live: fast(), final: appleEngine()) }
+        else { apple = appleEngine() }
+        return choice == .parakeet ? parakeetEngine(apple) : apple
+    }
 
-        guard case .supported(let engineLocale) = resolution else {
-            // No on-device model covers this locale. Refuse rather than hand the
-            // audio to a service that would send it off the device.
+    private func engineLocale(for choice: TranscriptionEngine) async -> Resolution {
+        if choice == .whisper { return .supported(locale) }
+        let requested = locale
+        if let known = Self.resolutions[requested.identifier] { return known }
+        let answer = await Self.resolve(for: requested)
+        Self.resolutions[requested.identifier] = answer
+        return answer
+    }
+
+    func start(take: String, live: Bool) async throws {
+        feed?.close()
+        let channel = LiveTranscriptFeed(session: take) { [weak self] update in self?.onTranscript?(update) }
+        feed = channel
+        let requestedEngine = selectedEngine()
+        finishedEngine = requestedEngine
+        if requestedEngine == .whisper && !WhisperModelStore.hasModel(at: whisperModel) { throw WhisperError.modelNeeded }
+        // Capture precedes model setup, and the relay retains the opening words.
+        try beginCapture(for: channel)
+        let resolution = await engineLocale(for: requestedEngine)
+        guard case .supported(let recognizedLocale) = resolution else {
             capture.stop()
             relay.reset()
             throw TranscriptionError.unsupportedLocale
         }
-
-        let model = whisperModel
-        // Live words: the fast recognizer shows them, the default one writes the finished text.
-        let apple: () -> StreamingTranscriber = { [appleEngine, appleLiveEngine] in
-            guard live, let fast = appleLiveEngine else { return appleEngine() }
-            return DualTranscriber(live: fast(), final: appleEngine())
-        }
-        let engine: StreamingTranscriber = choice == .parakeet ? parakeetEngine(apple()) : choice == .apple ? apple()
-            : WhisperTranscriber(modelURL: model, liveWorker: live ? { WhisperLiveProcess(model: model) } : nil)
-        engine.onTranscript = { text in feed.post(text) }
-        engine.onLiveStopped = { [weak self] in
+        let recognizer = makeEngine(requestedEngine, live: live)
+        recognizer.onTranscript = channel.post
+        recognizer.onLiveStopped = { [weak self] in
             Task { @MainActor in
-                guard let self, self.feed === feed else { return }
-                self.onLiveStopped?()
+                if let owner = self, owner.feed === channel { owner.onLiveStopped?() }
             }
         }
-        transcriber = engine
-
-        do {
-            try await engine.begin(locale: engineLocale, contextualStrings: contextualStrings())
-        } catch {
+        transcriber = recognizer
+        do { try await recognizer.begin(locale: recognizedLocale, contextualStrings: contextualStrings()) }
+        catch {
             capture.stop()
             relay.reset()
             transcriber = nil
             throw error
         }
-
-        relay.attach { buffer in engine.feed(buffer) }
+        relay.attach(recognizer.feed)
     }
 
     func stop() async throws -> TranscriptUpdate {

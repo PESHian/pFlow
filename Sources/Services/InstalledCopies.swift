@@ -143,6 +143,9 @@ enum InstalledCopies {
             return true
         }
         for (app, copy) in zip(others, timedCopies) where plan.quit.contains(copy) {
+            // The new permission-restart instance must let its parent finish the handoff.
+            if isRestartParent(pid: app.processIdentifier, bundle: app.bundleURL,
+                currentBundle: Bundle.main.bundleURL, arguments: ProcessInfo.processInfo.arguments) { continue }
             app.terminate()
             // An old first-run modal can ignore the normal quit request.
             // Finish retiring that exact process even while our help is modal.
@@ -153,6 +156,13 @@ enum InstalledCopies {
             RunLoop.main.add(timer, forMode: .modalPanel)
         }
         return false
+    }
+
+    static func isRestartParent(pid: Int32, bundle: URL?, currentBundle: URL, arguments: [String]) -> Bool {
+        guard let flag = arguments.firstIndex(of: "--pflow-restart-parent"),
+              arguments.indices.contains(flag + 1), Int32(arguments[flag + 1]) == pid,
+              let bundle else { return false }
+        return bundle.standardizedFileURL.resolvingSymlinksInPath() == currentBundle.standardizedFileURL.resolvingSymlinksInPath()
     }
 
     /// Run once at launch, after other instances were asked to quit. A scratch
@@ -202,7 +212,7 @@ enum InstalledCopies {
             try register()
             return true
         } catch {
-            NSLog("pFlow: could not re-point launch at login: \(error.localizedDescription)")
+            NSLog("pFlow: could not re-point launch at login")
             return false
         }
     }

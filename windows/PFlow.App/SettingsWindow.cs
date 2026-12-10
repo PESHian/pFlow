@@ -125,8 +125,8 @@ internal sealed partial class SettingsWindow : Window
         StackPanel p;
         Navigate(root, "Templates", "Choose a report format or use plain dictation.", Templates);
         Navigate(root, "Usage statistics", "Daily words, speaking pace, and activity by app.", Statistics, false);
-        Navigate(root, "View history", "Browse and copy past transcripts.", History, cache: false);
-        Navigate(root, "Dictionary", "Teach pFlow names and words it often gets wrong.", Dictionary);
+        Navigate(root, "View history", "Find a past dictation and copy it.", History, cache: false);
+        Navigate(root, "Dictionary", "Help pFlow learn words and names it misses.", Dictionary);
         p = Section(root, "Shortcut"); p.Children.Add(Text("Activation key"));
         var activation = new ComboBox { ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey, keyboard.LayoutHasAltGr), DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = store.Preferences.ActivationKey, Margin = new Thickness(0, 0, 0, 8) };
         var optionStyle = new Style(typeof(ComboBoxItem), (Style)FindResource(typeof(ComboBoxItem)));

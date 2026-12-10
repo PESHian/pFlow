@@ -2,40 +2,32 @@ import AppKit
 import Carbon
 import IOKit
 
-/// Detects Secure Event Input, which blocks synthetic keystrokes system-wide —
-/// while held, an injected ⌘V silently vanishes.
 enum SecureInput {
-    static var isEnabled: Bool {
-        IsSecureEventInputEnabled()
-    }
+    static var isEnabled: Bool { IsSecureEventInputEnabled() }
 
+    // Registry session records are hints: an old process can leave its PID in
+    // them. The Carbon state is authoritative about whether input is secure.
     static func holderPID() -> pid_t? {
-        guard isEnabled else { return nil }
-
-        // The property lives on the registry root — not under IOResources, as
-        // most write-ups claim.
-        let root = IORegistryGetRootEntry(kIOMainPortDefault)
-        guard root != 0 else { return nil }
-        defer { IOObjectRelease(root) }
-
-        guard let property = IORegistryEntryCreateCFProperty(
-            root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0
-        )?.takeRetainedValue(), let sessions = property as? [[String: Any]] else {
-            return nil
-        }
-
-        for session in sessions {
-            if let pid = session["kCGSSessionSecureInputPID"] as? Int, pid != 0 {
-                return pid_t(pid)
-            }
-        }
-        return nil
+        if !isEnabled { return nil }
+        let registry = IORegistryGetRootEntry(kIOMainPortDefault)
+        if registry == 0 { return nil }
+        defer { IOObjectRelease(registry) }
+        let value = IORegistryEntryCreateCFProperty(registry, "IOConsoleUsers" as CFString,
+                                                   kCFAllocatorDefault, 0)?.takeRetainedValue()
+        return (value as? [[String: Any]]).flatMap(holder(in:))
     }
 
-    /// The reported pid can be wrong when secure input was enabled by a
-    /// background process, so treat the name as a hint.
+    static func holder(in sessions: [[String: Any]]) -> pid_t? {
+        sessions.lazy.compactMap { row -> pid_t? in
+            guard let number = row["kCGSSessionSecureInputPID"] as? Int,
+                  number != 0, let pid = pid_t(exactly: number) else { return nil }
+            return pid
+        }.first
+    }
+
     static func holderName() -> String? {
-        guard let pid = holderPID() else { return nil }
-        return NSRunningApplication(processIdentifier: pid)?.localizedName ?? "pid \(pid)"
+        holderPID().map { identifier in
+            NSRunningApplication(processIdentifier: identifier)?.localizedName ?? "pid \(identifier)"
+        }
     }
 }

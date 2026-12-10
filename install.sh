@@ -1,70 +1,56 @@
 #!/usr/bin/env bash
-#
-# Builds pFlow from source and installs it into /Applications.
-#
-# For local development. Released builds are signed and notarized; this one is
-# signed ad-hoc, which means macOS treats every rebuild as a new application and
-# forgets the permissions you granted the previous one. pFlow has a
-# "Reset and re-grant" button in Settings for that.
-
+# Local ad-hoc installation. Permission grants may need renewal after rebuilding.
 set -euo pipefail
 
-PROJECT="PFlow"
-APP_NAME="pFlow"
-BUILD_DIR="build"
-INSTALL_DIR="/Applications"
-CONFIGURATION="${CONFIGURATION:-Release}"
+configuration=${CONFIGURATION:-Release}
+product="build/Build/Products/$configuration/pFlow.app"
+target=/Applications/pFlow.app
 
-info() { printf "\033[1;34m==>\033[0m %s\n" "$1"; }
-fail() { printf "\033[1;31mError:\033[0m %s\n" "$1" >&2; exit 1; }
-
-# Prerequisites
-command -v xcodebuild >/dev/null 2>&1 || fail "Xcode is required. Install it from the App Store, then run: xcode-select --install"
-
-if ! command -v xcodegen >/dev/null 2>&1; then
-  if command -v brew >/dev/null 2>&1; then
-    info "Installing XcodeGen"
+require_tool() {
+    if ! command -v "$1" >/dev/null; then
+        printf 'Missing build tool: %s\n' "$1" >&2
+        exit 1
+    fi
+}
+require_tool xcodebuild
+if ! command -v xcodegen >/dev/null; then
+    require_tool brew
     brew install xcodegen
-  else
-    fail "XcodeGen is required. Install Homebrew from https://brew.sh, then run: brew install xcodegen"
-  fi
 fi
-
-info "Generating Xcode project"
 xcodegen generate
-
-info "Building $APP_NAME ($CONFIGURATION)"
-xcodebuild \
-  -project "$PROJECT.xcodeproj" \
-  -scheme "$PROJECT" \
-  -configuration "$CONFIGURATION" \
-  -destination 'platform=macOS' \
-  -derivedDataPath "$BUILD_DIR" \
-  build \
-  | grep -E "error:|warning:|BUILD" || true
-
-BUILT_APP="$BUILD_DIR/Build/Products/$CONFIGURATION/$APP_NAME.app"
-[ -d "$BUILT_APP" ] || fail "Build did not produce $BUILT_APP"
-
-if pgrep -f "$INSTALL_DIR/$APP_NAME.app/Contents/MacOS/$APP_NAME" >/dev/null 2>&1; then
-  info "Quitting the running copy"
-  killall "$APP_NAME" 2>/dev/null || true
-  sleep 1
+log=$(mktemp -t pflow-build.XXXXXX)
+staged=''
+cleanup() {
+    rm -f "$log"
+    if [[ -n "$staged" && -d "$staged" ]]; then rm -rf "$staged"; fi
+}
+trap cleanup EXIT
+if ! xcodebuild -scheme PFlow -project PFlow.xcodeproj -destination 'platform=macOS' \
+    -derivedDataPath build -configuration "$configuration" build >"$log" 2>&1; then
+    tail -40 "$log" >&2
+    exit 1
 fi
-
-info "Installing to $INSTALL_DIR/$APP_NAME.app"
-rm -rf "${INSTALL_DIR:?}/$APP_NAME.app"
-cp -R "$BUILT_APP" "$INSTALL_DIR/"
-
-
-
-info "Launching"
-open "$INSTALL_DIR/$APP_NAME.app"
-
-cat <<EOF
-
-$APP_NAME is installed and running. Look for the microphone in your menu bar.
-
-Grant the four permissions it asks for, then press the shortcut and start talking.
-The default is Cmd+Shift+D, and you can change it in Settings.
-EOF
+if [[ ! -d "$product" || ! -s "$product/Contents/Resources/rules.json" ]]; then
+    printf 'The built app or its US spelling resource is missing.\n' >&2
+    exit 1
+fi
+# Stage before replacing, so a failed build never removes the installed app.
+staged=$(mktemp -d /Applications/.pflow-local.XXXXXX)
+ditto "$product" "$staged/pFlow.app"
+if pgrep -x pFlow >/dev/null; then
+    osascript -e 'tell application "pFlow" to quit'
+    for attempt in {1..30}; do
+        if ! pgrep -x pFlow >/dev/null; then break; fi
+        sleep 0.1
+    done
+    if pgrep -x pFlow >/dev/null; then
+        rm -rf "$staged"
+        printf 'Quit pFlow before installing this build.\n' >&2
+        exit 1
+    fi
+fi
+rm -rf "$target"
+mv "$staged/pFlow.app" "$target"
+rmdir "$staged"
+open -a "$target"
+printf 'pFlow is ready. Grant permissions, then use Cmd+Shift+D to dictate.\n'

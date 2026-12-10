@@ -4,12 +4,30 @@ import SwiftUI
 @MainActor
 @Observable
 final class HUDModel {
-    static let waveformSampleCount = 32
+    private struct Meter {
+        var latest: Float = 0
+        var trail = Array<Float>(repeating: 0, count: HUDModel.waveformSampleCount)
 
+        mutating func push(_ sample: Float) {
+            latest = sample
+            trail = Array((trail + [sample]).suffix(HUDModel.waveformSampleCount))
+        }
+        mutating func reset() {
+            self = Meter()
+        }
+    }
+    private var meter = Meter()
+    nonisolated static let waveformSampleCount = 32
+    var level: Float {
+        get { meter.latest }
+        set { meter.latest = newValue }
+    }
+    var levels: [Float] {
+        get { meter.trail }
+        set { meter.trail = newValue }
+    }
     var phase: HUDPhase = .listening
-    var level: Float = 0
-    // Rolling window, oldest first: drawn as a scrolling waveform so the meter reads as a timeline rather than a single bouncing bar.
-    var levels: [Float] = Array(repeating: 0, count: HUDModel.waveformSampleCount)
+
     /// Display text only: the end of a long transcript. History keeps it all.
     var partial: String = ""
     /// Live words stopped early, for example; shown in the preview header.
@@ -45,4 +63,27 @@ final class HUDModel {
     /// The template formatting this take (or just turned on by voice): the capsule shows its name.
     var templateName: String?
     var onGrantAccessibility: (() -> Void)?
+
+    /// A new take starts with no words or status from the previous one.
+    func begin(device: String?, preview: Bool) {
+        self.device = device
+        livePreview = preview
+        clearTakeText()
+        phase = .listening
+        meter.reset()
+        let appearance = AppearanceSettings.shared
+        colorScheme = appearance.mode.colorScheme
+        waveformStyle = appearance.waveformStyle
+        palette = appearance.palette
+    }
+
+    func clearTakeText() {
+        (partial, copyOffer, liveNote, reason, templateName) = ("", nil, nil, nil, nil)
+        copied = false
+        needsAccessibility = false
+    }
+
+    func appendLevel(_ sample: Float) {
+        meter.push(sample)
+    }
 }

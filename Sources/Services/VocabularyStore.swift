@@ -7,10 +7,6 @@ struct DictionaryReplacement: Codable, Equatable, Identifiable {
     var replacement: String
 }
 
-/// The user's custom dictionary: names and words the transcriber should lean
-/// toward. Fed to the recognizer as contextual strings at the start of each
-/// dictation, never used to blindly replace text. Persisted as a small JSON
-/// array so it survives launches without pulling in a database.
 @MainActor
 @Observable
 final class VocabularyStore {
@@ -21,16 +17,14 @@ final class VocabularyStore {
     private(set) var replacements: [DictionaryReplacement]
     private let defaults: UserDefaults
 
+    private static func load<Value: Decodable>(_ type: Value.Type, key: String, defaults: UserDefaults) -> Value? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: Self.key),
-           let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            terms = decoded
-        } else {
-            terms = []
-        }
-        replacements = defaults.data(forKey: Self.replacementsKey)
-            .flatMap { try? JSONDecoder().decode([DictionaryReplacement].self, from: $0) } ?? []
+        terms = Self.load([String].self, key: Self.key, defaults: defaults) ?? []
+        replacements = Self.load([DictionaryReplacement].self, key: Self.replacementsKey, defaults: defaults) ?? []
     }
 
     // Whisper hints the requested Write spellings as well as learned words. The finished
@@ -66,29 +60,20 @@ final class VocabularyStore {
         persistReplacements()
     }
 
-    private func persistReplacements() {
-        guard let data = try? JSONEncoder().encode(replacements) else { return }
-        defaults.set(data, forKey: Self.replacementsKey)
+    private func store<Value: Encodable>(_ value: Value, key: String) {
+        if let bytes = try? JSONEncoder().encode(value) { defaults.set(bytes, forKey: key) }
     }
+    private func persistReplacements() { store(replacements, key: Self.replacementsKey) }
 
-    /// Adds a term, newest first. Ignores blanks and case-insensitive duplicates
-    /// so the list stays clean.
     func add(_ raw: String) {
-        let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty,
-              !terms.contains(where: { $0.caseInsensitiveCompare(term) == .orderedSame })
-        else { return }
-        terms.insert(term, at: 0)
-        persist()
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty || terms.contains(where: { $0.compare(value, options: .caseInsensitive) == .orderedSame }) { return }
+        terms = [value] + terms
+        store(terms, key: Self.key)
     }
 
     func remove(_ term: String) {
-        terms.removeAll { $0 == term }
-        persist()
-    }
-
-    private func persist() {
-        guard let data = try? JSONEncoder().encode(terms) else { return }
-        defaults.set(data, forKey: Self.key)
+        terms = terms.filter { $0 != term }
+        store(terms, key: Self.key)
     }
 }

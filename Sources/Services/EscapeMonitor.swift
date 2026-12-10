@@ -1,44 +1,32 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Observes only — Escape still reaches whatever app the user is in.
 @MainActor
 final class EscapeMonitor {
     var onEscape: (() -> Void)?
+    private var registrations: [Any] = []
+    private static weak var active: EscapeMonitor?
 
-    private var monitors: [Any] = []
+    private nonisolated static func inspect(_ event: NSEvent) {
+        if event.keyCode == UInt16(kVK_Escape) {
+            Task { @MainActor in active?.onEscape?() }
+        }
+    }
 
     func start() {
         stop()
-
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { event in
-            guard event.keyCode == UInt16(kVK_Escape) else { return }
-            Task { @MainActor in EscapeMonitor.deliver(event) }
-        }) {
-            monitors.append(global)
-        }
-
-        if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { event in
-            guard event.keyCode == UInt16(kVK_Escape) else { return event }
-            Task { @MainActor in EscapeMonitor.deliver(event) }
+        Self.active = self
+        let outside = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: Self.inspect)
+        let inside = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            Self.inspect(event)
             return event
-        }) {
-            monitors.append(local)
         }
-
-        EscapeMonitor.current = self
+        registrations = [outside, inside].compactMap { $0 }
     }
 
     func stop() {
-        for monitor in monitors { NSEvent.removeMonitor(monitor) }
-        monitors.removeAll()
-        if EscapeMonitor.current === self { EscapeMonitor.current = nil }
-    }
-
-    // The monitor closures are non-isolated, so route through a main-actor hop.
-    private static weak var current: EscapeMonitor?
-
-    private static func deliver(_ event: NSEvent) {
-        current?.onEscape?()
+        registrations.forEach(NSEvent.removeMonitor)
+        registrations = []
+        if Self.active === self { Self.active = nil }
     }
 }

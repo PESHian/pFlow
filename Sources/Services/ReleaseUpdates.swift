@@ -149,20 +149,68 @@ enum MacUpdateInstaller {
         try FileManager.default.copyItem(at: app, to: helper)
         try validate(helper, version)
     }
+    // The helper has no app run loop yet. Pump it until LaunchServices finishes.
+    private final class LaunchResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Result<Void, Error>?
+        func store(_ result: Result<Void, Error>) { lock.lock(); value = result; lock.unlock() }
+        func read() -> Result<Void, Error>? { lock.lock(); defer { lock.unlock() }; return value }
+    }
     static func launchAndVerify(_ app: URL) throws {
-        try run("/usr/bin/open", ["-n", app.path])
-        let deadline = Date().addingTimeInterval(10)
-        var launched: NSRunningApplication?
-        while launched == nil, Date() < deadline {
-            launched = NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow").first { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == app.resolvingSymlinksInPath() }
-            if launched == nil { Thread.sleep(forTimeInterval: 0.1) }
+        let result = LaunchResult()
+        Task { @MainActor in
+            do { try await openCheckedApplication(app); result.store(.success(())) }
+            catch { result.store(.failure(error)) }
         }
-        guard let launched else { throw UpdateError.failed }
-        let stable = Date().addingTimeInterval(2)
-        while Date() < stable {
-            guard kill(launched.processIdentifier, 0) == 0 else { throw UpdateError.failed }
-            Thread.sleep(forTimeInterval: 0.1)
+        let deadline = Date().addingTimeInterval(13)
+        while result.read() == nil && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
+        guard let completed = result.read() else { throw UpdateError.failed }
+        try completed.get()
+    }
+
+    @MainActor static func openCheckedApplication(_ app: URL, retiringPID: Int32? = nil) async throws {
+        _ = try executable(app)
+        let checkedURL = app.standardizedFileURL.resolvingSymlinksInPath()
+        let options = NSWorkspace.OpenConfiguration()
+        options.createsNewApplicationInstance = true
+        if let retiringPID {
+            options.activates = false
+            options.arguments = ["--pflow-restart-parent", String(retiringPID)]
+        }
+        let pending = ApplicationLaunchDeadline<NSRunningApplication>(timeout: .seconds(10)) { copy in
+            retireFailedLaunch(copy)
+        }
+        let launched = try await pending.wait { reply in
+            NSWorkspace.shared.openApplication(at: checkedURL, configuration: options) { application, error in
+                if let error { reply(.failure(error)) }
+                else if let application { reply(.success(application)) }
+                else { reply(.failure(UpdateError.failed)) }
+            }
+        }
+        guard launched.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              launched.bundleURL?.standardizedFileURL.resolvingSymlinksInPath() == checkedURL else {
+            retireFailedLaunch(launched)
+            throw UpdateError.failed
+        }
+        // Keep this exact PID alive through startup before committing the handoff.
+        do {
+            for _ in 0..<20 {
+                guard !launched.isTerminated, kill(launched.processIdentifier, 0) == 0 else { throw UpdateError.failed }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard !launched.isTerminated else { throw UpdateError.failed }
+        } catch {
+            retireFailedLaunch(launched)
+            throw error
+        }
+    }
+
+    @MainActor private static func retireFailedLaunch(_ copy: NSRunningApplication) {
+        guard copy.processIdentifier != ProcessInfo.processInfo.processIdentifier, !copy.isTerminated else { return }
+        // A failed handoff must leave only the original app accepting the shortcut.
+        if !copy.forceTerminate() { _ = copy.terminate() }
     }
     // The previous application is retained, including when launch fails.
     static func replace(source: URL, destination: URL, launch: () throws -> Void) throws {
@@ -208,10 +256,31 @@ enum MacUpdateInstaller {
             try? fm.removeItem(at: plan.source.deletingLastPathComponent())
             return 0
         } catch {
-            if let destination = restart, !NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow").contains(where: { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == destination }) { try? run("/usr/bin/open", ["-n", destination.path]) }
+            if let destination = restart, !NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow").contains(where: { $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == destination }) { try? launchAndVerify(destination) }
             try? Data("Update failed. The previous application was kept.".utf8).write(to: job.appendingPathComponent("result"), options: .atomic)
             return 1
         }
+    }
+}
+
+enum MacUpdateNotice {
+    // A job becomes successful only after the new process survives its launch
+    // check. The claim directory makes the notice once-only across processes.
+    static func take(version: String, app: URL, jobs: URL = MacUpdateInstaller.jobsFolder) -> Bool {
+        let fm = FileManager.default
+        for job in (try? fm.contentsOfDirectory(at: jobs, includingPropertiesForKeys: nil)) ?? [] {
+            guard UUID(uuidString: job.lastPathComponent) != nil,
+                  (try? String(contentsOf: job.appendingPathComponent("result"), encoding: .utf8)) == "installed",
+                  let data = try? Data(contentsOf: job.appendingPathComponent("plan.json")),
+                  let plan = try? JSONDecoder().decode(MacUpdatePlan.self, from: data),
+                  plan.version == version,
+                  plan.destination.resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path else { continue }
+            do {
+                try fm.createDirectory(at: job.appendingPathComponent("notice-shown"), withIntermediateDirectories: false)
+                return true
+            } catch { continue }
+        }
+        return false
     }
 }
 

@@ -105,7 +105,7 @@ struct SettingsLayoutTests {
                         for (size, text) in Self.textSizes {
                             let shot = (look == "light" || look == "dark") && size == "normal" && mode == .typeInApp
                                 ? "section-\(section.name.lowercased().replacingOccurrences(of: " ", with: "-"))-\(Int(width))-\(look)" : nil
-                            let fit = try fit(ScrollView { section.view.padding(Theme.s5) }, width: width, look: name, text: text, shot: shot)
+                            let fit = try fit(ScrollView { section.view.padding(Theme.pageInset) }, width: width, look: name, text: text, shot: shot)
                             #expect(!fit.clipped, "\(section.name) (\(mode.rawValue)) at \(Int(width)) \(look) \(size): \(fit.detail)")
                         }
                     }
@@ -131,7 +131,7 @@ struct SettingsLayoutTests {
                 for (look, name) in Self.looks {
                     for (size, text) in Self.textSizes {
                         let shot = size == "normal" ? "shortcut-\(state)-\(Int(width))-\(look)" : nil
-                        let fit = try fit(ScrollView { section.view.padding(Theme.s5) }, width: width, look: name, text: text, shot: shot)
+                        let fit = try fit(ScrollView { section.view.padding(Theme.pageInset) }, width: width, look: name, text: text, shot: shot)
                         #expect(!fit.clipped, "Shortcut (\(state)) at \(Int(width)) \(look) \(size): \(fit.detail)")
                     }
                 }
@@ -148,7 +148,7 @@ struct SettingsLayoutTests {
                 for (look, name) in Self.looks {
                     for (size, text) in Self.textSizes {
                         let shot = size == "normal" ? "troubleshooting-\(state)-\(Int(width))-\(look)" : nil
-                        let fit = try fit(ScrollView { section.view.padding(Theme.s5) }, width: width, look: name, text: text, shot: shot)
+                        let fit = try fit(ScrollView { section.view.padding(Theme.pageInset) }, width: width, look: name, text: text, shot: shot)
                         #expect(!fit.clipped, "Troubleshooting (\(state)) at \(Int(width)) \(look) \(size): \(fit.detail)")
                     }
                 }

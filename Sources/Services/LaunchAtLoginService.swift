@@ -15,9 +15,15 @@ final class LaunchAtLoginService {
     }
 
     func refresh() {
-        isEnabled = SMAppService.mainApp.status == .enabled
-        let status = isEnabled ? "enabled" : (needsApproval ? "requires approval" : "disabled")
-        NSLog("pFlow: launch-at-login status: \(status)")
+        let current = SMAppService.mainApp.status
+        isEnabled = current == .enabled
+        let label: String
+        switch current {
+        case .enabled: label = "enabled"
+        case .requiresApproval: label = "requires approval"
+        default: label = "disabled"
+        }
+        NSLog("pFlow: launch-at-login status: \(label)")
     }
 
     static let carryOverKey = "pflow.loginCarryOver.v1"
@@ -62,16 +68,15 @@ final class LaunchAtLoginService {
     }
 
     func set(_ enabled: Bool) {
+        let service = SMAppService.mainApp
         do {
-            if enabled {
-                if SMAppService.mainApp.status != .enabled {
-                    try SMAppService.mainApp.register()
-                }
-            } else {
-                try SMAppService.mainApp.unregister()
+            switch (enabled, service.status) {
+            case (true, .enabled): break
+            case (true, _): try service.register()
+            case (false, _): try service.unregister()
             }
         } catch {
-            NSLog("pFlow: launch-at-login toggle failed: \(error.localizedDescription)")
+            NSLog("pFlow: the log in startup setting could not be changed")
         }
         refresh()
     }

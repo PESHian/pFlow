@@ -52,8 +52,7 @@ def preflight(env):
             raise ValueError('Set all three valid notary API-key settings')
         notary = ['--key', key, '--key-id', key_id, '--issuer', issuer]
     else:
-        profile = env.get('PFLOW_NOTARY_PROFILE', 'pflow-notary')
-        notary = ['--keychain-profile', profile] + (['--keychain', keychain] if keychain else [])
+        raise ValueError('Set all three valid notary API-key settings')
     run('xcrun', 'notarytool', 'history', *notary, '--output-format', 'json')
     return team, identity, keychain, notary
 

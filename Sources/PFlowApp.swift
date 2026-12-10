@@ -1,8 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Under the test harness, run a bare idle app so the full stack never boots —
-/// unit tests bring their own isolated model containers.
+/// Tests supply their own services; this entry point only hosts their run loop.
 @main
 enum PFlowMain {
     @MainActor
@@ -30,9 +29,8 @@ enum PFlowMain {
         }
         #endif
         if RuntimeMode.isTesting {
-            let app = NSApplication.shared
-            app.setActivationPolicy(.prohibited)
-            app.run()
+            NSApplication.shared.setActivationPolicy(.prohibited)
+            NSApplication.shared.run()
         } else {
             do { try LegacyIdentity.run() }
             catch {
@@ -54,7 +52,7 @@ struct PFlowApp: App {
     private var isRecording: Bool { app.coordinator.state != .idle }
 
     var body: some Scene {
-        MenuBarExtra(isInserted: $app.showInMenuBar) {
+        MenuBarExtra(isInserted: $app.menuIconOn) {
             Toggle(MenuBarMenu.launchAtLogin, isOn: Binding(
                 get: { app.launchAtLogin.isEnabled },
                 set: { app.launchAtLogin.set($0) }
@@ -119,6 +117,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !app.permissions.allGranted {
             app.openOnboarding()
         }
+        Task { @MainActor in
+            // The helper records success after checking this process stayed up.
+            for _ in 0..<80 {
+                if MacUpdateNotice.take(version: MacUpdates.current, app: Bundle.main.bundleURL) {
+                    app.openMain(page: .settings)
+                    NSApp.activate(ignoringOtherApps: true)
+                    let notice = NSAlert()
+                    notice.messageText = "Updated to pFlow \(MacUpdates.current)"
+                    notice.informativeText = "Your update is ready. Your settings and words are still here."
+                    notice.addButton(withTitle: "OK")
+                    notice.runModal()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -126,8 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppState.shared.launchAtLogin.refresh()
     }
 
-    /// PFlow has no default window, so opening it from the Dock or Finder would
-    /// otherwise look like nothing happened.
+    /// Finder and Dock reopen requests show the appropriate pFlow window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         AppState.shared.presentMainWindow()
         return true
@@ -138,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         InputMethodLink.shared.end()
     }
 
-    /// PFlow is a background dictation tool — closing a window must not quit it.
+    // Settings may close while the shortcut listener stays available.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }

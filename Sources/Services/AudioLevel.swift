@@ -14,30 +14,20 @@ enum AudioLevel {
     }
 
     static func normalized(from buffer: AVAudioPCMBuffer) -> Float {
-        guard let channelData = buffer.floatChannelData else { return 0 }
-        let frames = Int(buffer.frameLength)
-        guard frames > 0 else { return 0 }
-
-        let samples = channelData[0]
-        var sumSquares: Float = 0
-        for i in 0..<frames {
-            let sample = samples[i]
-            sumSquares += sample * sample
-        }
-        let rms = (sumSquares / Float(frames)).squareRoot()
-        return normalized(rms: rms)
+        let count = Int(buffer.frameLength)
+        if count == 0 { return 0 }
+        guard let first = buffer.floatChannelData?.pointee else { return 0 }
+        let samples = UnsafeBufferPointer(start: first, count: count)
+        let energy = samples.reduce(Float.zero) { total, value in total + value * value }
+        return normalized(rms: sqrt(energy / Float(count)))
     }
 
     /// Keep headroom through digital full scale. Capping at -10 dB flattens
     /// louder microphone input into identical full-height bars. A gentle curve
     /// keeps room noise low while preserving differences between syllables.
     static func normalized(rms: Float) -> Float {
-        let clampedRms = max(rms, 1e-7)
-        let db = 20 * log10(clampedRms)
-        let floor: Float = -45
-        let ceiling: Float = 0
-        let clamped = max(floor, min(ceiling, db))
-        let linear = (clamped - floor) / (ceiling - floor)
-        return pow(linear, 1.5)
+        guard rms > pow(10, -45.0 / 20) else { return 0 }
+        guard rms < 1 else { return 1 }
+        return pow(max(0, 1 + log10(rms) / 2.25), 1.5)
     }
 }

@@ -181,14 +181,10 @@ final class ActivationKeyMonitor {
         stop()
         started = true
 
-        // Global monitors observe other apps; local ones cover pFlow's own windows.
-        addGlobal(matching: .flagsChanged) { [weak self] event in self?.flagsChanged(event) }
-        addGlobal(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
-            self?.combination(event)
-        }
-        addLocal(matching: .flagsChanged) { [weak self] event in self?.flagsChanged(event) }
-        addLocal(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
-            self?.combination(event)
+        // Install the same two subscriptions for events outside and inside pFlow.
+        for local in [false, true] {
+            observe(.flagsChanged, locally: local) { [weak self] in self?.flagsChanged($0) }
+            observe([.keyDown, .leftMouseDown, .rightMouseDown], locally: local) { [weak self] in self?.combination($0) }
         }
         syncTap()
     }
@@ -208,21 +204,18 @@ final class ActivationKeyMonitor {
         if key.isModifier { modifierChanged(event) }
     }
 
-    private func addGlobal(matching mask: NSEvent.EventTypeMask, handler: @escaping (NSEvent) -> Void) {
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { event in
-            Task { @MainActor in handler(event) }
-        }) {
-            monitors.append(monitor)
+    private func observe(_ events: NSEvent.EventTypeMask, locally: Bool, action: @escaping (NSEvent) -> Void) {
+        let deliver: (NSEvent) -> Void = { event in Task { @MainActor in action(event) } }
+        let subscription: Any?
+        if locally {
+            subscription = NSEvent.addLocalMonitorForEvents(matching: events) { event in
+                deliver(event)
+                return event
+            }
+        } else {
+            subscription = NSEvent.addGlobalMonitorForEvents(matching: events, handler: deliver)
         }
-    }
-
-    private func addLocal(matching mask: NSEvent.EventTypeMask, handler: @escaping (NSEvent) -> Void) {
-        if let monitor = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { event in
-            Task { @MainActor in handler(event) }
-            return event
-        }) {
-            monitors.append(monitor)
-        }
+        if let subscription { monitors.append(subscription) }
     }
 
     // MARK: A key that is not a modifier
@@ -313,7 +306,7 @@ final class KeyTap: @unchecked Sendable {
         guard let port = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
                                            eventsOfInterest: mask, callback: callback,
                                            userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
-            if !loggedFailure { NSLog("pFlow: could not create the activation key event tap; is Accessibility granted?") }
+            if !loggedFailure { NSLog("pFlow: key monitoring is unavailable; check Accessibility access") }
             loggedFailure = true
             return false
         }

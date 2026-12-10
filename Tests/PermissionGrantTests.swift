@@ -157,7 +157,7 @@ struct PermissionGrantTests {
 
     @Test func eachMicrophoneAndSpeechPressDoesOneThing() async {
         let permissions = PermissionsManager()
-        for status in [PermissionsManager.Status.notDetermined, .denied, .granted] {
+        for status in [PermissionsManager.Consent.notDetermined, .denied, .granted] {
             var prompts = 0, opens = 0
             permissions.microphone = status
             permissions.speech = status

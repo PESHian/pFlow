@@ -58,7 +58,7 @@ struct SettingsLooksTests {
     /// each one in turn changes pixels in its own third of the control, and
     /// the control fits the Settings column.
     @Test func liveTextShowsAllThreeChoicesWithoutOpeningAMenu() throws {
-        let width = MainWindowView.minimumSize.width - 2 * Theme.s5 - 2 * Theme.s4
+        let width = MainWindowView.minimumSize.width - 2 * Theme.pageInset - 2 * Theme.cardInset
         func controls(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + controls($0) } }
         var reps: [NSBitmapImageRep] = []
         for mode in LiveTextMode.allCases {
@@ -90,7 +90,7 @@ struct SettingsLooksTests {
         model.whisperError = nil
         var heights: [String: CGFloat] = [:]
         for section in SettingsContent(model: model).sections {
-            let view = NSHostingView(rootView: section.view.frame(width: MainWindowView.minimumSize.width - 2 * Theme.s5))
+            let view = NSHostingView(rootView: section.view.frame(width: MainWindowView.minimumSize.width - 2 * Theme.pageInset))
             heights[section.name] = view.fittingSize.height
         }
         return heights
@@ -134,7 +134,7 @@ struct SettingsLooksTests {
                 let section = SettingsContent(model: model).sections.first { $0.name == "Speech recognition" }!
                 for (look, appearance) in Self.looks where !look.contains("contrast") {
                     for width in [MainWindowView.minimumSize.width, 760] {
-                        let rep = try render(section.view.padding(Theme.s5).background(PeshBackdrop()), width: width, look: appearance)
+                        let rep = try render(section.view.padding(Theme.pageInset).background(PeshBackdrop()), width: width, look: appearance)
                         try rep.representation(using: .png, properties: [:])?
                             .write(to: folder.appending(path: "download-\(name)-\(Int(width))-\(look).png"))
                     }
@@ -160,31 +160,30 @@ struct SettingsLooksTests {
         #expect(names.firstIndex(of: "Live text") == shortcut + 1)
     }
 
+    @Test func iconHintsDescribeTheNextActionInEveryState() {
+        for dock in [false, true] {
+            for menu in [false, true] {
+                let dockHint = SettingsContent.iconHint(dock: true, showInDock: dock, showInMenuBar: menu)
+                let menuHint = SettingsContent.iconHint(dock: false, showInDock: dock, showInMenuBar: menu)
+                let hidden = !dock && !menu ? "Both icons are hidden. " : ""
+                #expect(dockHint == (!dock ? hidden + "Turn on to show the Dock icon." : menu
+                    ? "Turn off to hide the Dock icon and use the menu bar."
+                    : "Turn off to hide both icons. Use Spotlight to reopen pFlow."))
+                #expect(menuHint == (!menu ? hidden + "Turn on to show the menu bar icon." : dock
+                    ? "Turn off to hide the menu bar icon and use the Dock."
+                    : "Turn off to hide both icons. Use Spotlight to reopen pFlow."))
+            }
+        }
+    }
+
     @Test(.enabled(if: shots != nil)) func renderSettingsLooks() throws {
         let folder = URL(fileURLWithPath: Self.shots!)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for (look, name) in Self.looks {
             for width in [CGFloat(420), 760] {
                 for mode in LiveTextMode.allCases {
-                    let content = VStack(alignment: .leading, spacing: Theme.s5) {
-                        VStack(alignment: .leading, spacing: Theme.s3) {
-                            SectionLabel("Live text")
-                            Card { LiveTextPicker(mode: .constant(mode), engine: mode == .typeInApp ? .whisper : .apple) }
-                        }
-                        VStack(alignment: .leading, spacing: Theme.s3) {
-                            SectionLabel("General")
-                            Card(padding: Theme.s2) {
-                                VStack(spacing: 0) {
-                                    SettingsToggleRow(title: "Launch at login", subtitle: "Start pFlow automatically when you log in.", isOn: .constant(true))
-                                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                                    SettingsToggleRow(title: "Show in Dock", subtitle: "Turn off to run from the menu bar only.", isOn: .constant(false))
-                                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                                    SettingsToggleRow(title: "Clean up transcripts", subtitle: "Requires Apple Intelligence, enabled in System Settings.", isOn: .constant(true))
-                                        .disabled(true)
-                                }
-                            }
-                        }
-                    }.padding(Theme.s5).background(PeshBackdrop())
+                    let model = SettingsLayoutTests.fixture(mode: mode, engine: mode == .typeInApp ? .whisper : .apple)
+                    let content = SettingsContent(model: model).padding(Theme.pageInset).background(PeshBackdrop())
                     let rep = try render(content, width: width, look: name)
                     try rep.representation(using: .png, properties: [:])?
                         .write(to: folder.appending(path: "settings-\(Int(width))-\(mode.rawValue)-\(look).png"))
