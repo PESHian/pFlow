@@ -31,7 +31,7 @@ internal static class InputComposition
         uint thread = Native.GetWindowThreadProcessId(control, out _);
         bool shown = false;
         EnumThreadWindows(thread, (window, _) => {
-            if (IsWindowVisible(window) && LiveTextField.ClassName(window) == "MSCTFIME Composition") { shown = true; return false; }
+            if (IsWindowVisible(window) && WindowCheck.ClassName(window) == "MSCTFIME Composition") { shown = true; return false; }
             return true;
         }, IntPtr.Zero);
         return shown;

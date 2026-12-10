@@ -49,11 +49,7 @@ internal sealed class LiveTextField : ILiveTextField
         IntPtr control = FocusedControl(window);
         return $"focus={BaseClass(control)}/{ClassName(control)} element={element.Current.ClassName} sameWindow={element.Current.NativeWindowHandle == control.ToInt32()}";
     }
-    internal static string ClassName(IntPtr control)
-    {
-        var name = new System.Text.StringBuilder(256);
-        return GetClassName(control, name, name.Capacity) > 0 ? name.ToString() : "";
-    }
+    internal static string ClassName(IntPtr control) => WindowCheck.ClassName(control);
 
     public LiveFieldState State()
     {
@@ -128,49 +124,10 @@ internal sealed class LiveTextField : ILiveTextField
         return start >= 0 && end >= start ? new TextSpan(start, end - start) : null;
     }
 
-    internal static IntPtr FocusedControl(IntPtr window)
-    {
-        uint thread = GetWindowThreadProcessId(window, out _);
-        var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
-        return thread != 0 && GetGUIThreadInfo(thread, ref info) ? info.Focus : IntPtr.Zero;
-    }
-
-    /// The control's own class even when an app subclasses it. WinForms
-    /// registers its own copies, named WindowsForms10.Edit.app.0.… and
-    /// WindowsForms10.RichEdit50W.app.0.…, around the system controls.
-    internal static string BaseClass(IntPtr control)
-    {
-        var name = new System.Text.StringBuilder(256);
-        string kind = RealGetWindowClass(control, name, (uint)name.Capacity) > 0 ? name.ToString() : "";
-        var parts = kind.Split('.');
-        return parts.Length > 3 && parts[0].StartsWith("WindowsForms", StringComparison.Ordinal) && parts[2] == "app" ? parts[1] : kind;
-    }
-
-    /// An app running as administrator is above pFlow: Windows blocks writes
-    /// into it (UIPI), so it is never typed into. Unknown counts as above.
-    internal static bool TargetAboveUs(uint process) => Integrity(0) is not int ours || Integrity(process) is not int theirs || theirs > ours;
-
-    /// A process's integrity level (0x2000 medium, 0x3000 high), or null when
-    /// it cannot be read. 0 means pFlow itself.
-    internal static int? Integrity(uint process)
-    {
-        IntPtr handle = process == 0 ? GetCurrentProcess() : OpenProcess(0x1000, false, process);
-        if (handle == IntPtr.Zero) return null;
-        try {
-            if (!OpenProcessToken(handle, 0x0008, out var token)) return null;
-            try {
-                GetTokenInformation(token, 25, IntPtr.Zero, 0, out int size);
-                if (size <= 0) return null;
-                IntPtr buffer = Marshal.AllocHGlobal(size);
-                try {
-                    if (!GetTokenInformation(token, 25, buffer, size, out _)) return null;
-                    IntPtr sid = Marshal.ReadIntPtr(buffer);
-                    int count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
-                    return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1)));
-                } finally { Marshal.FreeHGlobal(buffer); }
-            } finally { CloseHandle(token); }
-        } finally { if (process != 0) CloseHandle(handle); }
-    }
+    internal static IntPtr FocusedControl(IntPtr window) => WindowCheck.FocusedControl(window);
+    internal static string BaseClass(IntPtr control) => WindowCheck.BaseClass(control);
+    internal static bool TargetAboveUs(uint process) => WindowCheck.TargetAboveUs(process);
+    internal static int? Integrity(uint process) => WindowCheck.Integrity(process);
 
     [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo { public int Size; public uint Flags; public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret; public Native.WindowBounds CaretBounds; }
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);

@@ -13,6 +13,7 @@ public static class ClipboardReturn
     /// How often a deferred restore asks the app (each ask may wait up to AskWaitMs on the UI thread).
     public const long AskEveryMs = 500;
     public const uint AskWaitMs = 100;
+    public const uint AnswerMs = 2000;
     public static Plan After(bool keepCopy, bool appMayStillRead) => keepCopy ? Plan.KeepWords : appMayStillRead ? Plan.WhenAppAnswers : Plan.Now;
 }
 

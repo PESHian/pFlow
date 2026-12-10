@@ -42,8 +42,7 @@ internal sealed class WeakField
     internal string Describe() => Kind + " role=" + role + " state=0x" + state.ToString("x");
 
     /// The app still answers messages within half a second.
-    internal static bool Responding(IntPtr window, uint wait = WaitMs) =>
-        window != IntPtr.Zero && SendMessageTimeout(window, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, wait, out _) != IntPtr.Zero;
+    internal static bool Responding(IntPtr window, uint wait = WaitMs) => WindowCheck.Responding(window, wait);
     internal bool Responding(uint wait) => Responding(control, wait);
     /// The app's control still exists (a closed app cannot read the clipboard any more).
     internal bool Exists => Native.IsWindow(control);

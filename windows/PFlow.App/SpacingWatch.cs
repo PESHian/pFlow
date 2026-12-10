@@ -1,0 +1,83 @@
+namespace PFlow.Windows;
+
+internal sealed class SpacingWatch : IDisposable
+{
+    const int WM_QUIT = 0x0012;
+    readonly Action<uint, bool, bool, bool> onKey;
+    readonly Action onClick;
+    readonly Func<Native.HookKey, bool>? activationKey;
+    readonly Native.HookProc keyboardCallback, mouseCallback;
+    readonly ManualResetEventSlim ready = new();
+    IntPtr keyboard, mouse;
+    uint threadId;
+    volatile bool ended;
+
+    internal SpacingWatch(Action<uint, bool, bool, bool> onKey, Action onClick, Func<Native.HookKey, bool>? activationKey = null)
+    {
+        this.onKey = onKey;
+        this.onClick = onClick;
+        this.activationKey = activationKey;
+        keyboardCallback = OnKey;
+        mouseCallback = OnMouse;
+    }
+
+    internal void Start()
+    {
+        var thread = new Thread(Run) { IsBackground = true, Name = "pFlow spacing watch" };
+        thread.Start();
+        ready.Wait(500);
+    }
+
+    void Run()
+    {
+        threadId = GetCurrentThreadId();
+        keyboard = Native.SetWindowsHookEx(13, keyboardCallback, Native.GetModuleHandle(null), 0);
+        mouse = Native.SetWindowsHookEx(14, mouseCallback, Native.GetModuleHandle(null), 0);
+        ready.Set();
+        try {
+            while (keyboard != IntPtr.Zero && mouse != IntPtr.Zero && GetMessage(out var message, IntPtr.Zero, 0, 0) > 0)
+                DispatchMessage(ref message);
+        } finally {
+            if (keyboard != IntPtr.Zero) Native.UnhookWindowsHookEx(keyboard);
+            if (mouse != IntPtr.Zero) Native.UnhookWindowsHookEx(mouse);
+            keyboard = mouse = IntPtr.Zero;
+            ended = true;
+        }
+    }
+
+    IntPtr OnKey(int code, IntPtr wp, IntPtr lp)
+    {
+        if (code >= 0) {
+            var key = Marshal.PtrToStructure<Native.HookKey>(lp);
+            bool own = key.Extra == Native.OwnInputTag;
+            bool activation = activationKey?.Invoke(key) == true;
+            if (PersonInput.Counts((int)wp.ToInt64(), own, activation)) {
+                bool ctrl = Down(0xA2) || Down(0xA3) || Down(0x11);
+                bool alt = Down(0xA4) || Down(0xA5) || Down(0x12);
+                bool win = Down(0x5B) || Down(0x5C);
+                onKey(key.Vk, ctrl, alt, win);
+            }
+        }
+        return Native.CallNextHookEx(keyboard, code, wp, lp);
+    }
+
+    IntPtr OnMouse(int code, IntPtr wp, IntPtr lp)
+    {
+        if (code >= 0 && PersonInput.Counts((int)wp.ToInt64(), false, false))
+            onClick();
+        return Native.CallNextHookEx(mouse, code, wp, lp);
+    }
+
+    static bool Down(int vk) => (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
+
+    public void Dispose()
+    {
+        if (threadId != 0 && !ended) PostThreadMessage(threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    [StructLayout(LayoutKind.Sequential)] struct Msg { public IntPtr Window; public uint Id; public IntPtr WParam, LParam; public uint Time; public int X, Y; }
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern int GetMessage(out Msg message, IntPtr window, uint min, uint max);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref Msg message);
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint message, IntPtr wp, IntPtr lp);
+}

@@ -3,13 +3,6 @@ using System.Text;
 
 namespace PFlow.Core;
 
-/// A range in a text field, in UTF-16 code units, the unit .NET strings, UI
-/// Automation text and Win32 edit controls use.
-public readonly record struct TextSpan(int Start, int Length)
-{
-    public int End => Start + Length;
-}
-
 /// What a live-typing take sees in the destination at one moment. Same shape
 /// as the Mac app (`LiveFieldState`) and the shared fixtures in
 /// `fixtures/live-text/inline-ownership`.
