@@ -88,7 +88,7 @@ internal sealed partial class Program : Application
             if (store.Preferences.FitActivationKey(KeyboardLayouts.HasAltGr()))
                 try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             keyboard = new KeyboardHook(OnTrigger, store.Preferences.ActivationKey) { Enabled = store.Preferences.Enabled };
-            spacingWatch = new SpacingWatch((vk, ctrl, alt, win) => caretSpacing.OnKeyDown(vk, ctrl, alt, win), () => caretSpacing.OnClick(), keyboard.IsActivationKey);
+            spacingWatch = new SpacingWatch((vk, ctrl, alt, win, typed) => caretSpacing.OnKeyDown(vk, ctrl, alt, win, typed), () => caretSpacing.OnClick(), keyboard.IsActivationKey);
             foreach (var floating in new Window[] { capsule, preview, prompt }) floating.SourceInitialized += (sender, _) => {
                 var w = (Window)sender!;
                 IntPtr h = new WindowInteropHelper(w).Handle;

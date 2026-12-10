@@ -181,7 +181,7 @@ internal static partial class Program
                 await ClearDoc(chromeWindow);
                 typedSpacing.OnWindowChanged(chromeWindow.ToInt64());
                 DocsText("Hi Sam,"); await Task.Delay(300);
-                typedSpacing.OnKeyDown(0xBC, false, false, false);
+                typedSpacing.OnKeyDown(0xBC, false, false, false, ',');
                 LogBufferKinds("after-typed-comma");
                 await DocsClipboard(marker);
                 var target = InsertionTarget.Capture();

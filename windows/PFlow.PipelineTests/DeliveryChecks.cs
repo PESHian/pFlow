@@ -70,26 +70,36 @@ internal static class DeliveryChecks
             // Typed "Hi Sam," then dictated take into empty readable Docs box: spaced after comma.
             var typedSpacing = new CaretSpacing();
             typedSpacing.OnWindowChanged(500);
-            typedSpacing.OnKeyDown(0x48, false, false, false);
-            typedSpacing.OnKeyDown(0xBC, false, false, false); // comma
+            typedSpacing.OnKeyDown(0x48, false, false, false, 'H');
+            typedSpacing.OnKeyDown(0xBC, false, false, false, ',');
             var pTyped = await pipeline.Shape("please check.", root, (_, _) => {}, default);
             var lTyped = new ClipboardLease(); ClipboardLease.NextReady = lTyped;
             await pipeline.Deliver(pTyped, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: typedSpacing);
             Check("Hi Sam," + lTyped.LastPutText == "Hi Sam, please check. ", "typed Hi Sam, then take in Docs is spaced");
 
-            // Lying 16-char Docs buffer through full DeliverTake: two takes spaced, window marked, click + take spaced.
+            // Lying 16-char Docs buffer through full DeliverTake: two takes spaced, and Ctrl+Tab to Gmail carries nothing over.
             var lyingSpacing = new CaretSpacing();
             var lying16 = new FieldState(500, 100, "", "unrelated text  ", 16, 0);
             var lm1 = new ClipboardLease(); ClipboardLease.NextReady = lm1;
             await pipeline.Deliver(payload1, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = lying16 }, IntPtr.Zero, (_, _) => {}, default, spacing: lyingSpacing);
             var lm2 = new ClipboardLease(); ClipboardLease.NextReady = lm2;
             await pipeline.Deliver(payload2, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = lying16 }, IntPtr.Zero, (_, _) => {}, default, spacing: lyingSpacing);
-            Check(lm1.LastPutText + lm2.LastPutText == "Harbor lights. Boats are in. " && lyingSpacing.ReadsMismatched(500), "lying 16-char Docs box spaces two takes and marks window");
+            Check(lm1.LastPutText + lm2.LastPutText == "Harbor lights. Boats are in.", "lying 16-char Docs box spaces two takes with one space");
+            lyingSpacing.OnKeyDown(0x09, true, false, false, null); // Ctrl+Tab to Gmail tab in same window
             lyingSpacing.OnClick();
-            var p3 = await pipeline.Shape("Rain is coming.", root, (_, _) => {}, default);
+            var p3 = await pipeline.Shape("for the help.", root, (_, _) => {}, default);
             var lm3 = new ClipboardLease(); ClipboardLease.NextReady = lm3;
-            await pipeline.Deliver(p3, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = new FieldState(500, 100, "", "unrelated buffer", 16, 0) }, IntPtr.Zero, (_, _) => {}, default, spacing: lyingSpacing);
-            Check(lm1.LastPutText + lm2.LastPutText + lm3.LastPutText == "Harbor lights. Boats are in. Rain is coming. ", "after mark, click and take still spaced by sentence-end space");
+            await pipeline.Deliver(p3, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = new FieldState(500, 100, "compose", "Thanks", 6, 0) }, IntPtr.Zero, (_, _) => {}, default, spacing: lyingSpacing);
+            Check("Thanks" + lm3.LastPutText == "Thanks for the help.", "switching to Gmail tab in same Chrome window uses truthful read");
+
+            // Typed "Call Sam (" in truthful Notepad-like box through full DeliverTake: no space after "(".
+            var parenSpacing = new CaretSpacing();
+            parenSpacing.OnWindowChanged(500);
+            parenSpacing.OnKeyDown(0x39, false, false, false, '(');
+            var pParen = await pipeline.Shape("after lunch).", root, (_, _) => {}, default);
+            var lParen = new ClipboardLease(); ClipboardLease.NextReady = lParen;
+            await pipeline.Deliver(pParen, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = new FieldState(500, 100, "edit", "Call Sam (", 10, 0) }, IntPtr.Zero, (_, _) => {}, default, spacing: parenSpacing);
+            Check("Call Sam (" + lParen.LastPutText == "Call Sam (after lunch).", "typed '(' in truthful box adds no space through DeliverTake");
         }
 
         // 2. CopyDictationToClipboard keeps unpadded words on clipboard.

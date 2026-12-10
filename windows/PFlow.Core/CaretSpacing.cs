@@ -3,7 +3,8 @@ namespace PFlow.Core;
 public enum BeforeCaret
 {
     Unknown,
-    NeedsGap,
+    Gap,
+    NoGapAfter,
     Space,
     LineBreak
 }
@@ -11,22 +12,10 @@ public enum BeforeCaret
 public sealed class CaretSpacing
 {
     readonly object sync = new();
-    readonly HashSet<long> mismatchedWindows = [];
     long lastWindow;
     BeforeCaret state = BeforeCaret.Unknown;
 
     public BeforeCaret State { get { lock (sync) return state; } }
-
-    public bool ReadsMismatched(long window)
-    {
-        lock (sync) return window != 0 && mismatchedWindows.Contains(window);
-    }
-
-    public void MarkReadsMismatched(long window)
-    {
-        if (window == 0) return;
-        lock (sync) mismatchedWindows.Add(window);
-    }
 
     public void OnWindowChanged(long window)
     {
@@ -50,14 +39,26 @@ public sealed class CaretSpacing
         return false;
     }
 
-    public void OnKeyDown(uint vk, bool ctrl, bool alt, bool win)
+    /// A dead key (< 0), no character (0), more than one character (> 1), or a control/surrogate char gives null (Unknown).
+    public static char? SingleTypedChar(int unicodeCount, ReadOnlySpan<char> chars) =>
+        unicodeCount == 1 && chars.Length >= 1 && !char.IsControl(chars[0]) && !char.IsSurrogate(chars[0])
+            ? chars[0]
+            : null;
+
+    public static bool IsModifierOnly(uint vk) =>
+        vk is 0x10 or 0x11 or 0x12 or 0x14 or 0x5B or 0x5C or 0x90 or 0x91 or (>= 0xA0 and <= 0xA5);
+
+    public void OnKeyDown(uint vk, bool ctrl, bool alt, bool win, char? typedChar)
     {
         lock (sync) {
             if (IsModifierOnly(vk)) return;
             if (ctrl || alt || win) { state = BeforeCaret.Unknown; return; }
             if (vk is 0x20 or 0x09) { state = BeforeCaret.Space; return; }
             if (vk == 0x0D) { state = BeforeCaret.LineBreak; return; }
-            if (IsCharacterKey(vk)) { state = BeforeCaret.NeedsGap; return; }
+            if (typedChar is char c && !char.IsControl(c) && !char.IsSurrogate(c)) {
+                state = InsertionSpacing.ClassifyBefore(c);
+                return;
+            }
             state = BeforeCaret.Unknown;
         }
     }
@@ -67,16 +68,7 @@ public sealed class CaretSpacing
         lock (sync) {
             lastWindow = window;
             if (string.IsNullOrEmpty(pastedText)) return;
-            char last = pastedText[^1];
-            state = last is '\n' or '\r' ? BeforeCaret.LineBreak
-                : char.IsWhiteSpace(last) ? BeforeCaret.Space
-                : InsertionSpacing.LeftNeedsGap(pastedText, pastedText.Length) ? BeforeCaret.NeedsGap
-                : BeforeCaret.Space;
+            state = InsertionSpacing.ClassifyLast(pastedText);
         }
     }
-
-    static bool IsModifierOnly(uint vk) => vk is 0x10 or 0x11 or 0x12 or 0x14 or 0x5B or 0x5C or 0x90 or 0x91 or (>= 0xA0 and <= 0xA5);
-
-    static bool IsCharacterKey(uint vk) => vk is (>= 0x30 and <= 0x39) or (>= 0x41 and <= 0x5A)
-        or (>= 0x60 and <= 0x6F) or (>= 0xBA and <= 0xC0) or (>= 0xDB and <= 0xDF) or 0xE2;
 }

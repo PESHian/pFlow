@@ -3,7 +3,8 @@ namespace PFlow.Windows;
 internal sealed class SpacingWatch : IDisposable
 {
     const int WM_QUIT = 0x0012;
-    readonly Action<uint, bool, bool, bool> onKey;
+    const uint ToUnicodeDoNotChangeState = 0x4u;
+    readonly Action<uint, bool, bool, bool, char?> onKey;
     readonly Action onClick;
     readonly Func<Native.HookKey, bool>? activationKey;
     readonly Native.HookProc keyboardCallback, mouseCallback;
@@ -13,7 +14,7 @@ internal sealed class SpacingWatch : IDisposable
     uint threadId;
     volatile bool ended;
 
-    internal SpacingWatch(Action<uint, bool, bool, bool> onKey, Action onClick, Func<Native.HookKey, bool>? activationKey = null)
+    internal SpacingWatch(Action<uint, bool, bool, bool, char?> onKey, Action onClick, Func<Native.HookKey, bool>? activationKey = null)
     {
         this.onKey = onKey;
         this.onClick = onClick;
@@ -68,10 +69,26 @@ internal sealed class SpacingWatch : IDisposable
                 bool ctrl = Down(0xA2) || Down(0xA3) || Down(0x11);
                 bool alt = Down(0xA4) || Down(0xA5) || Down(0x12);
                 bool win = Down(0x5B) || Down(0x5C);
-                onKey(key.Vk, ctrl, alt, win);
+                char? typed = null;
+                if (!CaretSpacing.IsModifierOnly(key.Vk) && !ctrl && !alt && !win && key.Vk is not (0x20 or 0x09 or 0x0D))
+                    typed = TranslateKey(key.Vk, key.Scan);
+                onKey(key.Vk, ctrl, alt, win, typed);
             }
         }
         return Native.CallNextHookEx(keyboard, code, wp, lp);
+    }
+
+    static char? TranslateKey(uint vk, uint scan)
+    {
+        var state = new byte[256];
+        if (Down(0xA0) || Down(0xA1) || Down(0x10)) state[0x10] = 0x80;
+        if ((Native.GetKeyState(0x14) & 0x0001) != 0) state[0x14] = 0x01;
+        if ((Native.GetKeyState(0x90) & 0x0001) != 0) state[0x90] = 0x01;
+        var buffer = new char[8];
+        uint frontThread = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out _);
+        IntPtr layout = Native.GetKeyboardLayout(frontThread);
+        int count = Native.ToUnicodeEx(vk, scan, state, buffer, buffer.Length, ToUnicodeDoNotChangeState, layout);
+        return CaretSpacing.SingleTypedChar(count, buffer);
     }
 
     IntPtr OnMouse(int code, IntPtr wp, IntPtr lp)
