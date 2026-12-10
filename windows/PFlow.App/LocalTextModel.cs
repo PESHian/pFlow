@@ -46,6 +46,7 @@ internal sealed class LocalTextModel
     internal static int Threads { get; } = Native.EngineThreads(Native.CoreClasses());
     public const string UnsupportedReason = "Report templates with their own sections need 64-bit Windows. Dictation, cleanup, and full narrative templates are available on 32-bit Windows.";
     public bool FilesPresent => Supported && File.Exists(ModelPath) && File.Exists(Executable);
+    public TextModelAvailability Availability(Preferences preferences) => new(Supported, FilesPresent, preferences.UseLocalAI);
     /// Transcript text goes into the prompt as a user turn; a spoken or dictionary "<|im_end|>"
     /// or "<think>" must stay text, never end the turn or open a thinking block.
     internal static string Sanitize(string text) => Regex.Replace(text.Replace("<|", "< |"), @"<(/?think)>", "< $1>", RegexOptions.IgnoreCase);

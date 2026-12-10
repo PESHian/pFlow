@@ -16,6 +16,7 @@ internal sealed partial class Program : Application
     LiveRecognizer? live;
     readonly LiveTranscriptReconciler transcript = new();
     readonly CaretSpacing caretSpacing = new();
+    readonly TemplateNoticeGate templateNotice = new();
     SpacingWatch? spacingWatch;
     readonly TakeStart starting = new();
     long takePressed, startOver;
@@ -70,6 +71,8 @@ internal sealed partial class Program : Application
             Diagnostics.Recorder.Compact = InsertionLog.Append;
             whisper = new Whisper(directory) { SelectedEngine = () => SpeechListeners.Resolve(store.Preferences.SpeechListener) };
             textModel = new LocalTextModel(directory);
+            if (TemplateAvailability.ClearUnavailableSaved(store.Preferences, textModel.Availability(store.Preferences)))
+                try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             if (whisper.OwnCopyNote is { } ownCopy) InsertionLog.Record(ownCopy);
             try { whisper.SweepPartials(); textModel.SweepPartials(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             // The speech models 0.1.25 could download are gone since 0.1.26: their files, checked by size and checksum, are
@@ -348,7 +351,7 @@ internal sealed partial class Program : Application
             }
             if (tooShort = TakeStart.TooShort(pressed, stopped, seconds)) { Set(Phase.Canceled); return; }
             _ = Task.Run(() => Cue(false));
-            processing = true; var pipeline = new DictationPipeline(store, whisper, textModel) { Timing = (name, ms) => timing[name] = ms };
+            processing = true; var pipeline = new DictationPipeline(store, whisper, textModel, templateNotice) { Timing = (name, ms) => timing[name] = ms };
             var result = await pipeline.Run(path, seconds, originalTarget, folder, capsule.Handle, Set, cancellation.Token, liveWords,
                 caretSpacing, () => keyboard.IsActivationKeyDown,
                 takeLive == null ? null : token => takeLive.FinishedText((long)Math.Round(seconds * 16000), token));

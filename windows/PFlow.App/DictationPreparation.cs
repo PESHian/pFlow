@@ -14,7 +14,7 @@ internal sealed partial class DictationPipeline
     }
     internal readonly record struct PromptOffer(string Text, string Reason, DeliveryCard Card = DeliveryCard.CopyOnly);
     internal readonly record struct Result(string Status, string? Notice, PromptOffer? Prompt = null);
-    internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, bool ReportUnavailable);
+    internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, TemplateTakeOutcome TemplateOutcome = TemplateTakeOutcome.None);
     internal async Task<Prepared> Prepare(string audio, double seconds, string folder, Action<Phase, string?> state, CancellationToken cancel, Func<CancellationToken, Task<string?>>? pieces = null)
     {
         state(Phase.Processing, "Transcribing");
@@ -40,31 +40,43 @@ internal sealed partial class DictationPipeline
     internal async Task<Prepared> Shape(string raw, string folder, Action<Phase, string?> state, CancellationToken cancel, bool parakeet = false)
     {
         var preferences = store.Preferences;
-        bool localReady = preferences.UseLocalAI && textModel.FilesPresent;
+        var availability = textModel.Availability(preferences);
         string recognized = USSpelling.Finish(raw, preferences.Language, preferences.DictionaryReplacements.SelectMany(x => new[] { x.Heard, x.Replacement }).Concat(preferences.RecognitionTerms));
         string text = await DictionarySpelling.Resolve(recognized, preferences.DictionaryReplacements,
-            localReady ? (source, candidates, token) => textModel.DictionaryChoices(source, candidates, folder, token) : null, cancel, parakeet: parakeet, log: InsertionLog.Record);
+            availability.Ready ? (source, candidates, token) => textModel.DictionaryChoices(source, candidates, folder, token) : null, cancel, parakeet: parakeet, log: InsertionLog.Record);
         var spoken = TemplateCommand.Parse(text, preferences.Templates);
         if (spoken != null) text = spoken.Text;
         if (preferences.Cleanup) text = TextProcessing.RemoveFillers(text, preferences.DictionaryTerms, preferences.Language);
         if (preferences.Paragraphs) text = TextProcessing.Paragraphs(text);
         var template = spoken?.Template ?? preferences.Templates.FirstOrDefault(x => x.Id == preferences.ActiveTemplateId);
         InsertionLog.Record("take template: " + (spoken != null ? "spoken command" : template != null ? "saved default" : "none"));
-        if (string.IsNullOrWhiteSpace(text)) return new Prepared("", null, 0, false);
-        bool unavailable = template?.NeedsAI == true;
+        if (string.IsNullOrWhiteSpace(text)) return new Prepared("", null, 0, TemplateTakeOutcome.None);
+        TemplateTakeOutcome templateOutcome = TemplateTakeOutcome.None;
         string? rtf = null;
-        if (template != null && localReady && template.NeedsAI) {
-            state(Phase.Processing, "Formatting");
-            using var formatting = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-            formatting.CancelAfter(TimeSpan.FromMinutes(3));
-            try {
-                var report = await Measure("reportMs", () => textModel.Report(text, template, folder, formatting.Token));
-                if (report != null) { text = report.Value.Text; rtf = report.Value.Rtf; unavailable = false; }
-            } catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { }
-            catch (Exception error) when (error is not OperationCanceledException) { InsertionLog.Record("report formatting failed: " + error.GetType().Name); }
+        if (template != null && template.NeedsAI) {
+            if (availability.Ready) {
+                state(Phase.Processing, "Formatting");
+                using var formatting = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                formatting.CancelAfter(TimeSpan.FromMinutes(3));
+                bool succeeded = false;
+                try {
+                    var report = await Measure("reportMs", () => textModel.Report(text, template, folder, formatting.Token));
+                    if (report != null) { text = report.Value.Text; rtf = report.Value.Rtf; succeeded = true; }
+                } catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { }
+                catch (Exception error) when (error is not OperationCanceledException) { InsertionLog.Record("report formatting failed: " + error.GetType().Name); }
+                templateOutcome = succeeded
+                    ? TemplateTakeOutcome.Succeeded
+                    : spoken != null ? TemplateTakeOutcome.SpokenDidNotRun : TemplateTakeOutcome.SavedReadyFailed;
+            } else {
+                templateOutcome = spoken != null ? TemplateTakeOutcome.SpokenDidNotRun : TemplateTakeOutcome.SavedUnavailable;
+            }
+        } else if (template != null) {
+            var formatted = RichText.Render(text, template);
+            text = formatted.Text;
+            rtf = formatted.Rtf;
+            templateOutcome = TemplateTakeOutcome.Succeeded;
         }
-        else if (template != null && !template.NeedsAI) { var formatted = RichText.Render(text, template); text = formatted.Text; rtf = formatted.Rtf; }
         cancel.ThrowIfCancellationRequested();
-        return new Prepared(text, rtf, TextProcessing.WordCount(raw), unavailable);
+        return new Prepared(text, rtf, TextProcessing.WordCount(raw), templateOutcome);
     }
 }

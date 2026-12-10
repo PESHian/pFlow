@@ -102,7 +102,7 @@ internal static partial class Program
             var target = InsertionTarget.Capture();
             if (app != null && !string.Equals(target.ApplicationName, app, StringComparison.OrdinalIgnoreCase)) { Console.WriteLine($"CARDS {label} {i}: focus was in {target.ApplicationName}, take skipped"); continue; }
             var clock = Stopwatch.StartNew();
-            var result = await pipeline.Deliver(new DictationPipeline.Prepared(text, null, TextProcessing.WordCount(text), false), 2, target, rig.Owner.Handle, (_, _) => { }, CancellationToken.None);
+            var result = await pipeline.Deliver(new DictationPipeline.Prepared(text, null, TextProcessing.WordCount(text)), 2, target, rig.Owner.Handle, (_, _) => { }, CancellationToken.None);
             long took = clock.ElapsedMilliseconds;
             await Task.Delay(2500);
             string after = Flat(await read()), words = Flat(text);

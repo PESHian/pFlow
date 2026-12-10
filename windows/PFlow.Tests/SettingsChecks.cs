@@ -2,8 +2,11 @@ using PFlow.Core;
 
 static class SettingsChecks
 {
+    static int checks;
+
     public static void Run()
     {
+        checks = 0;
         var prefs = new Preferences();
         Check(SoundPreference.Label == "Start and stop sounds", "Sounds label matches contract");
         SoundPreference.Apply(prefs, ticked: true);
@@ -38,8 +41,57 @@ static class SettingsChecks
         router.Process(0xA3, true, false, 2500, NoneHeld);
         Check(router.Process(0xA3, false, false, 2550, NoneHeld).Action == TriggerAction.Stop, "tap still finishes continuous dictation after Esc");
 
-        Console.WriteLine("PASS: settings 1-6 checks (17 checks)");
+        TemplateItem7Checks();
+
+        Console.WriteLine($"PASS: settings 1-7 checks ({checks} checks)");
     }
 
-    static void Check(bool condition, string message) { if (!condition) throw new Exception("FAIL: " + message); }
+    static void TemplateItem7Checks()
+    {
+        var aiTemplate = DictationTemplate.GeneralNotes();
+        var plainTemplate = new DictationTemplate {
+            Name = "Full narrative",
+            Sections = [new() { Title = "Narrative", IncludeFullDictation = true }]
+        };
+        var missing = new TextModelAvailability(Supported: true, FilesPresent: false, Enabled: true);
+        var disabled = new TextModelAvailability(Supported: true, FilesPresent: true, Enabled: false);
+        var unsupported = new TextModelAvailability(Supported: false, FilesPresent: false, Enabled: true);
+        var ready = new TextModelAvailability(Supported: true, FilesPresent: true, Enabled: true);
+
+        // 7a: templates needing AI cannot be chosen when missing/off/unsupported, with one-line reason; plain + no-model stay choosable.
+        Check(TemplateAvailability.CanChoose(null, missing) && TemplateAvailability.CanChoose(null, unsupported), "Plain dictation always choosable");
+        Check(TemplateAvailability.CanChoose(plainTemplate, missing) && TemplateAvailability.CanChoose(plainTemplate, disabled) && TemplateAvailability.CanChoose(plainTemplate, unsupported),
+            "template needing no model stays choosable");
+        Check(!TemplateAvailability.CanChoose(aiTemplate, missing) && TemplateAvailability.UnavailableReason(aiTemplate, missing)!.Contains("Download", StringComparison.OrdinalIgnoreCase),
+            "AI template disabled with download reason when model missing");
+        Check(!TemplateAvailability.CanChoose(aiTemplate, disabled) && TemplateAvailability.UnavailableReason(aiTemplate, disabled)!.Contains("Turn on", StringComparison.OrdinalIgnoreCase),
+            "AI template disabled with switch reason when switch off");
+        Check(!TemplateAvailability.CanChoose(aiTemplate, unsupported) && TemplateAvailability.UnavailableReason(aiTemplate, unsupported) != null,
+            "AI template disabled with reason when unsupported");
+        Check(TemplateAvailability.CanChoose(aiTemplate, ready) && TemplateAvailability.UnavailableReason(aiTemplate, ready) == null,
+            "AI template choosable with no reason when model ready");
+
+        // 7b: saved choice that cannot run is cleared to Plain dictation on load and when switch goes off; no-model template stays.
+        var p = new Preferences { Templates = [aiTemplate, plainTemplate], ActiveTemplateId = aiTemplate.Id, UseLocalAI = true };
+        Check(TemplateAvailability.ClearUnavailableSaved(p, missing) && p.ActiveTemplateId == null, "saved AI template cleared on load when model missing");
+
+        p.ActiveTemplateId = aiTemplate.Id; p.UseLocalAI = false;
+        Check(TemplateAvailability.ClearUnavailableSaved(p, disabled) && p.ActiveTemplateId == null, "saved AI template cleared when model switch turns off");
+
+        p.ActiveTemplateId = plainTemplate.Id; p.UseLocalAI = false;
+        Check(!TemplateAvailability.ClearUnavailableSaved(p, missing) && p.ActiveTemplateId == plainTemplate.Id, "saved no-model template kept when model missing");
+
+        // 7c: notice gate rules.
+        var gate = new TemplateNoticeGate();
+        Check(gate.TakeNotice(TemplateTakeOutcome.SavedUnavailable, delivered: true) == null, "saved unavailable template never shows notice");
+        Check(gate.TakeNotice(TemplateTakeOutcome.SpokenDidNotRun, delivered: false) == null, "refused spoken template never shows notice");
+        Check(gate.TakeNotice(TemplateTakeOutcome.SpokenDidNotRun, delivered: true) == TemplateAvailability.DidNotRunNotice, "delivered spoken template failure shows notice");
+        Check(gate.TakeNotice(TemplateTakeOutcome.SavedReadyFailed, delivered: false) == null, "refused saved ready failure never shows notice or burns one-shot");
+        Check(gate.TakeNotice(TemplateTakeOutcome.SavedReadyFailed, delivered: true) == TemplateAvailability.DidNotRunNotice, "first delivered saved ready failure shows notice");
+        Check(gate.TakeNotice(TemplateTakeOutcome.SavedReadyFailed, delivered: true) == null, "second consecutive saved ready failure stays quiet");
+        Check(gate.TakeNotice(TemplateTakeOutcome.Succeeded, delivered: true) == null, "working template take resets gate quietly");
+        Check(gate.TakeNotice(TemplateTakeOutcome.SavedReadyFailed, delivered: true) == TemplateAvailability.DidNotRunNotice, "saved ready failure after working template shows notice again");
+    }
+
+    static void Check(bool condition, string message) { if (!condition) throw new Exception("FAIL: " + message); checks++; }
 }

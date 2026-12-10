@@ -24,6 +24,8 @@ internal sealed partial class SettingsWindow : Window
     {
         this.store = store; this.whisper = whisper; this.keyboard = keyboard; this.appearance = appearance; this.busy = busy;
         this.textModel = textModel; this.checkUpdates = checkUpdates;
+        if (TemplateAvailability.ClearUnavailableSaved(store.Preferences, textModel.Availability(store.Preferences)))
+            try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         Title = "pFlow by Pesh"; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var area = SystemParameters.WorkArea; double availableWidth = Math.Max(240, area.Width - 32), availableHeight = Math.Max(240, area.Height - 32);
         Width = Math.Min(460, availableWidth); Height = Math.Min(740, availableHeight); MinWidth = Math.Min(420, availableWidth); MinHeight = Math.Min(420, availableHeight);
@@ -124,7 +126,7 @@ internal sealed partial class SettingsWindow : Window
         var root = Panel(); root.Children.Add(Header());
         AppearanceCard(root);
         StackPanel p;
-        Navigate(root, "Templates", "Choose a report format or use plain dictation.", Templates);
+        Navigate(root, "Templates", "Choose a report format or use plain dictation.", Templates, cache: false);
         Navigate(root, "Usage statistics", "Daily words, speaking pace, and activity by app.", Statistics, false);
         Navigate(root, "View history", "Find a past dictation and copy it.", History, cache: false);
         Navigate(root, "Dictionary", "Help pFlow learn words and names it misses.", Dictionary);
@@ -217,7 +219,10 @@ internal sealed partial class SettingsWindow : Window
         p.Children.Add(Text("Cleanup removes filler words and fixes capitals and spacing right away. Other languages keep their recognized words."));
         p = Section(root, "Report templates (optional)");
         if (textModel.Supported) {
-        Check(p, "Use the local text model for report templates", store.Preferences.UseLocalAI, x => store.Preferences.UseLocalAI = x);
+        Check(p, "Use the local text model for report templates", store.Preferences.UseLocalAI, x => {
+            store.Preferences.UseLocalAI = x;
+            TemplateAvailability.ClearUnavailableSaved(store.Preferences, textModel.Availability(store.Preferences));
+        });
         p.Children.Add(Text("A report template with its own sections uses the local text model to sort your sentences into them; it keeps every word as spoken. Plain dictation and full narrative templates never use it."));
         modelStatus.Text = textModel.Status; p.Children.Add(modelStatus);
         textDownload = new DownloadControl("Text model", LocalTextModel.Current.Size, () => textModel.CurrentInstalled, textModel.Download, Blocked, () => modelStatus.Text = textModel.Status); p.Children.Add(textDownload);
@@ -359,13 +364,30 @@ internal sealed partial class SettingsWindow : Window
         bool refreshingChoices = false;
         void RefreshChoices() {
             refreshingChoices = true;
+            var availability = textModel.Availability(store.Preferences);
+            if (TemplateAvailability.ClearUnavailableSaved(store.Preferences, availability))
+                try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             choices.Children.Clear();
             void AddChoice(string label, DictationTemplate? template) {
-                var choice = new RadioButton { Content = label, GroupName = "ActiveTemplate", Margin = new Thickness(0, 4, 0, 4), IsChecked = template == null ? store.Preferences.ActiveTemplateId == null : store.Preferences.ActiveTemplateId == template.Id };
-                choice.SetResourceReference(Control.ForegroundProperty, "PeshText");
+                bool choosable = TemplateAvailability.CanChoose(template, availability);
+                string? reason = TemplateAvailability.UnavailableReason(template, availability, LocalTextModel.UnsupportedReason);
+                var choice = new RadioButton {
+                    Content = label,
+                    GroupName = "ActiveTemplate",
+                    Margin = new Thickness(0, 4, 0, reason == null ? 4 : 1),
+                    IsEnabled = choosable,
+                    Opacity = choosable ? 1.0 : 0.55,
+                    IsChecked = template == null ? store.Preferences.ActiveTemplateId == null : store.Preferences.ActiveTemplateId == template.Id
+                };
+                choice.SetResourceReference(Control.ForegroundProperty, choosable ? "PeshText" : "PeshMuted");
                 System.Windows.Automation.AutomationProperties.SetName(choice, label);
-                choice.Checked += (_, _) => { if (refreshingChoices) return; store.Preferences.ActiveTemplateId = template?.Id; ShowTemplate(template); Save(); };
+                choice.Checked += (_, _) => { if (refreshingChoices || !choosable) return; store.Preferences.ActiveTemplateId = template?.Id; ShowTemplate(template); Save(); };
                 choices.Children.Add(choice);
+                if (reason != null) {
+                    var why = Muted(reason);
+                    why.Margin = new Thickness(24, 0, 0, 6);
+                    choices.Children.Add(why);
+                }
             }
             AddChoice("Plain dictation", null);
             foreach (var template in store.Preferences.Templates) AddChoice(template.Name, template);

@@ -28,7 +28,7 @@ try {
         var result = await pipeline.Shape("Template notes. Call Sam about the roof.", root, (_, _) => {}, default);
         if (result.Text != (ready && enabled ? "Notes: Call Sam about the roof." : "Call Sam about the roof.")
             || model.ReportCalls != (ready && enabled ? 1 : 0)
-            || result.ReportUnavailable != !(ready && enabled)) throw new Exception("Template readiness or command routing failed");
+            || result.TemplateOutcome != (ready && enabled ? TemplateTakeOutcome.Succeeded : TemplateTakeOutcome.SpokenDidNotRun)) throw new Exception("Template readiness or command routing failed");
         if (!ready && (!store.TakeTemplateDownloadNotice() || new StateStore(store.DirectoryPath).TakeTemplateDownloadNotice())) throw new Exception("Template download notice must be once");
         var empty = await pipeline.Shape("Template notes.", root, (_, _) => {}, default);
         if (empty.Text.Contains("Template", StringComparison.OrdinalIgnoreCase)) throw new Exception("Command-only take leaked command");
@@ -38,7 +38,7 @@ try {
         store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
         var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel { FailReport = true });
         var result = await pipeline.Shape("Template notes. Call Sam about the roof.", root, (_, _) => {}, default);
-        if (result.Text != "Call Sam about the roof." || !result.ReportUnavailable) throw new Exception("Failed report lost the take");
+        if (result.Text != "Call Sam about the roof." || result.TemplateOutcome != TemplateTakeOutcome.SpokenDidNotRun) throw new Exception("Failed report lost the take");
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
         try { await pipeline.Shape("Template notes. Call Sam.", root, (_, _) => {}, canceled.Token); throw new Exception("Canceled report completed"); }
         catch (OperationCanceledException) { }
@@ -55,7 +55,7 @@ try {
         var model = new LocalTextModel(); var pipeline = new DictationPipeline(store, new Whisper(), model);
         foreach (string source in new[] { "Template up on the wall needs updating.", "Template from Monday is fine.", "Template about the roof is done.", "Template from last week is outdated.", "Template of the month goes to Sam.", "Template up.", "Template general.", "Template general call Sam about the roof.", "Template-general settings apply.", "Template-notes are in the drawer.", "Use General notes. Call Sam about the roof.", "Use force. Call Sam about the roof.", "Template of the month goes to Sam.", "Template's notes are in the drawer.", "Use the notes from Monday to call Sam.", "This is a report on the roof.", "Write this as an email to Sam about the roof.", "Use notes from Tuesday.", "Please format this as a report about rain.", "This is an email from Sam." }) {
             var result = await pipeline.Shape(source, root, (_, detail) => { if (detail == "Formatting") throw new Exception("Unexpected formatting"); }, default);
-            if (result.Text != source || result.Rtf != null || result.ReportUnavailable || model.ReportCalls != 0 || InsertionLog.Last != "take template: none") throw new Exception("Ordinary narration selected template");
+            if (result.Text != source || result.Rtf != null || result.TemplateOutcome != TemplateTakeOutcome.None || model.ReportCalls != 0 || InsertionLog.Last != "take template: none") throw new Exception("Ordinary narration selected template");
             routingChecks++;
         }
         store.Preferences.ActiveTemplateId = store.Preferences.Templates[0].Id;
@@ -86,10 +86,12 @@ namespace PFlow.Windows {
         }
     }
     internal sealed class LocalTextModel {
+        internal bool Supported { get; init; } = true;
         internal bool Ready { get; init; } = true;
-        internal bool FilesPresent => Ready;
+        internal bool FilesPresent => Supported && Ready;
+        internal TextModelAvailability Availability(Preferences preferences) => new(Supported, FilesPresent, preferences.UseLocalAI);
         internal int ReportCalls;
-        internal bool FailReport { get; init; }
+        internal bool FailReport { get; set; }
         internal int Calls;
         internal Task<IReadOnlyDictionary<int, string>> DictionaryChoices(string source, IReadOnlyList<DictionarySpelling.Candidate> candidates, string folder, CancellationToken cancel) {
             Calls++; return Task.FromResult<IReadOnlyDictionary<int, string>>(new Dictionary<int, string>());

@@ -45,7 +45,7 @@ internal static partial class Program
                     var target = InsertionTarget.Capture(); string before = UiaText();
                     Console.WriteLine($"PLACEHOLDER {name}: field={target.Kind} before=[{Visible(before)}] helpText=[{Facts(f => f.Current.HelpText)}] classes=[{ClassFacts()}]");
                     int historyBefore = rig.Store.History.Count;
-                    var delivered = await pipeline.Deliver(new DictationPipeline.Prepared(final, null, TextProcessing.WordCount(final), false), 2, target, rig.Owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
+                    var delivered = await pipeline.Deliver(new DictationPipeline.Prepared(final, null, TextProcessing.WordCount(final)), 2, target, rig.Owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                     string status = delivered.Status;
                     if (delivered.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, rig.Capsule.Handle, offer.Card);
                     await Task.Delay(700);

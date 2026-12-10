@@ -1,7 +1,8 @@
 namespace PFlow.Windows;
 
-internal sealed partial class DictationPipeline(StateStore store, Whisper whisper, LocalTextModel textModel)
+internal sealed partial class DictationPipeline(StateStore store, Whisper whisper, LocalTextModel textModel, TemplateNoticeGate? templateNotice = null)
 {
+    readonly TemplateNoticeGate notices = templateNotice ?? new TemplateNoticeGate();
     internal async Task<Result> Run(string audio, double seconds, IInsertionTarget originalTarget, string folder,
         IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, string? liveWords = null,
         CaretSpacing? spacing = null, Func<bool>? triggerKeyDown = null, Func<CancellationToken, Task<string?>>? pieces = null)
@@ -25,7 +26,7 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
     {
         cancel.ThrowIfCancellationRequested();
         var preferences = store.Preferences;
-        string text = prepared.Text; string? rtf = prepared.Rtf; bool unavailable = prepared.ReportUnavailable;
+        string text = prepared.Text; string? rtf = prepared.Rtf;
         var entry = new Transcript(Guid.NewGuid(), text, DateTimeOffset.Now, seconds, "Windows default microphone", prepared.SpokenWords, originalTarget.ApplicationName, originalTarget.ApplicationId, "Pending insertion");
         var history = Stopwatch.StartNew(); store.Add(entry); Timing?.Invoke("historySaveMs", history.Elapsed.TotalMilliseconds);
         if (string.IsNullOrWhiteSpace(text)) {
@@ -54,7 +55,7 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
             ? new PromptOffer(text, delivery.Status, delivery.Card ?? DeliveryCard.CopyOnly)
             : null;
         if (offer != null) InsertionLog.Record("card shown: " + InsertionPrompt.Reason(offer.Value.Reason));
-        string? notice = !delivery.Sent ? null : unavailable ? "The template did not run. Your words were inserted as plain dictation." : null;
+        string? notice = notices.TakeNotice(prepared.TemplateOutcome, delivery.Sent);
         return new Result(delivery.Status, notice, offer);
     }
 

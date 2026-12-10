@@ -268,6 +268,128 @@ internal static class DeliveryChecks
             }
         }
 
+        // 8. Settings item 7 (Templates availability & notice gate) end-to-end through Shape + Deliver.
+        {
+            var emptyDocs = new FieldState(500, 100, "", "", 0, 0);
+
+            // (a) Saved template needing model + model missing -> cleared on load, and no note after take.
+            {
+                string dir = Path.Combine(root, "tpl7-saved-missing");
+                var setup = new StateStore(dir);
+                var aiTpl = setup.Preferences.Templates.Single();
+                setup.Preferences.ActiveTemplateId = aiTpl.Id;
+                setup.Preferences.UseLocalAI = true;
+                setup.Preferences.Cleanup = false; setup.Preferences.Paragraphs = false;
+                setup.SavePreferences();
+
+                var missingModel = new LocalTextModel { Ready = false };
+                var loaded = new StateStore(dir);
+                bool cleared = TemplateAvailability.ClearUnavailableSaved(loaded.Preferences, missingModel.Availability(loaded.Preferences));
+                loaded.SavePreferences();
+                Check(cleared && loaded.Preferences.ActiveTemplateId == null && new StateStore(dir).Preferences.ActiveTemplateId == null,
+                    "saved AI template cleared on load when model missing");
+
+                // Even if an un-cleared saved AI template reaches Shape/Deliver with model missing, no note shows.
+                loaded.Preferences.ActiveTemplateId = aiTpl.Id;
+                var pipeline = new DictationPipeline(loaded, new Whisper(), missingModel, new TemplateNoticeGate());
+                var prep = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+                var lease = new ClipboardLease(); ClipboardLease.NextReady = lease;
+                var res = await pipeline.Deliver(prep, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(res.Status == "Inserted" && res.Notice == null && res.Prompt == null, "saved AI template with model missing gives no note after take");
+            }
+
+            // (b) Model switch turned off with AI template saved -> choice cleared.
+            {
+                var store = new StateStore(Path.Combine(root, "tpl7-switch-off"));
+                store.Preferences.ActiveTemplateId = store.Preferences.Templates.Single().Id;
+                store.Preferences.UseLocalAI = false;
+                var readyFiles = new LocalTextModel { Ready = true };
+                bool cleared = TemplateAvailability.ClearUnavailableSaved(store.Preferences, readyFiles.Availability(store.Preferences));
+                Check(cleared && store.Preferences.ActiveTemplateId == null, "turning model switch off clears saved AI template");
+            }
+
+            // (c) Voice command + model missing -> one note on delivered take, none on refused take.
+            {
+                var store = new StateStore(Path.Combine(root, "tpl7-voice-missing"));
+                store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
+                var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel { Ready = false }, new TemplateNoticeGate());
+                var prep = await pipeline.Shape("Template notes. Harbor lights.", root, (_, _) => {}, default);
+                var lease = new ClipboardLease(); ClipboardLease.NextReady = lease;
+                var sent = await pipeline.Deliver(prep, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(sent.Status == "Inserted" && sent.Notice == TemplateAvailability.DidNotRunNotice, "voice command + model missing shows one note on delivered take");
+
+                var refusedLease = new ClipboardLease(); ClipboardLease.NextReady = refusedLease;
+                var refused = await pipeline.Deliver(prep, 2, new InsertionTarget("") { Probes = ok with { GetForegroundWindow = () => (IntPtr)999 }, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(refused.Prompt != null && refused.Notice == null, "refused voice command take never gets template note");
+            }
+
+            // (d) Model ready, formatting fails on two takes in a row -> one note, not two; a working template take resets it so next failure shows again; refused take gets no note.
+            {
+                var store = new StateStore(Path.Combine(root, "tpl7-ready-fail-once"));
+                store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
+                store.Preferences.UseLocalAI = true;
+                store.Preferences.ActiveTemplateId = store.Preferences.Templates.Single().Id;
+                var model = new LocalTextModel { Ready = true, FailReport = true };
+                var gate = new TemplateNoticeGate();
+
+                // Refused failure first: no note, and does not consume the one-time notice.
+                var p0 = new DictationPipeline(store, new Whisper(), model, gate);
+                var prep0 = await p0.Shape("Harbor lights.", root, (_, _) => {}, default);
+                var l0 = new ClipboardLease(); ClipboardLease.NextReady = l0;
+                var r0 = await p0.Deliver(prep0, 2, new InsertionTarget("") { Probes = ok with { IsUiaPassword = _ => true }, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(r0.Prompt != null && r0.Notice == null, "refused saved template failure never gets template note");
+
+                // First delivered failure -> notice shows once.
+                var p1 = new DictationPipeline(store, new Whisper(), model, gate);
+                var prep1 = await p1.Shape("Harbor lights.", root, (_, _) => {}, default);
+                var l1 = new ClipboardLease(); ClipboardLease.NextReady = l1;
+                var r1 = await p1.Deliver(prep1, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(r1.Status == "Inserted" && r1.Notice == TemplateAvailability.DidNotRunNotice, "first ready-model saved failure shows notice");
+
+                // Second delivered failure -> quiet.
+                var p2 = new DictationPipeline(store, new Whisper(), model, gate);
+                var prep2 = await p2.Shape("Boats are in.", root, (_, _) => {}, default);
+                var l2 = new ClipboardLease(); ClipboardLease.NextReady = l2;
+                var r2 = await p2.Deliver(prep2, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(r2.Status == "Inserted" && r2.Notice == null, "second consecutive ready-model saved failure stays quiet");
+
+                // Template take works -> resets gate quietly.
+                model.FailReport = false;
+                var p3 = new DictationPipeline(store, new Whisper(), model, gate);
+                var prep3 = await p3.Shape("Rain is coming.", root, (_, _) => {}, default);
+                var l3 = new ClipboardLease(); ClipboardLease.NextReady = l3;
+                var r3 = await p3.Deliver(prep3, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(r3.Status == "Inserted" && r3.Notice == null && prep3.Rtf != null, "working template take formats cleanly and resets notice gate");
+
+                // Next failure -> notice shows again.
+                model.FailReport = true;
+                var p4 = new DictationPipeline(store, new Whisper(), model, gate);
+                var prep4 = await p4.Shape("Wind picked up.", root, (_, _) => {}, default);
+                var l4 = new ClipboardLease(); ClipboardLease.NextReady = l4;
+                var r4 = await p4.Deliver(prep4, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(r4.Status == "Inserted" && r4.Notice == TemplateAvailability.DidNotRunNotice, "failure after working template take shows notice again");
+            }
+
+            // (e) Template needing no model stays choosable and still formats with model missing.
+            {
+                var store = new StateStore(Path.Combine(root, "tpl7-no-model"));
+                store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
+                var plainTpl = new DictationTemplate { Name = "Plain layout", Sections = [new() { Title = "Narrative", IncludeFullDictation = true }] };
+                store.Preferences.Templates.Add(plainTpl);
+                store.Preferences.ActiveTemplateId = plainTpl.Id;
+                var missingModel = new LocalTextModel { Ready = false };
+                Check(TemplateAvailability.CanChoose(plainTpl, missingModel.Availability(store.Preferences)), "no-model template stays choosable with model missing");
+                Check(!TemplateAvailability.ClearUnavailableSaved(store.Preferences, missingModel.Availability(store.Preferences)) && store.Preferences.ActiveTemplateId == plainTpl.Id,
+                    "no-model template is not cleared when model missing");
+                var pipeline = new DictationPipeline(store, new Whisper(), missingModel, new TemplateNoticeGate());
+                var prep = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+                var lease = new ClipboardLease(); ClipboardLease.NextReady = lease;
+                var res = await pipeline.Deliver(prep, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(res.Status == "Inserted" && res.Notice == null && prep.Rtf != null && prep.Text.Contains("Plain layout"),
+                    "no-model template still formats cleanly with model missing");
+            }
+        }
+
         Console.WriteLine($"delivery: {checks} production path checks passed");
     }
 }
