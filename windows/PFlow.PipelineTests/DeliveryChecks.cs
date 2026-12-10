@@ -76,6 +76,20 @@ internal static class DeliveryChecks
             var lTyped = new ClipboardLease(); ClipboardLease.NextReady = lTyped;
             await pipeline.Deliver(pTyped, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: typedSpacing);
             Check("Hi Sam," + lTyped.LastPutText == "Hi Sam, please check. ", "typed Hi Sam, then take in Docs is spaced");
+
+            // Lying 16-char Docs buffer through full DeliverTake: two takes spaced, window marked, click + take spaced.
+            var lyingSpacing = new CaretSpacing();
+            var lying16 = new FieldState(500, 100, "", "unrelated text  ", 16, 0);
+            var lm1 = new ClipboardLease(); ClipboardLease.NextReady = lm1;
+            await pipeline.Deliver(payload1, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = lying16 }, IntPtr.Zero, (_, _) => {}, default, spacing: lyingSpacing);
+            var lm2 = new ClipboardLease(); ClipboardLease.NextReady = lm2;
+            await pipeline.Deliver(payload2, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = lying16 }, IntPtr.Zero, (_, _) => {}, default, spacing: lyingSpacing);
+            Check(lm1.LastPutText + lm2.LastPutText == "Harbor lights. Boats are in. " && lyingSpacing.ReadsMismatched(500), "lying 16-char Docs box spaces two takes and marks window");
+            lyingSpacing.OnClick();
+            var p3 = await pipeline.Shape("Rain is coming.", root, (_, _) => {}, default);
+            var lm3 = new ClipboardLease(); ClipboardLease.NextReady = lm3;
+            await pipeline.Deliver(p3, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = new FieldState(500, 100, "", "unrelated buffer", 16, 0) }, IntPtr.Zero, (_, _) => {}, default, spacing: lyingSpacing);
+            Check(lm1.LastPutText + lm2.LastPutText + lm3.LastPutText == "Harbor lights. Boats are in. Rain is coming. ", "after mark, click and take still spaced by sentence-end space");
         }
 
         // 2. CopyDictationToClipboard keeps unpadded words on clipboard.

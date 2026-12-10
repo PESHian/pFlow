@@ -79,22 +79,22 @@ static class DeliverySpacingChecks
         Check(tracker.State == BeforeCaret.Unknown, "initial state unknown");
 
         // Take 1 in empty unreadable doc: no leading space, trailing space on sentence end.
-        var (p1, _) = InsertionSpacing.PrepareForDelivery("Hello.", null, null, null, tracker.State);
+        var (p1, _) = InsertionSpacing.PrepareForDelivery("Hello.", null, null, null, tracker, 500);
         Check(p1 == "Hello. ", "take 1 sentence end gets trailing space, no leading space");
         tracker.OnPasted(p1, 500);
         Check(tracker.State == BeforeCaret.Space, "pasted trailing space leaves Space state");
 
         // Take 2 immediately after: no double space.
-        var (p2, _) = InsertionSpacing.PrepareForDelivery("How are you?", null, null, null, tracker.State);
+        var (p2, _) = InsertionSpacing.PrepareForDelivery("How are you?", null, null, null, tracker, 500);
         Check(p2 == "How are you? ", "take 2 after sentence has single space between");
         tracker.OnPasted(p2, 500);
 
         // Take ending on a word: no trailing space, sets NeedsGap; next take gets leading space.
-        var (p3, _) = InsertionSpacing.PrepareForDelivery("hello", null, null, null, BeforeCaret.Unknown);
+        var (p3, _) = InsertionSpacing.PrepareForDelivery("hello", null, null, null, new CaretSpacing(), 500);
         Check(p3 == "hello", "non-sentence gets no trailing space");
         tracker.OnPasted(p3, 500);
         Check(tracker.State == BeforeCaret.NeedsGap, "word end sets NeedsGap");
-        var (p4, _) = InsertionSpacing.PrepareForDelivery("world", null, null, null, tracker.State);
+        var (p4, _) = InsertionSpacing.PrepareForDelivery("world", null, null, null, tracker, 500);
         Check(p4 == " world", "next take after word gets leading space");
 
         // Typed "Hi Sam," then dictated take.
@@ -104,7 +104,7 @@ static class DeliverySpacingChecks
         Check(tracker.State == BeforeCaret.Space, "Space key sets Space");
         tracker.OnKeyDown(0xBC, false, false, false); // comma
         Check(tracker.State == BeforeCaret.NeedsGap, "punctuation key sets NeedsGap");
-        var (p5, _) = InsertionSpacing.PrepareForDelivery("please check.", null, null, null, tracker.State);
+        var (p5, _) = InsertionSpacing.PrepareForDelivery("please check.", null, null, null, tracker, 500);
         Check(p5 == " please check. ", "typed comma then take is spaced");
 
         // Click resets state to Unknown so no stray space is added.
@@ -112,7 +112,7 @@ static class DeliverySpacingChecks
         Check(tracker.State == BeforeCaret.NeedsGap, "before click NeedsGap");
         tracker.OnClick();
         Check(tracker.State == BeforeCaret.Unknown, "click resets to Unknown");
-        var (pClick, _) = InsertionSpacing.PrepareForDelivery("next", null, null, null, tracker.State);
+        var (pClick, _) = InsertionSpacing.PrepareForDelivery("next", null, null, null, tracker, 500);
         Check(pClick == "next", "after click no leading space added");
 
         // Arrow key, Backspace, Delete, shortcut, window change all reset to Unknown.
@@ -139,35 +139,110 @@ static class DeliverySpacingChecks
         // Readable field with empty text (Docs hidden input box) counts as unreadable for spacing.
         var emptyReadable = new FieldState(1, 2, "", "", 0, 0);
         var docsTracker = new CaretSpacing();
-        var (d1, _) = InsertionSpacing.PrepareForDelivery("Harbor lights.", null, emptyReadable, null, docsTracker.State);
+        var (d1, _) = InsertionSpacing.PrepareForDelivery("Harbor lights.", null, emptyReadable, null, docsTracker, 1);
         Check(d1 == "Harbor lights. ", "first take in empty readable box has no leading space");
         docsTracker.OnPasted(d1, 1);
-        var (d2, _) = InsertionSpacing.PrepareForDelivery("Boats are in.", null, emptyReadable, null, docsTracker.State);
+        var (d2, _) = InsertionSpacing.PrepareForDelivery("Boats are in.", null, emptyReadable, null, docsTracker, 1);
         Check(d1 + d2 == "Harbor lights. Boats are in. ", "two takes in empty readable box have one space between");
         docsTracker.OnKeyDown(0xBC, false, false, false); // typed comma
-        var (d3, _) = InsertionSpacing.PrepareForDelivery("please check.", null, emptyReadable, null, docsTracker.State);
+        var (d3, _) = InsertionSpacing.PrepareForDelivery("please check.", null, emptyReadable, null, docsTracker, 1);
         Check("Hi Sam," + d3 == "Hi Sam, please check. ", "typed comma then take in empty readable box is spaced");
 
-        // Clicking pFlow's own capsule/waveform does not reset the spacing fact.
+        // Serious 1: lying 16-char Docs buffer (fact outranks read; mismatch marks window per window).
+        var lying16 = new FieldState(700, 100, "", "unrelated text  ", 16, 0);
+        var lying16Zwsp = new FieldState(701, 100, "", new string('\u200B', 16), 16, 0);
+        var lying16AtZero = new FieldState(702, 100, "", "0123456789abcdef", 0, 0);
+        // 1. Typed "Hi Sam," then a take in a box whose read is 16 unrelated characters -> one space.
+        foreach (var lying in new[] { lying16, lying16AtZero }) {
+            var t = new CaretSpacing();
+            t.OnWindowChanged(lying.Window);
+            t.OnKeyDown(0xBC, false, false, false); // typed comma
+            var (typedTake, _) = InsertionSpacing.PrepareForDelivery("please check.", null, lying, null, t, lying.Window);
+            Check("Hi Sam," + typedTake == "Hi Sam, please check. ", "typed Hi Sam, then take in 16-char lying box has one space");
+            Check(t.ReadsMismatched(lying.Window), "lying 16-char read differing from typed fact marks window");
+        }
+        {
+            // Rule (a) independently of (c): read agrees on kind (word before caret) but mid-word AtCaret would suppress space; fact still wins.
+            var midWordRead = new FieldState(703, 100, "", "unrelated buffer", 3, 0);
+            var t = new CaretSpacing();
+            t.OnWindowChanged(703);
+            t.OnKeyDown(0xBC, false, false, false);
+            var (typedTake, _) = InsertionSpacing.PrepareForDelivery("please check.", null, midWordRead, null, t, 703);
+            Check(typedTake.StartsWith(" please check.", StringComparison.Ordinal), "known fact outranks read for leading space even when read agrees on kind");
+        }
+        {
+            var t = new CaretSpacing();
+            t.OnWindowChanged(lying16Zwsp.Window);
+            t.OnKeyDown(0xBC, false, false, false); // typed comma
+            var (typedTake, _) = InsertionSpacing.PrepareForDelivery("please check.", null, lying16Zwsp, null, t, lying16Zwsp.Window);
+            Check("Hi Sam," + typedTake == "Hi Sam, please check. ", "typed Hi Sam, then take in 16-char residue-only box has one space");
+        }
+
+        // 2. Two takes in a row in that 16-char lying box: one space, and window is marked after the second.
+        {
+            var t = new CaretSpacing();
+            var (l1, _) = InsertionSpacing.PrepareForDelivery("Harbor lights.", null, lying16, null, t, 700);
+            t.OnPasted(l1, 700);
+            Check(!t.ReadsMismatched(700), "first take with unknown fact does not mark window yet");
+            var (l2, _) = InsertionSpacing.PrepareForDelivery("Boats are in.", null, lying16, null, t, 700);
+            t.OnPasted(l2, 700);
+            Check(l1 + l2 == "Harbor lights. Boats are in. ", "two takes in a row in 16-char lying box have one space between");
+            Check(t.ReadsMismatched(700), "window is marked after second take in lying box");
+
+            // 3. After the mark, click back to end of finished sentence then a take -> spaced by sentence-end space.
+            t.OnClick();
+            Check(t.State == BeforeCaret.Unknown && t.ReadsMismatched(700), "click clears fact but preserves window mark");
+            var lyingLetters = new FieldState(700, 100, "", "unrelated buffer", 16, 0);
+            var (l3, _) = InsertionSpacing.PrepareForDelivery("Rain is coming.", null, lyingLetters, null, t, 700);
+            Check(l1 + l2 + l3 == "Harbor lights. Boats are in. Rain is coming. ", "after mark, click back to end of sentence is spaced by sentence-end space");
+
+            // 6. The mark is per window: another truthful window with unknown fact still reads and spaces cleanly.
+            t.OnWindowChanged(800);
+            Check(!t.ReadsMismatched(800) && t.ReadsMismatched(700), "mismatch mark is per window");
+            var otherWindow = new FieldState(800, 200, "id", "Hello.", 6, 0);
+            var (otherTake, _) = InsertionSpacing.PrepareForDelivery("world", null, otherWindow, null, t, 800);
+            Check(otherTake == " world" && !t.ReadsMismatched(800), "unmarked window still gets space from truthful read when fact is unknown");
+        }
+
+        // 4. Truthful box (Notepad-like) is never marked across ten takes.
+        {
+            var notepad = new CaretSpacing();
+            string doc = "";
+            string[] takes = [
+                "First sentence.", "Second sentence.", "Third phrase", "fourth phrase.",
+                "Fifth sentence!", "Sixth?", "Seventh line.\n", "Eighth sentence.",
+                "Ninth phrase", "Tenth sentence."
+            ];
+            for (int i = 0; i < takes.Length; i++) {
+                var state = new FieldState(900, 300, "edit", doc, doc.Length, 0);
+                var (padded, _) = InsertionSpacing.PrepareForDelivery(takes[i], null, state, null, notepad, 900);
+                doc += padded;
+                notepad.OnPasted(padded, 900);
+                Check(!notepad.ReadsMismatched(900), $"truthful Notepad box never marked on take {i + 1}");
+            }
+            Check(!doc.Contains("  "), "truthful Notepad box has no double spaces across ten takes");
+            Check(doc.Contains("First sentence. Second sentence. Third phrase fourth phrase."), "truthful Notepad box spaces ten takes cleanly");
+        }
+
+        // 5. Fact unknown in a truthful box with text before caret gets the space from the read.
+        {
+            var truthful = new FieldState(901, 300, "id", "Hello", 5, 0);
+            var fresh = new CaretSpacing();
+            var (pRead, _) = InsertionSpacing.PrepareForDelivery("world", null, truthful, null, fresh, 901);
+            Check(pRead == " world" && !fresh.ReadsMismatched(901), "fact unknown in truthful box gets space from read");
+        }
+
+        // Clicking pFlow's own capsule/waveform is detected by ClickInOwnWindow so SpacingWatch does not call OnClick.
         var ownBounds = new[] { new WorkArea(100, 200, 120, 40) };
         Check(CaretSpacing.ClickInOwnWindow(150, 220, ownBounds), "click inside capsule rect is own window");
         Check(!CaretSpacing.ClickInOwnWindow(50, 50, ownBounds), "click outside capsule rect is not own window");
-        var capTracker = new CaretSpacing();
-        capTracker.OnPasted("hello", 500);
-        capTracker.OnClick(onOwnWindow: true);
-        Check(capTracker.State == BeforeCaret.NeedsGap, "own-window click preserves spacing fact");
-        var (afterCap, _) = InsertionSpacing.PrepareForDelivery("world", null, emptyReadable, null, capTracker.State);
-        Check(afterCap == " world", "take after clicking waveform stays spaced");
 
-        // Readable field with placeholder (empty T3 Code / Chat box): no stray space.
-        var emptyWeb = new FieldState(1, 2, "id", "Write a message", 0, 0);
-        var (pEmpty, _) = InsertionSpacing.PrepareForDelivery("Hello", null, emptyWeb, new EditorPlaceholder.Start("Write a message"), BeforeCaret.NeedsGap);
-        Check(pEmpty == "Hello", "readable placeholder box gets no stray space");
-
-        // Readable field with text before caret uses AtCaret.
-        var readable = new FieldState(1, 2, "id", "Hello", 5, 0);
-        var (pRead, _) = InsertionSpacing.PrepareForDelivery("world", null, readable, null, BeforeCaret.Unknown);
-        Check(pRead == " world", "readable field uses AtCaret");
+        // Readable field with placeholder (empty T3 Code / Chat box): no stray space before first word.
+        var emptyWeb = new FieldState(1, 2, "id", "Write a message", 15, 0);
+        var (pEmpty, _) = InsertionSpacing.PrepareForDelivery("Hello", null, emptyWeb, new EditorPlaceholder.Start("Write a message"), new CaretSpacing(), 1);
+        Check(pEmpty == "Hello", "readable placeholder box gets no stray leading space");
+        var (pEmptySentence, _) = InsertionSpacing.PrepareForDelivery("See you at noon.", null, emptyWeb, new EditorPlaceholder.Start("Write a message"), new CaretSpacing(), 1);
+        Check(pEmptySentence == "See you at noon. ", "empty box gets sentence-end trailing space");
 
         // Card lines never repeat "Press Ctrl+V" or "Click where you want it".
         foreach (var (status, card) in new[] {

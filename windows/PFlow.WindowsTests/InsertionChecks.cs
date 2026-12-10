@@ -6,13 +6,13 @@ internal static partial class Program
     static void NativeInsertion()
     {
         var tracker = new CaretSpacing();
-        var (first, _) = InsertionSpacing.PrepareForDelivery("Morgan checked the blue bicycle.", null, null, null, tracker.State);
+        var (first, _) = InsertionSpacing.PrepareForDelivery("Morgan checked the blue bicycle.", null, null, null, tracker, 1);
         Check("first unreadable take adds sentence trailing space", first == "Morgan checked the blue bicycle. ");
         tracker.OnPasted(first, 1);
-        var (second, _) = InsertionSpacing.PrepareForDelivery("Alex checked the red helmet.", null, null, null, tracker.State);
+        var (second, _) = InsertionSpacing.PrepareForDelivery("Alex checked the red helmet.", null, null, null, tracker, 1);
         Check("second unreadable take avoids double space", second == "Alex checked the red helmet. ");
         var readable = new FieldState(1, 1, "fixture", "Before. After.", 8, 0);
-        var (mid, _) = InsertionSpacing.PrepareForDelivery("Morgan arrived.", null, readable, null, BeforeCaret.Unknown);
+        var (mid, _) = InsertionSpacing.PrepareForDelivery("Morgan arrived.", null, readable, null, new CaretSpacing(), 1);
         Check("readable middle insertion spaces cleanly", mid == "Morgan arrived. ");
     }
 }

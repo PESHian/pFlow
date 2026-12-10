@@ -54,16 +54,57 @@ public static class InsertionSpacing
         return i >= 0 && text[i] is '.' or '!' or '?';
     }
 
-    public static (string Text, string? Rtf) PrepareForDelivery(string text, string? rtf, FieldState? readable, EditorPlaceholder.Start? emptyEditor, BeforeCaret before)
+    public static bool LeftNeedsGap(string value, int start)
     {
-        Padding padding;
-        if (readable != null && (readable.Text.Length > 0 || emptyEditor != null)) {
-            var seen = EditorPlaceholder.Seen(readable, emptyEditor);
-            padding = AtCaret(text, seen.Text, seen.Start, seen.Length);
-        } else {
-            padding = ForUnreadable(text, before);
+        if (value.Length == 0 || start <= 0 || start > value.Length) return false;
+        int[] boundaries = StringInfo.ParseCombiningCharacters(value);
+        int index = start == value.Length ? boundaries.Length : Array.BinarySearch(boundaries, start);
+        if (index <= 0) return false;
+        string left = value[boundaries[index - 1]..start];
+        return NeedsGap(left, "a");
+    }
+
+    public static (string Text, string? Rtf) PrepareForDelivery(
+        string text, string? rtf, FieldState? readable, EditorPlaceholder.Start? emptyEditor,
+        CaretSpacing spacing, long window)
+    {
+        var (paddedText, paddedRtf, markMismatched) = PrepareForDelivery(text, rtf, readable, emptyEditor, spacing.State, spacing.ReadsMismatched(window));
+        if (markMismatched) spacing.MarkReadsMismatched(window);
+        return (paddedText, paddedRtf);
+    }
+
+    public static (string Text, string? Rtf, bool MarkWindowMismatched) PrepareForDelivery(
+        string text, string? rtf, FieldState? readable, EditorPlaceholder.Start? emptyEditor,
+        BeforeCaret before, bool windowMarkedMismatched = false)
+    {
+        if (text.Length == 0) return (text, rtf, false);
+        FieldState? seen = readable != null ? EditorPlaceholder.Seen(readable, emptyEditor) : null;
+        bool hasNonEmptyRead = seen != null && seen.Text.Length > 0 && !seen.Text.All(EditorPlaceholder.IsResidue);
+        bool factKnown = before != BeforeCaret.Unknown;
+        bool markMismatched = false;
+
+        // A read is usable only when non-empty after placeholder filtering and this window is not marked.
+        bool usable = hasNonEmptyRead && !windowMarkedMismatched;
+        if (factKnown && hasNonEmptyRead) {
+            bool factNeedsGap = before == BeforeCaret.NeedsGap;
+            bool readNeedsGap = LeftNeedsGap(seen!.Text, seen.Start);
+            if (factNeedsGap != readNeedsGap) {
+                markMismatched = true;
+                usable = false;
+            }
         }
-        return (padding.Apply(text), rtf == null ? null : RichText.Pad(rtf, padding.Before, padding.After));
+
+        Padding fromRead = usable ? AtCaret(text, seen!.Text, seen.Start, seen.Length) : new("", "");
+        string lead;
+        if (factKnown) {
+            string first = StringInfo.GetNextTextElement(text);
+            lead = before == BeforeCaret.NeedsGap && NeedsGap("a", first) ? " " : "";
+        } else {
+            lead = usable ? fromRead.Before : "";
+        }
+        string trail = usable ? fromRead.After : (EndsSentence(text) ? " " : "");
+        var padding = new Padding(lead, trail);
+        return (padding.Apply(text), rtf == null ? null : RichText.Pad(rtf, padding.Before, padding.After), markMismatched);
     }
     static bool IsWord(string value) => value.EnumerateRunes().Any(Rune.IsLetterOrDigit);
     /// Chinese and Japanese are written without spaces between words.

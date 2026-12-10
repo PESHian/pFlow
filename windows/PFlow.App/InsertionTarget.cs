@@ -182,7 +182,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
             if (selections.Length != 1 || deadline.Over) return (null, null);
             var document = tp.DocumentRange;
             string text = DocumentText(focused, document);
-            if (deadline.Over || text.Length == 0) return (null, null);
+            if (deadline.Over) return (null, null);
             var prefix = document.Clone();
             prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, selections[0], TextPatternRangeEndpoint.Start);
             int caretStart = DocumentText(focused, prefix).Length;

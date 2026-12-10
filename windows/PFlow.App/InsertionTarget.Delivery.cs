@@ -87,7 +87,7 @@ internal sealed partial class InsertionTarget
         long frontWindow = facts.FrontWindow ?? 0;
         spacing.OnWindowChanged(frontWindow);
         var (readable, emptyEditor) = ReadCaretForSpacing();
-        var (paddedText, paddedRtf) = InsertionSpacing.PrepareForDelivery(text, rtf, readable, emptyEditor, spacing.State);
+        var (paddedText, paddedRtf) = InsertionSpacing.PrepareForDelivery(text, rtf, readable, emptyEditor, spacing, frontWindow);
         return await PasteOnce(lease!, text, paddedText, paddedRtf, keepClipboard, spacing, frontWindow, cancel);
     }
 

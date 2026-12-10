@@ -11,10 +11,22 @@ public enum BeforeCaret
 public sealed class CaretSpacing
 {
     readonly object sync = new();
+    readonly HashSet<long> mismatchedWindows = [];
     long lastWindow;
     BeforeCaret state = BeforeCaret.Unknown;
 
     public BeforeCaret State { get { lock (sync) return state; } }
+
+    public bool ReadsMismatched(long window)
+    {
+        lock (sync) return window != 0 && mismatchedWindows.Contains(window);
+    }
+
+    public void MarkReadsMismatched(long window)
+    {
+        if (window == 0) return;
+        lock (sync) mismatchedWindows.Add(window);
+    }
 
     public void OnWindowChanged(long window)
     {
@@ -25,9 +37,8 @@ public sealed class CaretSpacing
         }
     }
 
-    public void OnClick(bool onOwnWindow = false)
+    public void OnClick()
     {
-        if (onOwnWindow) return;
         lock (sync) state = BeforeCaret.Unknown;
     }
 
@@ -59,7 +70,8 @@ public sealed class CaretSpacing
             char last = pastedText[^1];
             state = last is '\n' or '\r' ? BeforeCaret.LineBreak
                 : char.IsWhiteSpace(last) ? BeforeCaret.Space
-                : BeforeCaret.NeedsGap;
+                : InsertionSpacing.LeftNeedsGap(pastedText, pastedText.Length) ? BeforeCaret.NeedsGap
+                : BeforeCaret.Space;
         }
     }
 
