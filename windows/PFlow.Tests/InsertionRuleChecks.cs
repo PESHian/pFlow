@@ -26,6 +26,15 @@ internal static class InsertionRuleChecks
         // Places pFlow never types into, whatever the path.
         Check("no-type places: consoles and terminals by window class", new[] { "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty", "VirtualConsoleClass", "PuTTY" }
             .All(c => NoTypePlaces.Refusal(c, "", "fictional", null) == NoTypePlaces.Terminal));
+        Check("no-type places: Linux terminals by window class", new[] {
+            "foot", "kitty", "ghostty", "com.mitchellh.ghostty", "org.gnome.Console", "org.gnome.Terminal",
+            "org.gnome.Ptyxis", "org.kde.konsole", "konsole", "XTerm", "UXTerm", "URxvt", "Alacritty", "org.wezfurlong.wezterm"
+        }.All(c => NoTypePlaces.Refusal(c, "", "fictional", null) == NoTypePlaces.Terminal));
+        Check("no-type places: Linux terminals by program name", new[] {
+            "alacritty", "wezterm-gui", "foot", "footclient", "kitty", "ghostty", "kgx", "gnome-terminal",
+            "gnome-terminal-server", "konsole", "xterm", "uxterm", "urxvt", "rxvt", "st", "xfce4-terminal",
+            "tilix", "terminator", "wezterm", "rio", "ptyxis"
+        }.All(p => NoTypePlaces.Refusal("Fictional", "", p, null) == NoTypePlaces.Terminal));
         Check("no-type places: a terminal's focused control or its program", NoTypePlaces.Refusal("Fictional", "PseudoConsoleWindow", "fictional", null) == NoTypePlaces.Terminal
             && NoTypePlaces.Refusal("Fictional", "", "WindowsTerminal", null) == NoTypePlaces.Terminal && NoTypePlaces.Refusal("Fictional", "", "windowsterminal", null) == NoTypePlaces.Terminal);
         Check("no-type places: the terminal panel inside VS Code (xterm.js's input box)", NoTypePlaces.Refusal("Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", "Code", "xterm-helper-textarea") == NoTypePlaces.Terminal
