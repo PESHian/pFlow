@@ -83,13 +83,19 @@ internal sealed partial class Program : Application
             capsule.AudioLevel = () => recorder?.Level ?? 0;
             preview = new LivePreview(store) { KeepOpen = true };
             prompt = new PromptCard(store); prompt.SecondaryPressed += OpenSettings;
-            foreach (var floating in new Window[] { capsule, preview, prompt }) floating.SourceInitialized += (sender, _) => InsertionTarget.RefusedWindows.Add(new System.Windows.Interop.WindowInteropHelper((Window)sender!).Handle);
             _ = new DispatcherTimer(TimeSpan.FromMilliseconds(200), DispatcherPriority.Background, (_, _) => ClipboardLease.RestorePending(), Dispatcher);
             // A saved Right Alt where a keyboard layout on this PC has AltGr becomes Right Windows; Settings says so once.
             if (store.Preferences.FitActivationKey(KeyboardLayouts.HasAltGr()))
                 try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             keyboard = new KeyboardHook(OnTrigger, store.Preferences.ActivationKey) { Enabled = store.Preferences.Enabled };
             spacingWatch = new SpacingWatch((vk, ctrl, alt, win) => caretSpacing.OnKeyDown(vk, ctrl, alt, win), () => caretSpacing.OnClick(), keyboard.IsActivationKey);
+            foreach (var floating in new Window[] { capsule, preview, prompt }) floating.SourceInitialized += (sender, _) => {
+                var w = (Window)sender!;
+                IntPtr h = new WindowInteropHelper(w).Handle;
+                InsertionTarget.RefusedWindows.Add(h);
+                // Click-through preview reaches the target app; capsule and card clicks stay in pFlow.
+                if (w != preview) spacingWatch.AddOwnWindow(h);
+            };
             spacingWatch.Start();
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add(TrayMenu.ShowControl, null, (_, _) => Dispatcher.Invoke(capsule.Reveal));

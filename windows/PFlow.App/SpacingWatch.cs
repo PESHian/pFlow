@@ -8,6 +8,7 @@ internal sealed class SpacingWatch : IDisposable
     readonly Func<Native.HookKey, bool>? activationKey;
     readonly Native.HookProc keyboardCallback, mouseCallback;
     readonly ManualResetEventSlim ready = new();
+    IntPtr[] ownWindows = [];
     IntPtr keyboard, mouse;
     uint threadId;
     volatile bool ended;
@@ -19,6 +20,18 @@ internal sealed class SpacingWatch : IDisposable
         this.activationKey = activationKey;
         keyboardCallback = OnKey;
         mouseCallback = OnMouse;
+    }
+
+    internal void AddOwnWindow(IntPtr window)
+    {
+        if (window == IntPtr.Zero) return;
+        lock (this) {
+            if (Array.IndexOf(ownWindows, window) >= 0) return;
+            var next = new IntPtr[ownWindows.Length + 1];
+            Array.Copy(ownWindows, next, ownWindows.Length);
+            next[^1] = window;
+            Volatile.Write(ref ownWindows, next);
+        }
     }
 
     internal void Start()
@@ -63,9 +76,24 @@ internal sealed class SpacingWatch : IDisposable
 
     IntPtr OnMouse(int code, IntPtr wp, IntPtr lp)
     {
-        if (code >= 0 && PersonInput.Counts((int)wp.ToInt64(), false, false))
-            onClick();
+        if (code >= 0 && PersonInput.Counts((int)wp.ToInt64(), false, false)) {
+            var info = Marshal.PtrToStructure<HookMouse>(lp);
+            if (!InOwnWindow(info.X, info.Y)) onClick();
+        }
         return Native.CallNextHookEx(mouse, code, wp, lp);
+    }
+
+    bool InOwnWindow(int x, int y)
+    {
+        var windows = Volatile.Read(ref ownWindows);
+        if (windows.Length == 0) return false;
+        Span<WorkArea> bounds = stackalloc WorkArea[windows.Length];
+        int count = 0;
+        foreach (var w in windows) {
+            if (w != IntPtr.Zero && IsWindowVisible(w) && Native.GetWindowRect(w, out var r))
+                bounds[count++] = new WorkArea(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+        }
+        return CaretSpacing.ClickInOwnWindow(x, y, bounds[..count]);
     }
 
     static bool Down(int vk) => (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -75,8 +103,10 @@ internal sealed class SpacingWatch : IDisposable
         if (threadId != 0 && !ended) PostThreadMessage(threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
     }
 
+    [StructLayout(LayoutKind.Sequential)] struct HookMouse { public int X, Y; public uint Data, Flags, Time; public nuint Extra; }
     [StructLayout(LayoutKind.Sequential)] struct Msg { public IntPtr Window; public uint Id; public IntPtr WParam, LParam; public uint Time; public int X, Y; }
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern int GetMessage(out Msg message, IntPtr window, uint min, uint max);
     [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref Msg message);
     [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint message, IntPtr wp, IntPtr lp);

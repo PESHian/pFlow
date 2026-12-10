@@ -25,9 +25,18 @@ public sealed class CaretSpacing
         }
     }
 
-    public void OnClick()
+    public void OnClick(bool onOwnWindow = false)
     {
+        if (onOwnWindow) return;
         lock (sync) state = BeforeCaret.Unknown;
+    }
+
+    public static bool ClickInOwnWindow(int x, int y, ReadOnlySpan<WorkArea> ownVisibleWindows)
+    {
+        foreach (var r in ownVisibleWindows)
+            if (x >= r.X && x < r.X + r.Width && y >= r.Y && y < r.Y + r.Height)
+                return true;
+        return false;
     }
 
     public void OnKeyDown(uint vk, bool ctrl, bool alt, bool win)

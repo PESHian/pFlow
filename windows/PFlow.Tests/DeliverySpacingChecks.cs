@@ -131,6 +131,29 @@ static class DeliverySpacingChecks
         Check(InsertionSpacing.EndsSentence("He said \"hi.\""), "closing quote after period ends sentence");
         Check(InsertionSpacing.EndsSentence("Done!\u201D"), "curly closing quote after exclamation ends sentence");
 
+        // Readable field with empty text (Docs hidden input box) counts as unreadable for spacing.
+        var emptyReadable = new FieldState(1, 2, "", "", 0, 0);
+        var docsTracker = new CaretSpacing();
+        var (d1, _) = InsertionSpacing.PrepareForDelivery("Harbor lights.", null, emptyReadable, null, docsTracker.State);
+        Check(d1 == "Harbor lights. ", "first take in empty readable box has no leading space");
+        docsTracker.OnPasted(d1, 1);
+        var (d2, _) = InsertionSpacing.PrepareForDelivery("Boats are in.", null, emptyReadable, null, docsTracker.State);
+        Check(d1 + d2 == "Harbor lights. Boats are in. ", "two takes in empty readable box have one space between");
+        docsTracker.OnKeyDown(0xBC, false, false, false); // typed comma
+        var (d3, _) = InsertionSpacing.PrepareForDelivery("please check.", null, emptyReadable, null, docsTracker.State);
+        Check("Hi Sam," + d3 == "Hi Sam, please check. ", "typed comma then take in empty readable box is spaced");
+
+        // Clicking pFlow's own capsule/waveform does not reset the spacing fact.
+        var ownBounds = new[] { new WorkArea(100, 200, 120, 40) };
+        Check(CaretSpacing.ClickInOwnWindow(150, 220, ownBounds), "click inside capsule rect is own window");
+        Check(!CaretSpacing.ClickInOwnWindow(50, 50, ownBounds), "click outside capsule rect is not own window");
+        var capTracker = new CaretSpacing();
+        capTracker.OnPasted("hello", 500);
+        capTracker.OnClick(onOwnWindow: true);
+        Check(capTracker.State == BeforeCaret.NeedsGap, "own-window click preserves spacing fact");
+        var (afterCap, _) = InsertionSpacing.PrepareForDelivery("world", null, emptyReadable, null, capTracker.State);
+        Check(afterCap == " world", "take after clicking waveform stays spaced");
+
         // Readable field with placeholder (empty T3 Code / Chat box): no stray space.
         var emptyWeb = new FieldState(1, 2, "id", "Write a message", 0, 0);
         var (pEmpty, _) = InsertionSpacing.PrepareForDelivery("Hello", null, emptyWeb, new EditorPlaceholder.Start("Write a message"), BeforeCaret.NeedsGap);

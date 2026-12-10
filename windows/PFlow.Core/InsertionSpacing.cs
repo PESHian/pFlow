@@ -57,7 +57,7 @@ public static class InsertionSpacing
     public static (string Text, string? Rtf) PrepareForDelivery(string text, string? rtf, FieldState? readable, EditorPlaceholder.Start? emptyEditor, BeforeCaret before)
     {
         Padding padding;
-        if (readable != null) {
+        if (readable != null && (readable.Text.Length > 0 || emptyEditor != null)) {
             var seen = EditorPlaceholder.Seen(readable, emptyEditor);
             padding = AtCaret(text, seen.Text, seen.Start, seen.Length);
         } else {

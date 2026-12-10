@@ -9,25 +9,57 @@ internal static class DeliveryChecks
         int checks = 0;
         void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL delivery: " + name); checks++; }
 
-        // 1. Healthy paste into unreadable field (Google Docs): one dispatch, zero typed keys, no card, unpadded History.
+        // 1. Healthy paste into empty readable field (Google Docs hidden input box):
+        //    first take has no leading space, two takes in a row have one space between, typed "Hi Sam," then take is spaced.
         {
-            var store = new StateStore(Path.Combine(root, "healthy-unreadable"));
+            var store = new StateStore(Path.Combine(root, "healthy-docs-empty"));
             store.Preferences.CopyDictationToClipboard = false;
             store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
             store.Preferences.Templates.Clear(); store.Preferences.ActiveTemplateId = null;
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
-            var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+            var emptyDocs = new FieldState(500, 100, "", "", 0, 0);
             var spacing = new CaretSpacing();
-            var target = new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: null) };
-            var lease = new ClipboardLease();
-            ClipboardLease.NextReady = lease; ClipboardLease.NewReads = 0; ClipboardLease.KeptCopy = null;
-            var outcome = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default, spacing: spacing);
-            Check(outcome.Status == "Inserted" && outcome.Prompt == null, "healthy unreadable take has no card");
-            Check(lease.Dispatches == 1 && lease.LastPutText == "Harbor lights. ", "one paste with sentence-end trailing space");
-            Check(lease.Restored && !lease.Kept, "clipboard restored when CopyDictationToClipboard is off");
+
+            var payload1 = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+            var target1 = new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true), ReadableState = emptyDocs };
+            var lease1 = new ClipboardLease();
+            ClipboardLease.NextReady = lease1; ClipboardLease.NewReads = 0; ClipboardLease.KeptCopy = null;
+            var outcome1 = await pipeline.Deliver(payload1, 3, target1, IntPtr.Zero, (_, _) => {}, default, spacing: spacing);
+            Check(outcome1.Status == "Inserted" && outcome1.Prompt == null, "healthy Docs take 1 has no card");
+            Check(lease1.Dispatches == 1 && lease1.LastPutText == "Harbor lights. ", "first take in empty box has no leading space and sentence-end trailing space");
+            Check(lease1.Restored && !lease1.Kept, "clipboard restored when CopyDictationToClipboard is off");
             Check(store.History[^1].Text == "Harbor lights.", "History stores unpadded text");
             Check(spacing.State == BeforeCaret.Space, "spacing fact remembers trailing space");
             Check(!ClipboardLease.LastTypeable && ClipboardLease.NewReads == 0, "no typed fallback and prepared lease reused");
+
+            // Take 2 in same Docs box (still reads empty): one space between sentences.
+            var payload2 = await pipeline.Shape("Boats are in.", root, (_, _) => {}, default);
+            var target2 = new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true), ReadableState = emptyDocs };
+            var lease2 = new ClipboardLease();
+            ClipboardLease.NextReady = lease2;
+            var outcome2 = await pipeline.Deliver(payload2, 3, target2, IntPtr.Zero, (_, _) => {}, default, spacing: spacing);
+            Check(outcome2.Prompt == null && lease2.Dispatches == 1, "healthy Docs take 2 pastes once");
+            Check(lease1.LastPutText + lease2.LastPutText == "Harbor lights. Boats are in. ", "two sentence takes in Docs have one space between");
+
+            // Non-sentence take followed by another take in empty readable Docs box: one space between.
+            var wordSpacing = new CaretSpacing();
+            var w1 = await pipeline.Shape("Harbor lights", root, (_, _) => {}, default);
+            var wl1 = new ClipboardLease(); ClipboardLease.NextReady = wl1;
+            await pipeline.Deliver(w1, 3, new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: wordSpacing);
+            var w2 = await pipeline.Shape("near the pier", root, (_, _) => {}, default);
+            var wl2 = new ClipboardLease(); ClipboardLease.NextReady = wl2;
+            await pipeline.Deliver(w2, 3, new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: wordSpacing);
+            Check(wl1.LastPutText + wl2.LastPutText == "Harbor lights near the pier", "two non-sentence takes in Docs have one space between");
+
+            // Typed "Hi Sam," then dictated take into empty readable Docs box: spaced after comma.
+            var typedSpacing = new CaretSpacing();
+            typedSpacing.OnWindowChanged(500);
+            typedSpacing.OnKeyDown(0x48, false, false, false);
+            typedSpacing.OnKeyDown(0xBC, false, false, false); // comma
+            var pTyped = await pipeline.Shape("please check.", root, (_, _) => {}, default);
+            var lTyped = new ClipboardLease(); ClipboardLease.NextReady = lTyped;
+            await pipeline.Deliver(pTyped, 3, new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: typedSpacing);
+            Check("Hi Sam," + lTyped.LastPutText == "Hi Sam, please check. ", "typed Hi Sam, then take in Docs is spaced");
         }
 
         // 2. CopyDictationToClipboard keeps unpadded words on clipboard.
