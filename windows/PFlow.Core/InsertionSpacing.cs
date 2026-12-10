@@ -11,12 +11,19 @@ public enum SpacingReadKind
     Usable
 }
 
+public enum SpacingFactMode
+{
+    Watched,
+    Unwatched
+}
+
 public readonly record struct DeliverySpacing(
     string Text,
     string? Rtf,
     SpacingReadKind ReadKind,
     int ReadLength,
-    BeforeCaret Fact)
+    BeforeCaret Fact,
+    SpacingFactMode FactMode = SpacingFactMode.Watched)
 {
     public string LogSummary()
     {
@@ -27,7 +34,9 @@ public readonly record struct DeliverySpacing(
             SpacingReadKind.Usable => "usable",
             _ => "none"
         };
-        string decided = Fact != BeforeCaret.Unknown ? "fact:" + Fact : ReadKind == SpacingReadKind.Usable ? "read" : "none";
+        string decided = FactMode == SpacingFactMode.Unwatched
+            ? (ReadKind == SpacingReadKind.Usable ? "read" : Fact != BeforeCaret.Unknown ? "fact:" + Fact : "none")
+            : (Fact != BeforeCaret.Unknown ? "fact:" + Fact : ReadKind == SpacingReadKind.Usable ? "read" : "none");
         return $"spacing: read={read} len={ReadLength} fact={Fact} decided={decided}";
     }
 }
@@ -96,17 +105,20 @@ public static class InsertionSpacing
 
     public static DeliverySpacing PrepareForDelivery(
         string text, string? rtf, FieldState? readable, EditorPlaceholder.Start? emptyEditor,
-        BeforeCaret before)
+        BeforeCaret before, SpacingFactMode factMode = SpacingFactMode.Watched)
     {
         FieldState? seen = readable != null ? EditorPlaceholder.Seen(readable, emptyEditor) : null;
         int readLength = readable?.Text.Length ?? 0;
         SpacingReadKind readKind = ClassifyRead(readable, seen);
-        if (text.Length == 0) return new(text, rtf, readKind, readLength, before);
+        if (text.Length == 0) return new(text, rtf, readKind, readLength, before, factMode);
 
         bool usable = readKind == SpacingReadKind.Usable;
         Padding fromRead = usable ? AtCaret(text, seen!.Text, seen.Start, seen.Length) : new("", "");
+        bool useFact = factMode == SpacingFactMode.Unwatched
+            ? !usable && before != BeforeCaret.Unknown
+            : before != BeforeCaret.Unknown;
         string lead;
-        if (before != BeforeCaret.Unknown) {
+        if (useFact) {
             string first = StringInfo.GetNextTextElement(text);
             lead = before == BeforeCaret.Gap && NeedsGap("a", first) ? " " : "";
         } else {
@@ -114,7 +126,7 @@ public static class InsertionSpacing
         }
         string trail = usable ? fromRead.After : (EndsSentence(text) ? " " : "");
         var padding = new Padding(lead, trail);
-        return new(padding.Apply(text), rtf == null ? null : RichText.Pad(rtf, padding.Before, padding.After), readKind, readLength, before);
+        return new(padding.Apply(text), rtf == null ? null : RichText.Pad(rtf, padding.Before, padding.After), readKind, readLength, before, factMode);
     }
 
     static SpacingReadKind ClassifyRead(FieldState? readable, FieldState? seen)

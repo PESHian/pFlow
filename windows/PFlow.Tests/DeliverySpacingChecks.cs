@@ -311,6 +311,43 @@ static class DeliverySpacingChecks
         Check(readSummary == "spacing: read=usable len=12 fact=Unknown decided=read" && !readSummary.Contains("Private", StringComparison.OrdinalIgnoreCase),
             "word-free log summary reports usable read without document words");
 
+        // SpacingFactMode.Watched vs SpacingFactMode.Unwatched (Linux):
+        // Watched: known fact outranks usable read. Unwatched: usable read outranks stale fact; fact used only when read is not usable.
+        {
+            var trailingSpaceRead = new FieldState(1, 2, "id", "Hello ", 6, 0);
+            var watchedOverSpace = InsertionSpacing.PrepareForDelivery("world", null, trailingSpaceRead, null, BeforeCaret.Gap, SpacingFactMode.Watched);
+            Check(watchedOverSpace.Text == " world" && watchedOverSpace.LogSummary() == "spacing: read=usable len=6 fact=Gap decided=fact:Gap",
+                "Watched: known Gap fact outranks usable read ending in space");
+
+            var unwatchedOverSpace = InsertionSpacing.PrepareForDelivery("world", null, trailingSpaceRead, null, BeforeCaret.Gap, SpacingFactMode.Unwatched);
+            Check(unwatchedOverSpace.Text == "world" && unwatchedOverSpace.LogSummary() == "spacing: read=usable len=6 fact=Gap decided=read",
+                "Unwatched: usable read ending in space outranks stale Gap fact");
+
+            var wordEndRead = new FieldState(1, 2, "id", "Hello", 5, 0);
+            var watchedSpaceFact = InsertionSpacing.PrepareForDelivery("world", null, wordEndRead, null, BeforeCaret.Space, SpacingFactMode.Watched);
+            Check(watchedSpaceFact.Text == "world" && watchedSpaceFact.LogSummary() == "spacing: read=usable len=5 fact=Space decided=fact:Space",
+                "Watched: known Space fact outranks usable read ending in word");
+
+            var unwatchedSpaceFact = InsertionSpacing.PrepareForDelivery("world", null, wordEndRead, null, BeforeCaret.Space, SpacingFactMode.Unwatched);
+            Check(unwatchedSpaceFact.Text == " world" && unwatchedSpaceFact.LogSummary() == "spacing: read=usable len=5 fact=Space decided=read",
+                "Unwatched: usable read ending in word outranks stale Space fact");
+
+            var unwatchedNoRead = InsertionSpacing.PrepareForDelivery("world", null, null, null, BeforeCaret.Gap, SpacingFactMode.Unwatched);
+            Check(unwatchedNoRead.Text == " world" && unwatchedNoRead.LogSummary() == "spacing: read=none len=0 fact=Gap decided=fact:Gap",
+                "Unwatched: falls back to Gap fact when read is missing");
+
+            var unwatchedEmptyRead = InsertionSpacing.PrepareForDelivery("world", null, new FieldState(1, 2, "id", "", 0, 0), null, BeforeCaret.Gap, SpacingFactMode.Unwatched);
+            Check(unwatchedEmptyRead.Text == " world" && unwatchedEmptyRead.LogSummary() == "spacing: read=empty len=0 fact=Gap decided=fact:Gap",
+                "Unwatched: falls back to Gap fact when read is empty");
+
+            var unwatchedTracker = new CaretSpacing();
+            unwatchedTracker.OnPasted("Hello", 10);
+            unwatchedTracker.OnWindowChanged(20);
+            var unwatchedAfterSwitch = InsertionSpacing.PrepareForDelivery("world", null, null, null, unwatchedTracker.State, SpacingFactMode.Unwatched);
+            Check(unwatchedAfterSwitch.Text == "world" && unwatchedAfterSwitch.LogSummary() == "spacing: read=none len=0 fact=Unknown decided=none",
+                "Unwatched: window change resets fact to Unknown");
+        }
+
         // Card lines never repeat "Press Ctrl+V" or "Click where you want it".
         foreach (var (status, card) in new[] {
             (Delivery.FocusChangedStatus, DeliveryCard.ClipboardPaste),
