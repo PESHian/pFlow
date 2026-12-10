@@ -101,8 +101,8 @@ internal sealed class LocalTextModel
             await File.WriteAllTextAsync(prefix + ".prompt", prompt, timeout.Token);
             await File.WriteAllTextAsync(prefix + ".schema", JsonSerializer.Serialize(schema), timeout.Token);
             var info = new ProcessStartInfo(Executable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(Executable)! };
-            info.Environment.Remove("LLAMA_ARG_LOG_FILE"); info.Environment.Remove("LLAMA_ARG_LOG_JSONL");
-            foreach (var arg in new[] { "-m", ModelPath, "-f", prefix + ".prompt", "-jf", prefix + ".schema", "-c", "8192", "-n", "2048", "-t", Threads.ToString(), "-ngl", "0", "--temp", "0", "--seed", "1", "-no-cnv", "--no-display-prompt", "--simple-io", "--log-verbosity", "0", "--reasoning-budget", "0" }) info.ArgumentList.Add(arg);
+            EngineEnvironment.Offline(info.Environment);
+            foreach (var arg in new[] { "--offline", "-m", ModelPath, "-f", prefix + ".prompt", "-jf", prefix + ".schema", "-c", "8192", "-n", "2048", "-t", Threads.ToString(), "-ngl", "0", "--temp", "0", "--seed", "1", "-no-cnv", "--no-display-prompt", "--simple-io", "--log-verbosity", "0", "--reasoning-budget", "0" }) info.ArgumentList.Add(arg);
             using var process = Process.Start(info) ?? throw new IOException("The local text engine could not start.");
             using var kill = timeout.Token.Register(() => { try { if (!process.HasExited) process.Kill(true); } catch (InvalidOperationException) { } });
             var output = process.StandardOutput.ReadToEndAsync(timeout.Token); var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null);

@@ -15,17 +15,18 @@ internal sealed class ParakeetWorker : IDisposable
     static readonly VerifiedModelStamp verified = new();
     ParakeetWorker(Process process, List<FileStream> leases) { this.process = process; this.leases = leases; input = process.StandardInput.BaseStream; output = process.StandardOutput; _ = Drain(process.StandardError.BaseStream); }
     static async Task Drain(Stream stream) { try { await stream.CopyToAsync(Stream.Null); } catch (Exception e) when (e is IOException or ObjectDisposedException) { } }
-    internal static async Task<ParakeetWorker> Start(string assets, CancellationToken cancel)
+    internal static async Task<ParakeetWorker> Start(string assets, CancellationToken cancel, string? modelDirectory = null)
     {
         var leases = new List<FileStream>(); ParakeetWorker? worker = null;
         try {
-            string model = Path.Combine(assets, "models", ParakeetModel.Folder);
+            string model = modelDirectory ?? Path.Combine(assets, "models", ParakeetModel.Folder);
             foreach (var file in ParakeetModel.Files) await Verify(Path.Combine(model, file.FileName), file.Bytes, file.Sha, leases, cancel);
             string engine = Path.Combine(assets, "parakeet-engine");
             // Generated from the pinned NuGet runtime packages; never trust a package-local hash list.
             foreach (var file in ParakeetRuntime.Files(RuntimeInformation.ProcessArchitecture.ToString()))
                 await Verify(Path.Combine(engine, file.FileName), file.Bytes, file.Sha, leases, cancel);
             var info = new ProcessStartInfo(Path.Combine(engine, "pflow-parakeet.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            EngineEnvironment.Offline(info.Environment);
             info.ArgumentList.Add(model); info.ArgumentList.Add(SpeechThreads.Final(SpeechWorker.LogicalProcessors).ToString(System.Globalization.CultureInfo.InvariantCulture));
             worker = new(Process.Start(info) ?? throw new IOException("The faster speech engine could not start."), leases);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel); timeout.CancelAfter(TimeSpan.FromMinutes(2));

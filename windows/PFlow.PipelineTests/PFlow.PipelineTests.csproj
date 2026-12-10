@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup><ProjectReference Include="../PFlow.Core/PFlow.Core.csproj" />
-    <Compile Include="../PFlow.App/DictationPreparation.cs" Link="DictationPreparation.cs" /></ItemGroup>
+    <Compile Include="../PFlow.App/InsertionTarget.Blind.cs" Link="InsertionTarget.Blind.cs" /><Compile Include="../PFlow.App/DictationPreparation.cs" Link="DictationPreparation.cs" /><Compile Include="../PFlow.App/DictationPipeline.cs" Link="DictationPipeline.cs" /><Compile Include="../PFlow.App/InsertionTarget.Delivery.cs" Link="InsertionTarget.Delivery.cs" /></ItemGroup>
 </Project>

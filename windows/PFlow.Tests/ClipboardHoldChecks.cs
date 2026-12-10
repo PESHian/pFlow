@@ -14,7 +14,7 @@ internal static class ClipboardHoldChecks
 
     /// The clipboard: its text, its sequence number (one more for every change, as Windows counts), and another
     /// program holding it (Busy).
-    sealed class Board { public string Text = ""; public uint Sequence = 41; public bool Busy; public void Set(string text) { Text = text; Sequence++; } }
+    sealed class Board { public string Text = ""; public uint Sequence = 41; public bool Busy; public bool TargetOwner = true; public long Now = 100; public bool Answers; public int Asked; public void Set(string text) { Text = text; Sequence++; } }
     /// A saved copy of the clipboard; Freed once pFlow let it go.
     sealed class Saved(string text) { public readonly string Text = text; public bool Freed; }
     /// The app the words were pasted into: whether it answers now, and how often pFlow asked.
@@ -31,6 +31,10 @@ internal static class ClipboardHoldChecks
             Copy = new Saved(preserve ? board.Text : ""); SourceSequence = board.Sequence;
         }
         public Saved? Held => Copy;
+        public bool Finish(long now, bool sent, bool answers) => FinishExternalCopy(now, sent, () => answers,
+            () => !board.Busy && InspectExternalCopy(board.Sequence, board.TargetOwner));
+        protected override bool ResolveExternalCopy() => FinishExternalCopy(board.Now, true, () => { board.Asked++; return board.Answers; },
+            () => !board.Busy && InspectExternalCopy(board.Sequence, board.TargetOwner));
         public bool Ready(Saved saved, uint source) => Adopt(saved, source, board.Sequence);
         public void Put(string words)
         {
@@ -52,9 +56,85 @@ internal static class ClipboardHoldChecks
     public static int Run()
     {
         passed = 0;
-        SecondTakeEndsEarly(); SecondTakeSucceeds(); MootReturn(); ReadyCopies();
+        IgnoredCopies(); ExternalCopies(); SecondTakeEndsEarly(); SecondTakeSucceeds(); MootReturn(); ReadyCopies();
         Console.WriteLine($"{passed} clipboard return checks passed.");
         return passed;
+    }
+
+    static void ExternalCopies()
+    {
+        foreach (bool busy in new[] { false, true }) {
+            var returns = new ClipboardHold<Saved>.Returns(); var board = new Board { Text = PersonText };
+            var lease = new Lease(returns, board);
+            uint before = board.Sequence;
+            lease.BeginExternalCopy();
+            Check("unchanged sequence rejected", !lease.ObserveExternalCopy(before, before, true));
+            board.Set("Docs slice");
+            uint unlocked = board.Sequence; // Poll sees EmptyClipboard, before Chrome finishes its formats.
+            board.Sequence += 3;
+            Check("unlocked sequence precedes locked formats", unlocked == before + 1 && board.Sequence == before + 4);
+            Check("wrong starting sequence rejected", !lease.ObserveExternalCopy(before - 1, board.Sequence, true));
+            Check("foreign process rejected under lock", !lease.ObserveExternalCopy(before, board.Sequence, false));
+            Check("multi-format copy adopted under lock", lease.ObserveExternalCopy(before, board.Sequence, true));
+            board.Busy = busy;
+            Check("rejected external copy restore or pending", lease.Restore() == !busy);
+            lease.Dispose(); board.Busy = false; returns.Tick(100, board.Sequence);
+            Check("rejected busy/cancel copy returns person", board.Text == PersonText && returns.Count == 0);
+        }
+        var waiting = new ClipboardHold<Saved>.Returns(); var delayed = new Board { Text = PersonText };
+        var pending = new Lease(waiting, delayed);
+        pending.BeginExternalCopy();
+        Check("unresponsive wait retains copy", !pending.Finish(1000, true, false));
+        pending.Dispose(); delayed.Now = 1100;
+        waiting.Tick(delayed.Now, delayed.Sequence);
+        Check("timeout retains saved copy", waiting.Count == 1 && pending.Held != null);
+        Check("pending responsiveness asks throttled", delayed.Asked == 0);
+        delayed.Set("Late Docs slice"); delayed.Sequence += 3; delayed.Now = 1600;
+        waiting.Tick(delayed.Now, delayed.Sequence);
+        Check("late copy restored without manual observation", delayed.Text == PersonText && waiting.Count == 0);
+
+    }
+
+    static void IgnoredCopies()
+    {
+        foreach (bool sent in new[] { false, true }) {
+            var returns = new ClipboardHold<Saved>.Returns(); var board = new Board { Text = PersonText };
+            var lease = new Lease(returns, board); lease.BeginExternalCopy();
+            Check("ignored/view-only or unsent copy finishes immediately", lease.Finish(1000, sent, sent) && lease.Restore());
+            lease.Dispose(); board.Set(Newer); returns.Tick(1200, board.Sequence);
+            Check("same-browser manual copy survives ignored copy", board.Text == Newer && returns.Count == 0);
+        }
+        {
+            var returns = new ClipboardHold<Saved>.Returns(); var board = new Board { Text = PersonText };
+            var lease = new Lease(returns, board); lease.BeginExternalCopy();
+            Check("hung browser waits", !lease.Finish(1000, true, false));
+            board.Set(Newer); board.TargetOwner = false;
+            Check("another process copy never adopted", lease.Finish(1100, true, false) && lease.Restore() && board.Text == Newer);
+            lease.Dispose();
+        }
+        {
+            var returns = new ClipboardHold<Saved>.Returns(); var board = new Board { Text = PersonText };
+            var lease = new Lease(returns, board); lease.BeginExternalCopy();
+            Check("unresponsive copy waits initially", !lease.Finish(1000, true, false));
+            Check("responsive empty copy ends wait", lease.Finish(1600, true, true) && lease.Restore());
+            lease.Dispose(); Check("empty copy leaves no pending lease", returns.Count == 0);
+        }
+        {
+            var returns = new ClipboardHold<Saved>.Returns(); var board = new Board { Text = PersonText };
+            var lease = new Lease(returns, board); lease.BeginExternalCopy(); board.Busy = true;
+            Check("locked clipboard waits", !lease.Finish(1000, true, true));
+            Check("hung/locked cap is absolute", lease.Finish(ClipboardReturn.LimitMs, true, false));
+            lease.Dispose(); Check("cap releases pending lease", returns.Count == 0);
+        }
+        {
+            var returns = new ClipboardHold<Saved>.Returns(); var board = new Board { Text = PersonText };
+            var lease = new Lease(returns, board); uint before = board.Sequence; lease.BeginExternalCopy();
+            board.Set("Docs slice"); board.Busy = true;
+            Check("observed locked copy waits", !lease.Finish(1000, true, true));
+            board.Busy = false;
+            Check("observed locked copy restored", lease.Finish(1100, true, true) && lease.Restore() && board.Text == PersonText);
+            lease.Dispose();
+        }
     }
 
     static void ReadyCopies()

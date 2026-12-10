@@ -40,6 +40,36 @@ public abstract class ClipboardHold<T> : IDisposable where T : class
     protected bool Installed { get; set; }
     /// The clipboard pFlow's words made (then the person's copy, once back).
     public uint InstalledSequence { get; protected set; }
+    protected bool ExternalCopyPending { get; private set; }
+    long externalStarted, externalLastAsk;
+    public void BeginExternalCopy(long now = 0) { externalStarted = now; externalLastAsk = long.MinValue / 2; ExternalCopyPending = true; Installed = true; InstalledSequence = SourceSequence; }
+    public bool FinishExternalCopy(long now, bool sent, Func<bool> answers, Func<bool> inspect)
+    {
+        if (!ExternalCopyPending) return true;
+        if (!sent || now - externalStarted >= ClipboardReturn.LimitMs) { AbandonExternalCopy(); return true; }
+        bool responsive = false;
+        if (now - externalLastAsk >= ClipboardReturn.AskEveryMs) {
+            externalLastAsk = now;
+            responsive = answers(); // Never called from inside the clipboard lock.
+        }
+        if (!inspect()) return false; // Locked clipboard: keep the saved copy until inspection is possible.
+        if (ExternalCopyPending && responsive) AbandonExternalCopy();
+        return !ExternalCopyPending;
+    }
+    protected bool InspectExternalCopy(uint current, bool targetOwner)
+    {
+        if (current == SourceSequence) return true;
+        if (!ObserveExternalCopy(SourceSequence, current, targetOwner)) AbandonExternalCopy();
+        return true;
+    }
+    public bool ObserveExternalCopy(uint before, uint current, bool targetOwner) {
+        if (!ExternalCopyPending || before != SourceSequence || current == before || !targetOwner) return false;
+        InstalledSequence = current; ExternalCopyPending = false; return true;
+    }
+    public void AbandonExternalCopy() { ExternalCopyPending = false; Installed = false; }
+    protected virtual bool ResolveExternalCopy() => !ExternalCopyPending;
+    Action? afterRestore;
+    public void AfterRestore(Action action) { if (restored) action(); else afterRestore = action; }
     bool restored;
     DeferredRestore? deferred;
     Func<bool>? appAnswers;
@@ -71,10 +101,12 @@ public abstract class ClipboardHold<T> : IDisposable where T : class
     /// The person's copy back, unless a newer copy took the place of pFlow's words (never overwritten).
     public bool Restore()
     {
+        if (!ResolveExternalCopy()) return false;
         if (!Installed || restored) return true;
         bool? back = PutBack(Copy!, InstalledSequence, out uint clipboard);
         if (back == null) { restored = true; return true; }
         InstalledSequence = clipboard; restored = back.Value;
+        if (restored) { var action = afterRestore; afterRestore = null; action?.Invoke(); }
         return back.Value;
     }
     /// Under the clipboard lock: the copy back only while the clipboard is still `ours` (pFlow's words). Null when it is
@@ -97,5 +129,5 @@ public abstract class ClipboardHold<T> : IDisposable where T : class
     /// The return is over (the copy is back, kept, or moot): the saved copy is not needed any more.
     void Release() { restored = true; if (Copy != null) Free(Copy); Copy = null; }
     /// Nothing left to give back: the copy is already back, or the clipboard no longer holds pFlow's words.
-    bool Moot(uint clipboard) => restored || clipboard != InstalledSequence;
+    bool Moot(uint clipboard) => !ExternalCopyPending && (restored || clipboard != InstalledSequence);
 }

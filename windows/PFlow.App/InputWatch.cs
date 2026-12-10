@@ -14,6 +14,9 @@ internal sealed class InputWatch
     // All input except pFlow's own tagged keys counts, including injected harness keys.
     /// The longest a watch lives: by then it has either answered or no longer vouches for anything.
     const int Lifetime = 5000;
+    // Published once by the UI thread; hooks never enumerate the UI's refused-window set.
+    static IntPtr capsuleWindow;
+    internal static void SetCapsuleWindow(IntPtr window) => Volatile.Write(ref capsuleWindow, window);
     const int WM_QUIT = 0x0012, WM_TIMER = 0x0113, WM_APP_FLUSH = 0x8001;
 
     readonly Native.HookProc keyboardCallback, mouseCallback;
@@ -71,10 +74,15 @@ internal sealed class InputWatch
 
     IntPtr OnMouse(int code, IntPtr wp, IntPtr lp)
     {
-        if (code >= 0) {
+        if (code >= 0 && PersonInput.Counts((int)wp.ToInt64(), false, false)) {
             var mouse = Marshal.PtrToStructure<HookMouse>(lp);
-            bool injected = false; // Count touch, pen, and other programs as person input.
-            if (PersonInput.Counts((int)wp.ToInt64(), injected, false)) Interlocked.Increment(ref seen);
+            // Only the capsule consumes clicks. The click-through preview reaches the page.
+            var window = Volatile.Read(ref capsuleWindow);
+            bool onCapsule = window != IntPtr.Zero && IsWindowVisible(window)
+                && Native.GetWindowRect(window, out var bounds)
+                && mouse.X >= bounds.Left && mouse.X < bounds.Right
+                && mouse.Y >= bounds.Top && mouse.Y < bounds.Bottom;
+            if (StandInEditor.CountsMouse(true, onCapsule, false)) Interlocked.Increment(ref seen);
         }
         return Native.CallNextHookEx(this.mouse, code, wp, lp);
     }
@@ -107,6 +115,8 @@ internal sealed class InputWatch
     {
         if (threadId != 0 && !ended) PostThreadMessage(threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
     }
+
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
 
     [StructLayout(LayoutKind.Sequential)] struct HookMouse { public int X, Y; public uint Data, Flags, Time; public nuint Extra; }
     [StructLayout(LayoutKind.Sequential)] struct Msg { public IntPtr Window; public int Id; public IntPtr WParam, LParam; public uint Time; public int X, Y; }

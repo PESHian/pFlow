@@ -2,7 +2,12 @@ using PFlow.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+BlindLiveChecks.Run();
+if (args.Contains("--blind-live-only")) return;
+StandInChecks.Run();
+if (args.Contains("--stand-in-only")) return;
 ListenerDefaultChecks.Run();
+if (args.Contains("--w043-only")) { Windows043Checks.Run(); await ParakeetDownloadChecks.Run(); return; }
 if (args.Contains("--listener-default-only")) return;
 if (args.Contains("--parakeet-only")) { SpeechChecks.Run(); await LiveTextChecks.Run(); return; }
 await DictionarySpellingChecks.Run();
@@ -24,6 +29,7 @@ if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
     Console.WriteLine(args[0] == "--cut-pcm" ? JsonSerializer.Serialize(cuts) : JsonSerializer.Serialize(plan)); return;
 }
 if (args.Length >= 1 && args[0] == "--fix030-only") { Fix030Checks.Run(args.ElementAtOrDefault(1)); return; }
+if (args.Contains("--w044-only")) { SpokenTemplateChecks.Run(); return; }
 if (args.Contains("--settled-only")) { SettledWordsChecks.Run(); return; }
 if (args.Contains("--w035-only")) { RespacedChecks.Run(); return; }
 if (args.Contains("--w031-only")) { FieldReadChecks.Run(); LandedChecks.Run(); QuietMicChecks.Run(); return; }
@@ -39,6 +45,8 @@ if (args.Contains("--w11c-only")) { TakeStartChecks.Run(); return; }
 if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideChecks.Run(); return; }
 if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); return; }
 if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
+Windows043Checks.Run();
+await ParakeetDownloadChecks.Run();
 Fix030Checks.Run();
 SettledWordsChecks.Run();
 FieldReadChecks.Run(); LandedChecks.Run(); QuietMicChecks.Run(); RespacedChecks.Run();
@@ -117,7 +125,7 @@ void TemplateCatalogChecks()
     var general = fresh.Templates.Single();
     Check("General notes offers every template option", general.Name == "General notes" && general.Title == "Notes" && general.HeadingStyle == "uppercase" && general.BoldHeadings == true && general.MissingText == "None mentioned." && general.Instructions.Contains("Do not add facts or advice.") && general.Sections.Count == 4 && general.Sections.All(s => s.Instructions.Length > 0) && general.Sections[0].Summarize && general.Sections[1].Bullets && general.Sections[2].IncludeFullDictation == true && general.Sections[3].Bullets);
     foreach (string phrase in new[] { "General notes", "notes layout", "general notes template" })
-        Check("General notes voice phrase selects the example", TemplateCommand.Parse("Use " + phrase + ". Fictional Morgan will inspect the bicycle Friday.", fresh.Templates) is { } command && command.Template.Id == general.Id && command.Text == "Fictional Morgan will inspect the bicycle Friday.");
+        Check("General notes voice phrase after Use stays narration", TemplateCommand.Parse("Use " + phrase + ". Fictional Morgan will inspect the bicycle Friday.", fresh.Templates) == null);
     const string fictional = "Fictional Morgan will inspect the bicycle Friday. The rear light is loose.";
     var formatted = RichText.RenderSections(fictional, general, ["A bicycle needs inspection.", "• The rear light is loose.", "", "• Morgan will inspect it Friday."]);
     Check("fictional General notes report keeps all details and styled headings", formatted.Text == "Notes\n\nSUMMARY\nA bicycle needs inspection.\n\nKEY POINTS\n• The rear light is loose.\n\nDETAILS\n" + fictional + "\n\nNEXT STEPS\n• Morgan will inspect it Friday." && formatted.Rtf!.Contains(@"\b SUMMARY\b0"));
@@ -420,10 +428,10 @@ Check("long Unicode insertion preserves prefix and suffix", original.Inserted(lo
 string directory = Path.Combine(Path.GetTempPath(), "pflow-fictional-" + Guid.NewGuid());
 Check("observed insertion normalizes line endings only", TextProcessing.SameText("李\r\n\r\n123", "李\n\n123") && !TextProcessing.SameText("李\n123", "李\n124"));
 var catalog = DictationTemplate.LegacyExamples();
-Check("spoken template command", TemplateCommand.Parse("Please write this as an initial report. I arrived at 14:30.", catalog)?.Text == "I arrived at 14:30.");
+Check("retired Use command stays narration", TemplateCommand.Parse("Use initial report. I arrived at 14:30.", catalog) == null);
 Check("report mention inside narrative is not a command", TemplateCommand.Parse("I read a police report yesterday.", catalog) == null);
-Check("template command preserves signed number", TemplateCommand.Parse("Use police report -12 degrees.", catalog)?.Text == "-12 degrees.");
-Check("template command preserves decimal", TemplateCommand.Parse("Use police report .5 liters.", catalog)?.Text == ".5 liters.");
+Check("template command preserves signed number", TemplateCommand.Parse("Template police report. -12 degrees.", catalog)?.Text == "-12 degrees.");
+Check("template command preserves decimal", TemplateCommand.Parse("Template police report. .5 liters.", catalog)?.Text == ".5 liters.");
 try {
     var store = new StateStore(directory);
     Check("clipboard defaults off", !store.Preferences.CopyDictationToClipboard);

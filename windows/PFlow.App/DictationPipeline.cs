@@ -6,7 +6,7 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
     internal async Task<Result> Run(string audio, double seconds, IInsertionTarget originalTarget, string folder,
         IntPtr owner, Action<Phase, string?> state, CancellationToken cancel, string? liveWords = null, LiveTyping? typing = null, Func<CancellationToken, Task<string?>>? pieces = null)
     {
-        using var capture = ClipboardLease.BeginCapture(store.Preferences.CopyDictationToClipboard || originalTarget is not InsertionTarget || !originalTarget.CanInsert);
+        using var capture = ClipboardLease.BeginCapture((store.Preferences.CopyDictationToClipboard && originalTarget is not InsertionTarget { StandIn: true }) || originalTarget is not InsertionTarget || !originalTarget.CanInsert);
         Prepared prepared;
         try { prepared = await Prepare(audio, seconds, folder, state, cancel, pieces); }
         catch (RecognitionFailure error) when (LiveTake.Recoverable(liveWords) is { } kept) {
@@ -34,12 +34,12 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
         var history = Stopwatch.StartNew(); store.Add(entry); Timing?.Invoke("historySaveMs", history.Elapsed.TotalMilliseconds);
         if (originalTarget.CanInsert) state(Phase.Inserting, null);
         string? result = null; bool kept = false;
-        using var localCapture = capture == null ? ClipboardLease.BeginCapture(preferences.CopyDictationToClipboard || originalTarget is not InsertionTarget || !originalTarget.CanInsert) : null;
+        using var localCapture = capture == null ? ClipboardLease.BeginCapture((preferences.CopyDictationToClipboard && originalTarget is not InsertionTarget { StandIn: true }) || originalTarget is not InsertionTarget || !originalTarget.CanInsert) : null;
         using var readyClipboard = originalTarget is InsertionTarget target && target.CanInsert
-            ? await ClipboardLease.Ready(owner, preferences.CopyDictationToClipboard, target.CanType(text), capture ?? localCapture, cancel) : null;
+            ? await ClipboardLease.Ready(owner, preferences.CopyDictationToClipboard && !target.StandIn, (!target.StandIn && (typing?.Typed() == true || target.CanType(text))), capture ?? localCapture, cancel) : null;
         if (originalTarget is InsertionTarget real && real.CanInsert) {
             real.ClipboardPrepared = true; real.PreparedClipboard = readyClipboard;
-            if (ClipboardCapture<ClipboardLease>.Choose(preferences.CopyDictationToClipboard, readyClipboard != null, real.CanType(text)) == ClipboardCapture<ClipboardLease>.Landing.Refuse) {
+            if (ClipboardCapture<ClipboardLease>.Choose(preferences.CopyDictationToClipboard && !real.StandIn, readyClipboard != null, (!real.StandIn && (typing?.Typed() == true || real.CanType(text)))) == ClipboardCapture<ClipboardLease>.Landing.Refuse) {
                 result = typing?.Typed() == true ? LiveInlineText.LiveLeft : "The clipboard could not be saved. Your text is in History.";
                 typing = null;
             }
@@ -61,12 +61,18 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
             else if (final == LiveFinal.Replace) {
                 // pFlow's own live words are selected: the finished text goes over them through the normal checked path.
                 // Without pFlow's own words to hold the selection to, nothing goes over it.
-                try { result = typing.Selection?.Invoke() is { } own ? await Measure("insertionMs", () => originalTarget.InsertOverSelection(text, own, owner, preferences.CopyDictationToClipboard, cancel, rtf)) : "The field changed. Your text is in History."; }
+                var write = new SelectionWrite();
+                try { result = typing.Selection?.Invoke() is { } own ? await Measure("insertionMs", () => originalTarget.InsertOverSelection(text, own, owner, preferences.CopyDictationToClipboard, cancel, null, write)) : "The field changed. Your text is in History."; }
                 catch (Exception error) when (error is not OperationCanceledException) { result = error.Message; InsertionLog.Record("replace failed: " + InsertionLog.Reason(error)); }
+                finally {
+                    // Only an unwritten selection is still ours. Confirmation and clipboard restore can outlast a person's next selection.
+                    bool collapsed = write.Written || (typing.Collapse?.Invoke() ?? true);
+                    if (!collapsed) InsertionLog.Record("live typing final: selection could not be ended");
+                }
+                if (result == "Inserted" && rtf != null) result = InsertionTarget.PlainOnly;
                 if (InsertionPrompt.Needed(result, false)) {
                     // Nothing went over the live words: the selection ends without a key, the words stay, the card offers the text.
-                    bool collapsed = typing.Collapse?.Invoke() ?? true;
-                    InsertionLog.Record("live typing final: replace refused (" + result + "); live words left" + (collapsed ? "" : "; selection could not be ended"));
+                    InsertionLog.Record("live typing final: replace refused (" + result + "); live words left");
                     result = LiveInlineText.LiveLeft;
                 }
             }
@@ -84,7 +90,7 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
         bool unconfirmed = result.StartsWith(InsertionTarget.Unconfirmed, StringComparison.Ordinal);
         state(inserted ? Phase.Inserted : kept || unconfirmed || result is InsertionTarget.SavedToHistory or InsertionTarget.Unreachable ? Phase.Saved : Phase.Failed, result);
         // Anything short of a done take is said every time; words that never went in are shown in the card to copy.
-        string? notice = !inserted ? unconfirmed ? null : result : unavailable ? "Dictation inserted. AI report formatting did not finish; your words were kept." : null;
+        string? notice = !inserted ? unconfirmed ? null : result : unavailable ? "The template did not run. Your words were inserted as plain dictation." : null;
         return new Result(result, notice, unconfirmed ? null : Card(text, result, kept), prepared.TemplateNeedsDownload);
     }
     /// The Copy card for a take, or null (one rule: InsertionPrompt.Offer); when it shows, the log says why (no words).

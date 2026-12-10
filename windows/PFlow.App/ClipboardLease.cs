@@ -52,6 +52,42 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
         finally { Native.CloseClipboard(); }
     }
     internal static Func<uint, IntPtr> ReadData { get; set; } = Native.GetClipboardData;
+    internal uint CopySequence => Installed ? InstalledSequence : SourceSequence;
+    /// Accept the target process copy transition only under the lock. Every later write/restore still
+    /// requires this exact sequence; a second clipboard change makes the lease moot.
+    uint externalProcess; IntPtr externalWindow;
+    internal void BeginExternalCopy(uint process, IntPtr window) { externalProcess = process; externalWindow = window; BeginExternalCopy(Environment.TickCount64); }
+    bool ObserveCopy(uint before) {
+        Native.GetWindowThreadProcessId(GetClipboardOwner(), out uint pid);
+        return ObserveExternalCopy(before, Native.GetClipboardSequenceNumber(), pid == externalProcess);
+    }
+    internal void FinishExternalCopy(bool sent = true) => ResolveCopy(sent, ReadBack.AnswerMs);
+    bool ResolveCopy(bool sent, uint answerMs = ClipboardReturn.AskWaitMs) => FinishExternalCopy(Environment.TickCount64, sent,
+        () => InsertionTarget.Answers(externalWindow, answerMs), () => {
+            if (!Native.OpenClipboard(owner)) return false;
+            try {
+                Native.GetWindowThreadProcessId(GetClipboardOwner(), out uint pid);
+                return InspectExternalCopy(Native.GetClipboardSequenceNumber(), pid == externalProcess);
+            } finally { Native.CloseClipboard(); }
+        });
+    protected override bool ResolveExternalCopy() => ResolveCopy(true);
+    internal string? AcceptExternalCopy(uint before)
+    {
+        Open();
+        try {
+            if (!ObserveCopy(before)) return null;
+            IntPtr handle = Native.GetClipboardData(13);
+            ulong bytes = Native.GlobalSize(handle).ToUInt64();
+            if (handle == IntPtr.Zero || bytes < 2 || bytes > 2 * (BlindLive.Cap + 64)) return null;
+            var pointer = Native.GlobalLock(handle);
+            if (pointer == IntPtr.Zero) return null;
+            try {
+                string value = Marshal.PtrToStringUni(pointer, (int)(bytes / 2));
+                int end = value.IndexOf('\0');
+                return end >= 0 && end <= BlindLive.Cap ? value[..end] : null;
+            } finally { Native.GlobalUnlock(handle); }
+        } finally { Native.CloseClipboard(); }
+    }
     internal static ClipboardCapture<ClipboardLease>? BeginCapture(bool keep)
     {
         if (keep || Pending.Any(Native.GetClipboardSequenceNumber())) return null;
@@ -188,10 +224,11 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
     /// Ctrl+V, right after the caller's last checks: nothing here waits. The clipboard is not opened (another
     /// program holding it, such as clipboard history right after Put, would make this wait after the focus
     /// checks); the sequence number, readable without the lock, says the clipboard still holds pFlow's words.
-    public void DispatchPaste()
+    public void DispatchPaste(Action? dispatched = null)
     {
         if (!Installed || Native.GetClipboardSequenceNumber() != InstalledSequence)
             throw new InvalidOperationException("The clipboard changed before insertion. Your text is in History.");
+        dispatched?.Invoke();
         SendKeys([Native.Key(0x11), Native.Key(0x56), Native.Key(0x56, true), Native.Key(0x11, true)]);
     }
     /// SendInput; the native checks record the keys instead (their private desktop must not send Ctrl+V anywhere).

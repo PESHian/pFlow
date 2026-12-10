@@ -14,6 +14,7 @@ internal sealed partial class SettingsWindow : Window
     readonly Action? checkUpdates;
     Action? cancelKeySelection;
     DownloadControl textDownload = null!;
+    DownloadControl? speechDownload;
     readonly TextBlock modelStatus = Text("");
     readonly TextBlock processingTime = Text("Processing time appears here after your next dictation.");
     readonly ContentControl page = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
@@ -35,7 +36,7 @@ internal sealed partial class SettingsWindow : Window
         home = Scroll(General()); ShowHome(); ApplyTheme(); SourceInitialized += (_, _) => ApplyTheme();
         processingTime.Text = ProcessingTimes.Read(store.DirectoryPath);
         var timingRefresh = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(1), System.Windows.Threading.DispatcherPriority.Background, (_, _) => { if (IsVisible && !busy()) { processingTime.Text = ProcessingTimes.Read(store.DirectoryPath); } }, Dispatcher);
-        Closed += (_, _) => { textDownload?.Cancel(); timingRefresh.Stop(); };
+        Closed += (_, _) => { textDownload?.Cancel(); speechDownload?.Cancel(); timingRefresh.Stop(); };
     }
     static StackPanel Panel() => new() { Margin = new Thickness(20) };
     static TextBlock Text(string value) => new() { Text = value, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 5), LineHeight = 19 };
@@ -231,25 +232,46 @@ internal sealed partial class SettingsWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(language, "Speech language");
         language.SelectionChanged += (_, _) => { if (language.SelectedValue is string value) { store.Preferences.Language = value; store.SavePreferences(); } };
         p.Children.Add(language);
-        // Both listeners ship in the installer; the saved choice applies to the next take.
+        // A model-free update keeps Whisper while the new listener downloads.
         var listeners = new[] { new { Id = SpeechListeners.Whisper, Name = "Whisper small" }, new { Id = SpeechListeners.Parakeet, Name = "Parakeet v3 (default)" } };
         p.Children.Add(Text("Speech listener"));
         var listener = new ComboBox { ItemsSource = listeners, DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = SpeechListeners.Resolve(store.Preferences.SpeechListener), Margin = new Thickness(0, 0, 0, 10) };
-        listener.IsEnabled = !busy();
-        listener.SelectionChanged += (_, _) => { if (listener.SelectedValue is string value) { store.Preferences.SpeechListener = value; store.SavePreferences(); } };
-        p.Children.Add(listener);
-        p.Children.Add(Muted("Both are included. Whisper shows live words and is the backup if Parakeet cannot finish. Parakeet supports 25 languages on x64 and ARM64; other languages and x86 use Whisper."));
         var speechModel = Text("");
+        listener.IsEnabled = !busy();
+        listener.SelectionChanged += async (_, _) => {
+            if (listener.SelectedValue is not string value || value == SpeechListeners.Resolve(store.Preferences.SpeechListener)) return;
+            if (value == SpeechListeners.Parakeet) {
+                listener.IsEnabled = false;
+                try { await whisper.ParakeetModelDownload.Verify(CancellationToken.None); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) {
+                    listener.SelectedValue = SpeechListeners.Resolve(store.Preferences.SpeechListener);
+                    MessageBox.Show("Download Parakeet below before switching. Whisper is still available.", "pFlow"); return;
+                } finally { listener.IsEnabled = !busy(); }
+            }
+            string previous = store.Preferences.SpeechListener;
+            try { store.Preferences.SpeechListener = value; store.SavePreferences(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+                store.Preferences.SpeechListener = previous; listener.SelectedValue = previous;
+                MessageBox.Show("Your listener choice could not be saved. Your current listener is still selected.", "pFlow");
+            }
+            ShowSpeechStatus();
+        };
+        p.Children.Add(listener);
+        p.Children.Add(Muted("Whisper shows live words and is the backup if Parakeet cannot finish. Parakeet supports 25 languages on x64 and ARM64; other languages and x86 use Whisper."));
         void ShowSpeechStatus() {
             bool parakeet = SpeechListeners.Resolve(store.Preferences.SpeechListener) == SpeechListeners.Parakeet;
             long size = parakeet ? ParakeetModel.Files.Sum(f => f.Bytes) : SpeechModels.Small.Bytes;
             bool present = parakeet ? whisper.ParakeetFilesPresent : whisper.FilesPresent;
             bool supported = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X86;
             speechModel.Text = parakeet && !supported ? "Not available on this processor · Whisper works offline" : present ? $"Downloaded · {FileSize.Describe(size)} · works offline"
-                : "Not installed · reinstall pFlow to restore this listener";
+                : "Not downloaded · choose Download below";
             System.Windows.Automation.AutomationProperties.SetName(speechModel, speechModel.Text);
         }
         ShowSpeechStatus(); listener.SelectionChanged += (_, _) => ShowSpeechStatus(); p.Children.Add(speechModel);
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X86) {
+            speechDownload = new DownloadControl("Parakeet", ParakeetModel.Files.Sum(f => f.Bytes), () => whisper.ParakeetFilesPresent, whisper.ParakeetModelDownload.Download, Blocked, ShowSpeechStatus);
+            p.Children.Add(speechDownload);
+        }
         if (whisper.OwnCopyNote is { } ownCopy) { var note = Text(ownCopy); note.FontSize = 12; note.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); p.Children.Add(note); }
         p.Children.Add(processingTime);
         p.Children.Add(Text($"Microphone devices: {WaveRecorder.waveInGetNumDevs()}. Windows microphone access must allow desktop apps."));
@@ -312,7 +334,7 @@ internal sealed partial class SettingsWindow : Window
             if (textModel.Supported) p.Children.Add(Button("Get the text model in Settings", ShowHome));
         } else if (!store.Preferences.UseLocalAI) p.Children.Add(Text("Turn on the local text model in Settings to use General notes."));
         p.Children.Add(Text("General notes is an example you can use or change. Choose a template below, or use plain dictation without a format."));
-        p.Children.Add(Text("For one take, start with 'Template' and a word of the name. Say 'Template General notes. Call Sam about the roof.' for General notes. You can also start with 'Use General notes.' Choose plain dictation below to turn off the saved format."));
+        p.Children.Add(Text("For one take, start with 'Template' and the name, its spoken name or most of it. Say 'Template General notes. Call Sam about the roof.' for General notes. Choose plain dictation below to turn off the saved format."));
         var choices = new StackPanel(); p.Children.Add(choices);
         var current = Text(""); p.Children.Add(current);
         var preview = new StackPanel(); p.Children.Add(preview);
@@ -336,18 +358,21 @@ internal sealed partial class SettingsWindow : Window
             }
             preview.Children.Add(Text("When nothing was mentioned: " + selected.MissingText));
         }
+        bool refreshingChoices = false;
         void RefreshChoices() {
+            refreshingChoices = true;
             choices.Children.Clear();
             void AddChoice(string label, DictationTemplate? template) {
                 var choice = new RadioButton { Content = label, GroupName = "ActiveTemplate", Margin = new Thickness(0, 4, 0, 4), IsChecked = template == null ? store.Preferences.ActiveTemplateId == null : store.Preferences.ActiveTemplateId == template.Id };
                 choice.SetResourceReference(Control.ForegroundProperty, "PeshText");
                 System.Windows.Automation.AutomationProperties.SetName(choice, label);
-                choice.Checked += (_, _) => { store.Preferences.ActiveTemplateId = template?.Id; ShowTemplate(template); Save(); };
+                choice.Checked += (_, _) => { if (refreshingChoices) return; store.Preferences.ActiveTemplateId = template?.Id; ShowTemplate(template); Save(); };
                 choices.Children.Add(choice);
             }
             AddChoice("Plain dictation", null);
             foreach (var template in store.Preferences.Templates) AddChoice(template.Name, template);
             ShowTemplate(store.Preferences.Templates.FirstOrDefault(t => t.Id == store.Preferences.ActiveTemplateId));
+            refreshingChoices = false;
         }
         RefreshChoices(); p.Children.Add(editor);
         p.Children.Add(Button("Save template JSON", () => {
@@ -355,7 +380,7 @@ internal sealed partial class SettingsWindow : Window
                 var t = JsonSerializer.Deserialize<DictationTemplate>(editor.Text, StateStore.Json) ?? throw new InvalidDataException("Enter a template first.");
                 if (string.IsNullOrWhiteSpace(t.Name) || t.Sections == null || t.Sections.Count == 0 || t.Sections.Any(x => x == null || x.Title == null)) throw new InvalidDataException("A template needs a name and sections.");
                 int index = store.Preferences.Templates.FindIndex(x => x.Id == t.Id); if (index < 0) store.Preferences.Templates.Add(t); else store.Preferences.Templates[index] = t;
-                store.Preferences.ActiveTemplateId = t.Id; empty.Visibility = Visibility.Collapsed; RefreshChoices(); Save();
+                empty.Visibility = Visibility.Collapsed; RefreshChoices(); Save();
             } catch (Exception e) { MessageBox.Show(e.Message, "Template was not saved"); }
         }));
 

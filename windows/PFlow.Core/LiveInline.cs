@@ -238,6 +238,12 @@ public sealed class LiveInlineOwnership
         if (state.Element != LiveFieldState.Target) return LiveStop.Focus;
         if (state.Secure) return LiveStop.Secure;
         if (Observe(state, asTyped, Owned, Caret)) return null;
+        // Some web editors lay out their empty paragraph after an earlier write was
+        // already confirmed. Apply the same bounded placeholder rule as Confirm.
+        if (keyTyped && Touched && Original.Length == 0 && Landed(before, after, Owned, state.Value, state.Selection) is int start) {
+            AdoptLanding(state.Value!, start, Owned);
+            return null;
+        }
         if (state.Value == null || ReadBack.Shows(state.Value, ExpectedValue) == null) return LiveStop.Text;
         if (state.Selection != Caret) return LiveStop.Caret;
         return null;
@@ -284,6 +290,7 @@ public sealed class LiveInlineOwnership
     /// `typedWithKeys`: the field takes typed characters (a web page): there a write also counts when the page put a
     /// line break of its own in front of the words (Landed), and pFlow's span moves behind it.
     bool unconfirmedKeys;
+    bool keyTyped;
     public LiveStep Confirm(bool accepted, LiveFieldState state, bool keysSent = true, bool typedWithKeys = false)
     {
         if (pending is not { } written) return LiveStep.None;
@@ -294,6 +301,7 @@ public sealed class LiveInlineOwnership
         lastWrite = (expected, caret);
         attempted = written;
         unconfirmedKeys = keysSent;
+        keyTyped = typedWithKeys && keysSent;
         RespacedGone = 0;
         Moved = 0; MovedShape = ""; Dropped = 0; DroppedAt = "end";
         bool here = state.Trusted && state.App == app && state.Element == LiveFieldState.Target && !state.Secure;
@@ -303,19 +311,23 @@ public sealed class LiveInlineOwnership
             return LiveStep.None;
         }
         if (typedWithKeys && keysSent && here && Original.Length == 0 && Landed(before, after, owned, state.Value, state.Selection) is int start) {
-            MovedShape = IsMoved(before, after, owned, state.Value!, start) ? "moved" : "added";
-            if (MovedShape == "added" && BehindLineBreaks(state.Value![(start + owned.Length)..]) != BehindLineBreaks(after)) {
-                MovedShape = "replaced";
-                Dropped = Replaced(after, state.Value[(start + owned.Length)..]);
-                DroppedAt = CharacterKind(after, 0);
-            }
-            Moved = start - Original.Start;
-            before = state.Value![..start]; after = state.Value[(start + owned.Length)..];
-            Original = new TextSpan(start, 0);
-            Owned = owned; asTyped = Spaced(words); typedWords = words; Caret = new TextSpan(start + owned.Length, 0);
+            AdoptLanding(state.Value!, start, owned);
+            asTyped = Spaced(words); typedWords = words;
             return LiveStep.None;
         }
         return Stop(LiveStop.Uncertain);
+    }
+
+    void AdoptLanding(string value, int start, string owned)
+    {
+        MovedShape = IsMoved(before, after, owned, value, start) ? "moved" : "added";
+        if (MovedShape == "added" && BehindLineBreaks(value[(start + owned.Length)..]) != BehindLineBreaks(after)) {
+            MovedShape = "replaced";
+            Dropped = Replaced(after, value[(start + owned.Length)..]); DroppedAt = CharacterKind(after, 0);
+        }
+        Moved = start - Original.Start;
+        before = value[..start]; after = value[(start + owned.Length)..];
+        Original = new TextSpan(start, 0); Owned = owned; Caret = new TextSpan(start + owned.Length, 0);
     }
 
     /// How far the last write's words stand behind where pFlow sent them (Landed), 0 when they stand there.
@@ -550,7 +562,7 @@ public sealed class LiveInlineSession
         bool writable = state.Selection != null && field.CanWriteRanges();
         var ownership = LiveInlineOwnership.Begin(state, writable, out refused, out detail);
         Recorder.Event("typing.begin", new DiagField("result", refused?.ToString() ?? "started"), new DiagField("why", detail), new DiagField("method", field.Method),
-            new DiagField("textRead", state.Value != null), new DiagField("textLength", state.Value?.Length ?? -1), new DiagField("selection", state.Selection is TextSpan s ? s.Start + "+" + s.Length : "-"),
+            new DiagField("standIn", field is IBlindLiveTextField), new DiagField("textRead", state.Value != null), new DiagField("textLength", state.Value?.Length ?? -1), new DiagField("selection", state.Selection is TextSpan s ? s.Start + "+" + s.Length : "-"),
             new DiagField("caretBefore", LiveInlineOwnership.CharacterKind(state.Value, (state.Selection?.Start ?? 0) - 1)),
             new DiagField("caretAt", LiveInlineOwnership.CharacterKind(state.Value, state.Selection?.Start ?? -1)),
             new DiagField("sameField", state.Element == LiveFieldState.Target), new DiagField("trusted", state.Trusted), new DiagField("password", state.Secure));
@@ -595,6 +607,12 @@ public sealed class LiveInlineSession
     }
     (LiveFinal Result, LiveStop? Stop) Finish(string text)
     {
+        if (field is IBlindLiveTextField blind) {
+            if (!BlindLive.CanLand(blind.Uncertain, field.PersonActedDuringTake(), true)) return (LiveFinal.Left, LiveStop.Uncertain);
+            if (blind.TypedText.Length == 0) return (LiveFinal.NotTyped, null);
+            Selection = new OwnedWords(0, blind.TypedText) { PersonActed = field.PersonActedSinceSelect };
+            return (LiveFinal.Replace, null);
+        }
         if (ownership.Stopped != null && !ownership.Touched) return (LiveFinal.NotTyped, null);
         if (field.AppendOnly) {
             // Nothing typed: the finished text goes in the normal, checked way.

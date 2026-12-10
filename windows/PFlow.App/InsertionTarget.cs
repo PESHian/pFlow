@@ -11,20 +11,16 @@ internal interface IInsertionTarget
     string ApplicationId { get; }
     Task<string> Insert(string text, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null);
     /// The finished text over the selection pFlow made of its own live words (`own`), through the same checked path.
-    Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null) =>
+    Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null, SelectionWrite? write = null) =>
         Task.FromResult("The field changed. Your text is in History.");
 }
 
-internal sealed class InsertionTarget : IInsertionTarget
+internal sealed partial class InsertionTarget : IInsertionTarget
 {
     internal ClipboardLease? PreparedClipboard;
     internal bool ClipboardPrepared;
-    internal bool CanType(string text) => TypingSafe(Win32, text);
-    ClipboardLease Lease(IntPtr owner, bool keep) {
-        if (!ClipboardPrepared) return new ClipboardLease(owner, !keep);
-        var lease = PreparedClipboard; PreparedClipboard = null;
-        return lease ?? throw new InvalidOperationException("The clipboard could not be saved. Your text is in History.");
-    }
+    internal Func<string, IntPtr, bool, CancellationToken, Task<string>>? BlindFinish;
+    internal bool CanType(string text) => !standIn && TypingSafe(Win32, text);
     readonly AutomationElement element;
     readonly int[] runtimeId;
     readonly string before;
@@ -33,6 +29,8 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// W029 FINAL: the field showed UI Automation only its label before the write (ReadBack.LabelOnly), so no read
     /// will show the words and the read-back waits the 0.1.28 wait (ReadBack.Limit).
     readonly bool hidden;
+    readonly bool standIn;
+    readonly InputWatch? standInWatch = LiveKeyField.TakeWatch;
     /// A Chromium host (Chrome, Edge, Electron apps) builds its accessibility
     /// tree only when asked; until then the focus is its placeholder pane, which
     /// says nothing about the field under the caret. Such a take is knocked for
@@ -84,7 +82,7 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// Chromium's top-level window class (Chrome, Edge, Electron) and its legacy content window.
     static readonly string[] ChromiumHosts = ["Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND"];
     public const string PlainOnly = "Inserted as plain text; bold headings could not be applied safely.";
-    public bool CanInsert => readable || placeholder || weak != null;
+    public bool CanInsert => standIn || readable || placeholder || weak != null;
     /// Chromium's placeholder pane: worth capturing again shortly (see `placeholder`).
     internal bool Placeholder => placeholder;
     public string ApplicationName { get; }
@@ -93,13 +91,14 @@ internal sealed class InsertionTarget : IInsertionTarget
     internal string TypingNote { get; }
     /// Control kind, window class and UI framework of the field, for the insertion log. No text.
     internal string Kind { get; }
+    internal bool StandIn => standIn;
     /// Why the field cannot take text, for the log; null when it can.
     internal string? Refusal { get; }
     InsertionTarget(AutomationElement e, string text, int start, int length, bool readable, string? refusal, WeakField? weak = null, string? blocked = null, bool hidden = false,
-        bool office = false, bool unfinished = false)
+        bool office = false, bool unfinished = false, bool standIn = false)
     {
         element = e; runtimeId = e.GetRuntimeId(); before = text; this.start = start; this.length = length; this.readable = readable; Refusal = refusal; this.weak = weak; this.blocked = blocked; this.hidden = hidden;
-        this.office = office; this.unfinished = unfinished;
+        this.office = office; this.unfinished = unfinished; this.standIn = standIn;
         foreground = Native.GetForegroundWindow(); Native.GetWindowThreadProcessId(foreground, out processId); control = LiveTextField.FocusedControl(foreground);
         placeholder = blocked == null && !readable && refusal != null && ChromiumFocused();
         if (placeholder) { Refusal = refusal + "; Chromium placeholder pane"; Knock(); }
@@ -151,7 +150,7 @@ internal sealed class InsertionTarget : IInsertionTarget
     bool Win32 { get { try { return element.Current.FrameworkId == "Win32"; } catch (Exception error) when (error is ElementNotAvailableException or COMException) { return false; } } }
     /// The app as logs and reports name it (one rule: PrivateLog.AppLabel).
     internal string LogName => PrivateLog.AppLabel(ApplicationName);
-    void Log(string line) => InsertionLog.Record("insert " + LogName + " " + Kind + ": " + line);
+    void Log(string line) => InsertionLog.Record("insert " + LogName + " " + Kind + " standIn=" + (standIn ? "yes" : "no") + ": " + line);
     internal static string TypingNoteFor(uint process, string program)
     {
         var version = VersionInfo(process);
@@ -185,6 +184,14 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// readable Chrome or Edge web field (typed characters); null with the reason otherwise.
     internal ILiveTextField? LiveField(out string why)
     {
+        if (standIn) {
+            why = "standIn=yes";
+            if (!BlindLive.Offered(standIn, LiveKeyField.BlindEnabled)) return null;
+            var blind = new LiveBlindKeyField(element, foreground, processId);
+            if (!blind.CanWriteRanges()) return null;
+            BlindFinish = (final, owner, keep, cancel) => DeliverStandInOverLive(final, blind, owner, keep, cancel);
+            return blind;
+        }
         if (!readable) {
             why = placeholder ? "Chromium placeholder pane (field not readable yet)"
                 : Refusal == "selections=0" ? LiveStartRetry.CaretUnreadable + " (no selection)" : "field not readable: " + Refusal;
@@ -217,7 +224,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         } catch (Exception error) when (error is ElementNotAvailableException or COMException or InvalidOperationException) { }
         IntPtr control = LiveTextField.FocusedControl(foreground);
         return [new("app", LogName), new("appIntegrity", DiagnosticEnvironment.IntegrityName(LiveTextField.Integrity(processId))),
-            new("pflowIntegrity", DiagnosticEnvironment.IntegrityName(LiveTextField.Integrity(0))), new("field", Kind),
+            new("pflowIntegrity", DiagnosticEnvironment.IntegrityName(LiveTextField.Integrity(0))), new("field", Kind), new("standIn", standIn ? "yes" : "no"),
             new("focusedControl", control == IntPtr.Zero ? "none" : PrivateLog.ClassLabel(LiveTextField.BaseClass(control))), new("patterns", patterns), new("password", password),
             new("keyboardFocusable", focusable), new("readable", readable), new("placeholder", placeholder), new("emptyEditor", emptyEditorRead ? emptyEditor != null : null), new("weakField", weak?.Describe() ?? "none"), new("refusal", Refusal),
             new("keyboardLayout", DiagnosticEnvironment.ForegroundLayout(foreground))];
@@ -243,6 +250,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         if (e.Current.ProcessId == Environment.ProcessId && Refused((IntPtr)e.Current.NativeWindowHandle)) throw new InvalidOperationException(OwnWindow);
         CheckSecure(e);
         if (Blocked(front, e) is string block) return new(e, "", 0, 0, false, block, null, block);
+        if (StandInField.Is(e, front)) return new(e, "", 0, 0, false, null, standIn: true);
         bool focusable = e.Current.IsEnabled && e.Current.IsKeyboardFocusable;
         if (focusable && e.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)) {
             var tp = (TextPattern)pattern; var selections = tp.GetSelection();
@@ -361,9 +369,11 @@ internal sealed class InsertionTarget : IInsertionTarget
     }
     void Validate()
     {
+        if (standIn && (standInWatch?.ActedSoFar() ?? true)) throw new InvalidOperationException("The field changed. Your text is in History.");
         ValidateFocus();
         var now = Capture();
         if (!now.CanInsert) throw new InvalidOperationException("This field is no longer editable. Your text is in History.");
+        if (standIn != now.standIn) throw new InvalidOperationException("The field changed. Your text is in History.");
         FieldState.RequireUnchanged(State, now.State);
         // The end-of-take replace: the selection is still exactly pFlow's own words, read back now (as pFlow saw the
         // field while it typed, when it began as an empty editor's placeholder).
@@ -388,6 +398,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         if (current != processId || LiveTextField.FocusedControl(foreground) != control) throw new InvalidOperationException("Focus changed. Your text is in History.");
         RequireNoShortcutKeys();
         if (own != null && own.Interrupted()) { Log("replace refused: the person pressed a key or a mouse button after pFlow selected its words"); throw new InvalidOperationException("The field changed. Your text is in History."); }
+        if (standIn && (standInWatch?.ActedSoFar() ?? true)) throw new InvalidOperationException("The field changed. Your text is in History.");
     }
     public const string StillComposing = "You were still writing with an input method, so pFlow did not paste. Your text is in History.";
     public const string InputMethodOn = "An input method was on, so pFlow did not type. Your text is in History.";
@@ -408,43 +419,17 @@ internal sealed class InsertionTarget : IInsertionTarget
         FieldState.RequirePaste(State, now.State);
         return now.State;
     }
-    internal readonly record struct Payload(string Text, string? Rtf, string Expected);
-    /// The text to write and the field's expected text afterwards (one rule: InsertionSpacing.Prepare; W3: no space next
-    /// to an empty editor's placeholder, and then the words are all of the field).
-    internal static Payload Prepare(FieldState destination, string text, string? rtf = null, EditorPlaceholder.Start? emptyEditor = null)
-    {
-        var (padded, paddedRtf, expected) = InsertionSpacing.Prepare(destination, text, rtf, emptyEditor);
-        return new(padded, paddedRtf, expected);
-    }
     public async Task<string> Insert(string text, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null)
     {
         cancel.ThrowIfCancellationRequested();
         try {
             if (blocked != null) { Log("refused: " + blocked); return blocked; }
+            if (standIn) return await DeliverStandIn(text, clipboardOwner, keepClipboard, cancel, rtf);
             if (placeholder) return await InsertBehindPlaceholder(text, clipboardOwner, keepClipboard, cancel, rtf);
             if (weak != null) return await DeliverWeak(weak, text, clipboardOwner, keepClipboard, cancel, rtf);
             if (!readable) { Log("saved to History: " + Refusal); return SavedToHistory; }
             return await Deliver(text, clipboardOwner, keepClipboard, cancel, rtf);
         } catch (Exception error) when (error is not OperationCanceledException) { Log("refused: " + error.Message); throw; }
-    }
-    /// The end of a take with live words in a browser field: pFlow's own words are selected (LiveKeyField,
-    /// no keys). The same field, read again now, with that selection, takes the finished text the 0.1.27
-    /// way (typed, or pasted with line breaks), checked against what it then shows.
-    public async Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null)
-    {
-        cancel.ThrowIfCancellationRequested();
-        var now = Capture();
-        if (!SameWindow(now) || !now.runtimeId.SequenceEqual(runtimeId)) throw new InvalidOperationException("Focus changed. Your text is in History.");
-        if (now.cut) { now.Log("replace refused: " + FieldRead.CutReason); throw new InvalidOperationException("The field changed. Your text is in History."); }
-        if (!now.readable || now.placeholder || now.weak != null || now.length == 0) throw new InvalidOperationException("The field changed. Your text is in History.");
-        // Every check of the delivery (Validate, the last one right before the first key) holds the selection to pFlow's own words.
-        now.own = own;
-        // W3: the field began this take as an empty editor's placeholder or it did not; the words now in it do not change that.
-        now.emptyEditor = EmptyEditor; now.emptyEditorRead = true;
-        now.Log("over pFlow's selection: field " + InsertionLog.Length(now.before) + ", selection at " + now.start + "+" + now.length
-            + (now.start > 0 && char.IsWhiteSpace(now.before[now.start - 1]) ? ", space before" : "") + (char.IsWhiteSpace(now.before[now.start]) ? ", starts with a space" : ""));
-        try { return await now.Deliver(text, clipboardOwner, keepClipboard, cancel, rtf); }
-        catch (Exception error) when (error is not OperationCanceledException) { now.Log("refused: " + error.Message); throw; }
     }
     /// The tree had the whole take to arrive, and gets a little longer now: a
     /// readable field takes the checked path (and a password field is refused);
@@ -458,6 +443,10 @@ internal sealed class InsertionTarget : IInsertionTarget
             again = Capture();
         }
         if (!SameWindow(again)) throw new InvalidOperationException("Focus changed. Your text is in History.");
+        if (again.standIn) {
+            again.ClipboardPrepared = ClipboardPrepared; again.PreparedClipboard = PreparedClipboard; PreparedClipboard = null;
+            return await again.DeliverStandIn(text, clipboardOwner, keepClipboard, cancel, rtf);
+        }
         if (again.readable) { Log("placeholder: field readable at insert time: " + again.Kind); return await again.Deliver(text, clipboardOwner, keepClipboard, cancel, rtf); }
         if (!again.placeholder) { Log("placeholder: tree built, nothing editable at insert time: " + again.Refusal); return SavedToHistory; }
         Log("placeholder pane at insert time: " + Refusal + "; typed without a check");
@@ -501,51 +490,6 @@ internal sealed class InsertionTarget : IInsertionTarget
     {
         if (new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }.Any(x => Native.GetAsyncKeyState(x) < 0)) throw new InvalidOperationException("Release the shortcut keys first. Your text is in History.");
     }
-    /// The text on one line for a box pFlow cannot see: every run of line
-    /// breaks, with the spaces around it, becomes one space.
-    internal static string OneLine(string text) =>
-        System.Text.RegularExpressions.Regex.Replace(text.Replace("\r\n", "\n").Replace('\r', '\n'), "[ \t]*\n+[ \t]*", " ").Trim();
-    async Task<string> Deliver(string text, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf)
-    {
-        if (Win32 || own != null) Validate();
-        if (start > before.Length || start + length > before.Length) throw new InvalidOperationException("The text selection could not be checked. Your text is in History.");
-        if (EmptyEditor != null) Log("the field began as an empty editor's placeholder");
-        string words = text, readBefore = before; string? richWords = rtf;
-        var payload = Prepare(State, text, rtf, EmptyEditor);
-        text = payload.Text; rtf = payload.Rtf; string expected = payload.Expected;
-        // ValuePattern avoids the clipboard for plain Win32 controls that expose it.
-        if (rtf == null && !keepClipboard && Win32 && element.TryGetCurrentPattern(ValuePattern.Pattern, out var value) && !((ValuePattern)value).Current.IsReadOnly) {
-            Log("path=value field " + InsertionLog.Length(before) + " -> expected " + InsertionLog.Length(expected));
-            bool applied = ApplyPlainValue(element, (ValuePattern)value, expected, start + text.Length, ValidateFocus);
-            Log(applied ? "confirmed" : "not confirmed: field reads " + InsertionLog.Length(Read()));
-            if (applied) Landing?.Invoke(true);
-            return applied ? "Inserted" : Unmatched(before, Read());
-        }
-        // Typed keystrokes turn a line break into Enter, which sends the message in chat apps and
-        // web forms: only Win32 controls, or text without a line break, are typed. The rest is pasted.
-        bool typeable = TypingSafe(Win32, text);
-        if (rtf == null && !keepClipboard && typeable && Win32) return await TypeUnicode(text, expected, cancel);
-        ClipboardLease lease;
-        try { lease = Lease(clipboardOwner, keepClipboard); }
-        catch (InvalidOperationException error) when (!keepClipboard && typeable) {
-            // Unsupported clipboard formats never block plain dictation or change the clipboard.
-            Log("clipboard not saved (" + error.Message + "); typing instead");
-            Validate();
-            string fallback = await TypeUnicode(text, expected, cancel);
-            return fallback == "Inserted" && rtf != null ? PlainOnly : fallback;
-        }
-        bool busy = false; IntPtr app = control != IntPtr.Zero ? control : foreground;
-        return await Paste(lease, text, rtf, keepClipboard, "path=clipboard keep=" + keepClipboard + " rich=" + (rtf != null) + " field " + InsertionLog.Length(before) + " -> expected " + InsertionLog.Length(expected),
-            async () => { var (status, late) = await Confirm(expected, ReadBack.PasteMs, pasted: true, beforeText: readBefore); busy = late; return status; }, () => busy, () => Answers(app, ClipboardReturn.AskWaitMs), cancel, !Win32 && own == null ? () => {
-                var current = ValidatePaste(); readBefore = current.Text;
-                var latest = Prepare(current, words, richWords, EmptyEditor);
-                expected = latest.Expected;
-                return latest;
-            } : null, typeable ? async current => {
-                string status = await TypeUnicode(current, expected, cancel);
-                return status == "Inserted" && richWords != null ? PlainOnly : status;
-            } : null);
-    }
     /// The one paste: checks before and after the clipboard is set, Ctrl+V, the result's own check, then the
     /// person's clipboard back (one rule: ClipboardReturn): kept words when they asked for them; when `keepOurs`
     /// says the app may still read the clipboard, back once the app answers again (`answers`), never dropped.
@@ -553,7 +497,7 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// sequence number the clipboard had when pFlow's words went on (after "restored": when the person's copy went back).
     /// The live checks log there who changed and who held the clipboard. Never set by the app.
     internal static Action<string, uint>? ClipboardStep { get; set; }
-    async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, Func<bool> answers, CancellationToken cancel, Func<Payload>? refresh = null, Func<string, Task<string>>? typeFallback = null)
+    async Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keepClipboard, string log, Func<Task<string>> confirm, Func<bool> keepOurs, Func<bool> answers, CancellationToken cancel, Func<Payload>? refresh = null, Func<string, Task<string>>? typeFallback = null, Action? dispatched = null)
     {
         using var clipboardLifetime = lease;
         if (refresh == null) Validate(); cancel.ThrowIfCancellationRequested();
@@ -574,7 +518,7 @@ internal sealed class InsertionTarget : IInsertionTarget
             cancel.ThrowIfCancellationRequested();
             ClipboardStep?.Invoke("checked", lease.InstalledSequence);
             Ready(keys: false);
-            lease.DispatchPaste(); Landing?.Invoke(false);
+            lease.DispatchPaste(dispatched); if (selectionWrite != null) selectionWrite.Written = true; Landing?.Invoke(false);
             ClipboardStep?.Invoke("pasted", lease.InstalledSequence);
             // Do not retry an uncertain paste. Restoration does not shorten when cancellation arrives.
             return await confirm();
@@ -689,7 +633,6 @@ internal sealed class InsertionTarget : IInsertionTarget
     /// back late, so only a non-empty field that still holds its old text counts as nothing landed.
     internal static string Unmatched(string before, string read) => ReadBack.Decide(before, read, () => true) == ReadBack.Outcome.NothingLanded ? NothingLanded : Unconfirmed;
     /// One rule: keystrokes are safe for a Win32 control, or for text with no line break anywhere else.
-    internal static bool TypingSafe(bool win32, string text) => win32 || (!text.Contains('\n') && !text.Contains('\r'));
     string Read() => ReadText(element);
     static string ReadText(AutomationElement field) => TryReadText(field) ?? "";
     /// The field's text now, or null when it cannot be read this time (no text pattern, the app busy, the
@@ -734,6 +677,7 @@ internal sealed class InsertionTarget : IInsertionTarget
         // One SendInput batch cannot interleave another input event. Never retry a partially delivered batch.
         UnicodeStep?.Invoke();
         Native.Send(inputs);
+        if (selectionWrite != null) selectionWrite.Written = true;
         // The app takes the typed characters at its own pace: longer text gets longer to arrive.
         return (await Confirm(expected, ReadBack.TypedMs(text.Length), pasted: false)).Status;
     }

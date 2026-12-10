@@ -93,6 +93,7 @@ internal sealed partial class Program : Application
             // Only our abandoned private recording folders are removed. History/settings remain.
             foreach (var stale in Directory.EnumerateDirectories(directory, "recording-*")) Directory.Delete(stale, true);
             capsule = new Capsule(store); capsule.OpenSettings += OpenSettings; capsule.Cancel += Cancel; capsule.ToggleRecording += ToggleRecording; capsule.OpenHistory += OpenHistory;
+            capsule.SourceInitialized += (_, _) => InputWatch.SetCapsuleWindow(new System.Windows.Interop.WindowInteropHelper(capsule).Handle);
             capsule.AudioLevel = () => recorder?.Level ?? 0;
             preview = new LivePreview(store) { KeepOpen = true };
             prompt = new PromptCard(store); prompt.SecondaryPressed += OpenSettings;
@@ -131,10 +132,17 @@ internal sealed partial class Program : Application
                 panel.Children.Add(new System.Windows.Controls.TextBlock { Text = "It can pick words by their meaning. Switch to it, or keep your current listener. You can change this in Settings any time.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 16) });
                 foreach (var label in new[] { "Switch to the new listener", "Keep my current listener" }) {
                     var button = new System.Windows.Controls.Button { Content = label, IsDefault = label == "Switch to the new listener", IsCancel = label == "Keep my current listener", Margin = new Thickness(0, 4, 0, 4), Padding = new Thickness(12, 8, 12, 8) };
-                    button.Click += (_, _) => {
+                    button.Click += async (_, _) => {
                         if (label == "Switch to the new listener") {
+                            if (!whisper.ParakeetFilesPresent) {
+                                MessageBox.Show("In Settings, under Speech listener, download Parakeet. Whisper keeps working while it downloads. Then choose Parakeet to switch.", "Download Parakeet before switching");
+                                notice.Close(); return;
+                            }
+                            button.IsEnabled = false;
+                            try { await whisper.ParakeetModelDownload.Verify(CancellationToken.None); }
+                            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { button.IsEnabled = true; MessageBox.Show("The Parakeet model could not be checked. Your current listener is still selected.", "pFlow"); return; }
                             try { store.SwitchToParakeet(); }
-                            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { MessageBox.Show("Your listener choice could not be saved. Your current listener is still selected.", "pFlow"); return; }
+                            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { button.IsEnabled = true; MessageBox.Show("Your listener choice could not be saved. Your current listener is still selected.", "pFlow"); return; }
                             notice.Close(); settings?.Close(); OpenSettings(); return;
                         }
                         notice.Close();
@@ -296,7 +304,7 @@ internal sealed partial class Program : Application
                 // Captured first: hiding the card could activate another window, which must never become the target.
                 target = InsertionTarget.Capture(); captureMs = Environment.TickCount64 - at;
                 prompt.Dismiss();
-                InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + (target.CanInsert ? " insertable" : " not insertable: " + target.Refusal) + " live=" + LiveTextModes.Resolve(store.Preferences.LiveTextMode) + " copy=" + store.Preferences.CopyDictationToClipboard);
+                InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + " standIn=" + (target.StandIn ? "yes" : "no") + (target.CanInsert ? " insertable" : " not insertable: " + target.Refusal) + " live=" + LiveTextModes.Resolve(store.Preferences.LiveTextMode) + " copy=" + store.Preferences.CopyDictationToClipboard);
                 session = new CancellationTokenSource(TimeSpan.FromHours(2));
                 sessionDirectory = Path.Combine(store.DirectoryPath, "recording-" + Guid.NewGuid()); Directory.CreateDirectory(sessionDirectory);
                 string mode = takeMode = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
@@ -432,12 +440,7 @@ internal sealed partial class Program : Application
             // Words that did not go in are shown in the card to copy; the card says why, so no balloon then.
             if (result.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, capsule.Handle);
             else { prompt.Dismiss(); if (result.Notice != null) Notify(result.Notice); }
-            if (result.TemplateNeedsDownload && TakeNotice(store.TakeTemplateDownloadNotice)) _ = Dispatcher.BeginInvoke(() => {
-                OpenSettings();
-                MessageBox.Show(textModel.Supported
-                    ? "Report templates need the text model to sort your words into sections. In Settings, under Report templates, choose Download (2.5 GB). Your words stay on this PC. Plain dictation still works while it downloads."
-                    : LocalTextModel.UnsupportedReason, "Report templates need a download", MessageBoxButton.OK, MessageBoxImage.Information);
-            });
+
         } catch (OperationCanceledException) { InsertionLog.Record("take canceled"); outcome = "canceled"; Set(Phase.Canceled); }
         catch (Exception error) { InsertionLog.Record("take failed: " + InsertionLog.Reason(error)); outcome = "failed"; Failure(error); }
         finally {
@@ -489,7 +492,7 @@ internal sealed partial class Program : Application
                 try { again = InsertionTarget.Capture(); }
                 catch (InvalidOperationException error) { InsertionLog.Record("take: capture again refused: " + InsertionLog.Reason(error)); return; }
                 if (!first.SameWindow(again)) { InsertionLog.Record("take: focus left the window; placeholder kept"); return; }
-                if (again.CanInsert && !again.Placeholder) { target = again; InsertionLog.Record("take: field readable after " + wait + " ms: " + again.Kind); BeginTypingLate(again, "field readable during the take"); return; }
+                if (again.CanInsert && !again.Placeholder) { target = again; InsertionLog.Record("take: field readable after " + wait + " ms: " + again.Kind + " standIn=" + (again.StandIn ? "yes" : "no")); BeginTypingLate(again, "field readable during the take"); return; }
                 InsertionLog.Record("take: still the placeholder after " + wait + " ms");
             }
         } finally { LooksOver(owner); }

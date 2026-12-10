@@ -175,13 +175,13 @@ internal static partial class Program
 
     sealed class ReplaceTarget : IInsertionTarget
     {
-        public string? Outcome; public OwnedWords? Own; public int Calls;
+        public string? Outcome; public OwnedWords? Own; public int Calls; public bool RejectRich;
         public bool CanInsert => true;
         public string ApplicationName => "FictionalBrowser";
         public string ApplicationId => "FictionalBrowser";
         public Task<string> Insert(string text, IntPtr owner, bool keepClipboard, CancellationToken cancel, string? rtf = null) => Task.FromResult("Inserted");
-        public Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr owner, bool keepClipboard, CancellationToken cancel, string? rtf = null)
-        { Calls++; Own = own; return Outcome == null ? Task.FromException<string>(new InvalidOperationException("The field changed. Your text is in History.")) : Task.FromResult(Outcome); }
+        public Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr owner, bool keepClipboard, CancellationToken cancel, string? rtf = null, SelectionWrite? write = null)
+        { Calls++; Own = own; if (write != null && Outcome == "Inserted" && !(RejectRich && rtf != null)) write.Written = true; return Outcome == null || RejectRich && rtf != null ? Task.FromException<string>(new InvalidOperationException("The field changed. Your text is in History.")) : Task.FromResult(Outcome); }
     }
 
     static void NativeReplaceEnd()
@@ -197,6 +197,21 @@ internal static partial class Program
                 var field = new KeyField("Note: "); var slot = new LiveInlineSlot(); slot.Begin(take, field);
                 slot.Reconcile(take, "harbor lights"); slot.Reconcile(take, "harbor lights glow");
                 return (field, slot);
+            }
+            foreach (string choice in new[] { "none", "saved", "spoken" }) {
+                var (field, slot) = Typed("template-" + choice);
+                var target = new ReplaceTarget { Outcome = "Inserted", RejectRich = true };
+                var payload = choice == "none" ? prepared : prepared with { Text = (choice == "saved" ? "Saved notes" : "Spoken notes") + "\nHarbor lights glow tonight.", Rtf = "fictional rich text" };
+                string take = "template-" + choice;
+                var result = Wait(pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default,
+                    new LiveTyping(t => slot.Finalize(take, t), () => slot.Typed(take), () => slot.Cancel(take), () => slot.Collapse(take), () => slot.Selection(take))));
+                Check(choice + " checked replacement uses plain text with no Copy card when rich delivery is refused", target.Calls == 1 && target.Own != null && result.Status.StartsWith("Inserted", StringComparison.Ordinal) && result.Prompt == null && result.Notice == null);
+            }
+            foreach (bool unavailable in new[] { false, true }) {
+                var target = new ReplaceTarget { Outcome = "Inserted" };
+                var result = Wait(pipeline.Deliver(prepared with { ReportUnavailable = unavailable }, 3, target, IntPtr.Zero, (_, _) => {}, default));
+                Check("template availability has one plain notice only when requested " + unavailable,
+                    result.Status == "Inserted" && result.Prompt == null && (unavailable ? result.Notice == "The template did not run. Your words were inserted as plain dictation." : result.Notice == null));
             }
             {
                 // The selection check refuses (the selection moved): Collapse, the live words stay, the Copy card.
