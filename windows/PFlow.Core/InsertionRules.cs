@@ -4,10 +4,18 @@ public static class NoTypePlaces
 {
     /// Window classes: the console host, Windows Terminal, the pseudo-console window, mintty (Git Bash, MSYS2,
     /// Cygwin), ConEmu, PuTTY; Remote Desktop's session window.
-    static readonly string[] TerminalClasses = ["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty", "VirtualConsoleClass", "PuTTY"];
+    static readonly string[] TerminalClasses = [
+        "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty", "VirtualConsoleClass", "PuTTY",
+        "foot", "kitty", "ghostty", "com.mitchellh.ghostty", "org.gnome.Console", "org.gnome.Terminal", "org.gnome.Ptyxis",
+        "org.kde.konsole", "konsole", "XTerm", "UXTerm", "URxvt", "Alacritty", "org.wezfurlong.wezterm"
+    ];
     static readonly string[] RemoteClasses = ["TscShellContainerClass"];
     /// Program names (no .exe).
-    static readonly string[] TerminalPrograms = ["WindowsTerminal", "OpenConsole", "conhost", "mintty", "putty", "ConEmu", "ConEmu64", "alacritty", "wezterm-gui"];
+    static readonly string[] TerminalPrograms = [
+        "WindowsTerminal", "OpenConsole", "conhost", "mintty", "putty", "ConEmu", "ConEmu64", "alacritty", "wezterm-gui",
+        "foot", "footclient", "kitty", "ghostty", "kgx", "gnome-terminal", "gnome-terminal-server", "konsole",
+        "xterm", "uxterm", "urxvt", "rxvt", "st", "xfce4-terminal", "tilix", "terminator", "wezterm", "rio", "ptyxis"
+    ];
     static readonly string[] RemotePrograms = ["mstsc", "msrdc", "vmconnect", "VirtualBoxVM", "vmware", "vmplayer", "vmware-vmx", "vmrc", "remote-viewer", "virt-viewer", "wfica32", "vncviewer", "tvnviewer"];
     /// The element class of a terminal inside an app: xterm.js's input box (VS Code's terminal panel, web terminals).
     static readonly string[] TerminalElements = ["xterm-helper-textarea"];
