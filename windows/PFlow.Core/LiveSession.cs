@@ -209,7 +209,6 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     public bool Closed { get; private set; }
     public bool Failed { get; private set; }
     public int SlowWindows { get; private set; }
-    int slowRun;
     public int Inferences { get; private set; }
     /// Audio that arrived after the first window was due (`FirstSpeechMs` after
     /// speech started) and before the live loop asked for it, in ms; -1 until then.
@@ -305,15 +304,14 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
         long now = clock?.Invoke() ?? 0;
         // A window that never ran has nothing to rest from and says nothing about speed.
         long audioMs = (ended.EndSample - ended.StartSample) / LiveWindowPlanner.SamplesPerMs;
-        if (!began) { restUntil = now; LastVerdict = new(ended.Sequence, audioMs, -1, -1, canceled, false, false, slowRun, false); return; }
+        if (!began) { restUntil = now; LastVerdict = new(ended.Sequence, audioMs, -1, -1, canceled, false, false); return; }
         long took = Math.Max(0, now - inFlightSince);
         restUntil = now + (long)(took * RestRatio);
-        if (clock == null || Closed) { LastVerdict = new(ended.Sequence, audioMs, took, -1, canceled, false, false, slowRun, false); return; }
+        if (clock == null || Closed) { LastVerdict = new(ended.Sequence, audioMs, took, -1, canceled, false, false); return; }
         long limit = Math.Max(audioMs, SlowWindowFloorMs);
         bool slow = canceled || took > limit;
-        if (slow) { SlowWindows++; slowRun++; }
-        else slowRun = 0;
-        LastVerdict = new(ended.Sequence, audioMs, took, limit, canceled, true, slow, slowRun, false);
+        if (slow) SlowWindows++;
+        LastVerdict = new(ended.Sequence, audioMs, took, limit, canceled, true, slow);
     }
 
     /// How the last window that ended was judged, for the diagnostic report.
@@ -337,9 +335,8 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
 }
 
 /// One live window as the speed rule saw it: `TookMs` is recognition only (-1: it never got the
-/// worker), `LimitMs` the most it may take before it counts as slow (-1: not judged, as when the take
-/// had already stopped), `SlowRun` the slow windows in a row so far, `TooSlow` whether live words ended.
-public readonly record struct LiveWindowVerdict(uint Sequence, long AudioMs, long TookMs, long LimitMs, bool Canceled, bool Judged, bool Slow, int SlowRun, bool TooSlow);
+/// worker), `LimitMs` the most it may take before it counts as slow (-1: not judged).
+public readonly record struct LiveWindowVerdict(uint Sequence, long AudioMs, long TookMs, long LimitMs, bool Canceled, bool Judged, bool Slow);
 
 /// Which words a finished take keeps. The finished text always comes from the
 /// whole-recording pass, so it includes the last words even if no live window
@@ -348,8 +345,6 @@ public readonly record struct LiveWindowVerdict(uint Sequence, long AudioMs, lon
 public static class LiveTake
 {
     public const string KeptStatus = "Kept in History. Recognition stopped before it finished, so nothing was typed.";
-    /// Preview note when live words end because the computer cannot keep up.
-    public const string TooSlowNote = "Live words stopped: too slow here. Words go in when you stop";
 
     /// Words worth keeping after the final pass failed, or null.
     public static string? Recoverable(string? live) => string.IsNullOrWhiteSpace(live) ? null : live.Trim();

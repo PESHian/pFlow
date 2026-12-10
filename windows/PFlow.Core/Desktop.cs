@@ -11,13 +11,16 @@ public static class InsertionPrompt
 
     /// The sentences every refusal ends with. They say where the words are,
     /// which the card itself now shows, so the reason line drops them.
-    static readonly string[] Trailers = ["Your text is in History.", "Open History to copy your dictation.", "Your words are in History."];
+    static readonly string[] Trailers = [
+        "Your text is in History.", "Open History to copy your dictation.", "Your words are in History.",
+        "Click where you want it and press Ctrl+V.", "Press Ctrl+V.", "Your words are on your clipboard."
+    ];
 
     /// Plain words for each known outcome; the status strings themselves stay
     /// as they are in History and the log.
     static readonly (string Status, string Plain)[] PlainReasons = [
-        ("Focus changed.", "You switched to another window before pFlow could type."),
-        ("This field is no longer editable.", "That box stopped taking text before pFlow could type."),
+        ("Focus changed.", "You switched to another window before pFlow could paste."),
+        ("This field is no longer editable.", "That box stopped taking text before pFlow could paste."),
         ("Saved to History.", "pFlow can't type into that kind of box."),
         ("Couldn't reach that box.", "That box did not let pFlow in."),
         ("Dictation is off in password fields.", "pFlow never types into a password box."),
@@ -37,8 +40,7 @@ public static class InsertionPrompt
     /// them in twice.
     static readonly string[] WentIn = ["Inserted", "Typed into the app", "Pasted into the app", "Insertion could not be confirmed", "Clipboard restore was blocked"];
 
-    /// True when a take's outcome needs the card: nothing was sent into the
-    /// app. Never for words that went in, checked or not, nor for words typed live and kept.
+    /// True when a take's outcome needs the card: nothing was sent into the app.
     public static bool Needed(string status, bool typedLive) =>
         !typedLive && !WentIn.Any(x => status.StartsWith(x, StringComparison.Ordinal));
 
@@ -48,16 +50,30 @@ public static class InsertionPrompt
         Needed(status, typedLive) && !string.IsNullOrWhiteSpace(text) ? (text, status) : null;
 
     /// The plain line under the title: known outcomes in plain words, anything
-    /// else without its "in History" trailer.
+    /// else without its trailing instructions.
     public static string Reason(string status)
     {
         string line = status.Trim();
         foreach (var (known, plain) in PlainReasons)
             if (line.StartsWith(known, StringComparison.Ordinal)) return plain;
-        foreach (string trailer in Trailers)
-            if (line.EndsWith(trailer, StringComparison.Ordinal)) line = line[..^trailer.Length].TrimEnd();
+        bool trimmed;
+        do {
+            trimmed = false;
+            foreach (string trailer in Trailers) {
+                if (line.EndsWith(trailer, StringComparison.Ordinal)) {
+                    line = line[..^trailer.Length].TrimEnd();
+                    trimmed = true;
+                }
+            }
+        } while (trimmed);
         return line.Length == 0 ? "The words could not go into that box." : line;
     }
+
+    public static (string Title, string Reason, string Hint) CardLines(string status, DeliveryCard card) => card switch {
+        DeliveryCard.ClipboardPaste => ("Words on clipboard", Reason(status), Delivery.PressPaste),
+        DeliveryCard.ClickAndPaste => ("Words on clipboard", Reason(status), Delivery.ClickAndPaste),
+        _ => (Title, Reason(status), Hint)
+    };
 }
 
 /// When the words card hides on its own behind a full-screen app. Full screen

@@ -185,6 +185,7 @@ internal sealed partial class Program : Application
     }
     void ShowLive(LiveRecognizer owner, TranscriptUpdate update)
     {
+        // Updates from an earlier take, or after this one ended, are ignored.
         if (!ReferenceEquals(live, owner)) return;
         long? accepted = transcript.LastSequence;
         bool changed = transcript.Apply(update);
@@ -249,6 +250,7 @@ internal sealed partial class Program : Application
                 listening = new WaveRecorder(); microphoneOpenMs = Environment.TickCount64 - at;
                 Cue(true);
                 caretSpacing.OnWindowChanged(Native.GetForegroundWindow().ToInt64());
+                // Captured first: hiding the card could activate another window, which must never become the target.
                 target = InsertionTarget.Capture(); captureMs = Environment.TickCount64 - at;
                 prompt.Dismiss();
                 InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + " live=" + LiveTextModes.Resolve(store.Preferences.LiveTextMode) + " copy=" + store.Preferences.CopyDictationToClipboard);
@@ -336,6 +338,7 @@ internal sealed partial class Program : Application
             if (!confirmed && dispatchedAt == 0) dispatchedAt = Environment.TickCount64;
         };
         try {
+            // Nothing heard later than the stop plus StopWaitMs is kept if the stop came before start finished.
             var stop = Stopwatch.StartNew(); string path = active.Path!; seconds = active.Stop(TakeStart.KeptBytes(active.OpenedAt, stopped, startOver));
             timing["microphoneStopMs"] = stop.Elapsed.TotalMilliseconds; timing["audioCutMs"] = active.Cut / (double)RecordingFormat.BytesPerMs;
             if (takeLive != null) {
@@ -377,6 +380,7 @@ internal sealed partial class Program : Application
                 if (speech.EncodeMs > 0) timing["encoderMs"] = speech.EncodeMs;
                 if (speech.DecodeMs > 0) timing["decoderMs"] = speech.DecodeMs;
             }
+            // One private, overwritten timing record. No words, audio, paths, or application names.
             var evidence = timing.ToDictionary(x => x.Key, x => (object)x.Value);
             evidence["engine"] = Path.GetFileName(whisper.Executable);
             evidence["liveStopCode"] = takeLive?.Session.Failed == true ? "failed" : "none";

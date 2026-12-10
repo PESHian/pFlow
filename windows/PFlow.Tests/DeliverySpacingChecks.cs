@@ -168,6 +168,20 @@ static class DeliverySpacingChecks
         var readable = new FieldState(1, 2, "id", "Hello", 5, 0);
         var (pRead, _) = InsertionSpacing.PrepareForDelivery("world", null, readable, null, BeforeCaret.Unknown);
         Check(pRead == " world", "readable field uses AtCaret");
+
+        // Card lines never repeat "Press Ctrl+V" or "Click where you want it".
+        foreach (var (status, card) in new[] {
+            (Delivery.FocusChangedStatus, DeliveryCard.ClipboardPaste),
+            (Delivery.KeysHeldStatus, DeliveryCard.ClipboardPaste),
+            (Delivery.KeysBlockedStatus, DeliveryCard.ClipboardPaste),
+            (Delivery.ComposingStatus, DeliveryCard.ClipboardPaste),
+            (Delivery.MenuOpenStatus, DeliveryCard.ClickAndPaste),
+            (Delivery.NotEditableStatus, DeliveryCard.ClickAndPaste),
+        }) {
+            var (_, reason, hint) = InsertionPrompt.CardLines(status, card);
+            Check(!reason.Contains("Press Ctrl+V", StringComparison.OrdinalIgnoreCase), "card reason omits Press Ctrl+V: " + status);
+            Check(hint.Contains("Ctrl+V", StringComparison.OrdinalIgnoreCase), "card hint carries Ctrl+V action once: " + status);
+        }
     }
 
     static void Check(bool condition, string message) { if (!condition) throw new Exception("FAIL: " + message); checks++; }

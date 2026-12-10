@@ -98,15 +98,15 @@ internal static class LiveTextChecks
             Check("new fields keep Live text and logs off and the old listener on Whisper",
                 loaded.Select(x => x.Key).Except(before.Select(x => x.Key)).SequenceEqual(new[] { "speechListener", "listenerNoticeSeen", "templateDownloadNoticeSeen", "liveTextMode", "troubleshootingLog" }) && loaded["troubleshootingLog"]!.GetValue<bool>() == false && loaded["speechListener"]!.GetValue<string>() == SpeechListeners.Whisper);
             store.Preferences.LiveTextMode = "preview"; store.SavePreferences();
-            Check("a saved Preview in pFlow choice loads as Type in the current app", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.TypeInApp);
-            store.Preferences.LiveTextMode = LiveTextModes.TypeInApp; store.SavePreferences();
+            Check("a saved Preview in pFlow choice loads as Show words while I talk", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Show);
+            store.Preferences.LiveTextMode = LiveTextModes.Show; store.SavePreferences();
             var reopened = new StateStore(directory).Preferences;
-            Check("Type in the current app persists with other settings intact", reopened.LiveTextMode == LiveTextModes.TypeInApp && reopened.Language == "es" && reopened.Templates.Any(t => t.Name == "Garden log"));
+            Check("Show words while I talk persists with other settings intact", reopened.LiveTextMode == LiveTextModes.Show && reopened.Language == "es" && reopened.Templates.Any(t => t.Name == "Garden log"));
             File.WriteAllText(settings, File.ReadAllText(settings).Replace("\"liveTextMode\": \"type\"", "\"liveTextMode\": \"sideways\""));
             Check("an unknown saved Live text value loads as Off", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Off);
-            Check("Type in the current app runs live words; Off and unknown values do not", LiveTextModes.ShowsPreview(LiveTextModes.TypeInApp) && !LiveTextModes.ShowsPreview(LiveTextModes.Off) && !LiveTextModes.ShowsPreview("sideways"));
+            Check("Show runs live words; Off and unknown values do not", LiveTextModes.ShowsPreview(LiveTextModes.Show) && !LiveTextModes.ShowsPreview(LiveTextModes.Off) && !LiveTextModes.ShowsPreview("sideways"));
             Check("live text has two choices and preview resolves cleanly",
-                LiveTextModes.ShowsPreview(LiveTextModes.TypeInApp) && LiveTextModes.ShowsPreview("preview")
+                LiveTextModes.ShowsPreview(LiveTextModes.Show) && LiveTextModes.ShowsPreview("preview")
                 && !LiveTextModes.ShowsPreview(LiveTextModes.Off) && !LiveTextModes.ShowsPreview("sideways")
                 && LiveTextModes.All.Count == 2);
         } finally { Directory.Delete(directory, true); }

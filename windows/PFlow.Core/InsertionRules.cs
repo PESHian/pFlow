@@ -27,35 +27,11 @@ public static class NoTypePlaces
     }
 }
 
-/// What pFlow found out about the focused field of an app UI Automation cannot read, and the one decision
-/// over it (WeakField). MSAA role and state are the raw numbers. `ByCaret`: the object was found by its caret in
-/// LibreOffice's only document while no object said FOCUSED (LibreOfficeField.Find), standing in for FOCUSED.
-public readonly record struct WeakFacts(bool Chromium, bool UiaPassword, bool MsaaFound, bool MsaaChild, int Role, int State, bool Scintilla, bool ScintillaReadOnly,
-    bool AccessibleText, bool UiaEditable, int Selections, bool ByCaret = false);
-
-public enum WeakKind { Accessible, Scintilla, PasteOnly }
-
 public static class WeakFieldRule
 {
     public const int RoleText = 42, RoleDocument = 15;
-    public const string InChromium = "a Chromium window", TooSlow = "the app took too long to answer";
+    public const string TooSlow = "the app took too long to answer";
     public const int StateUnavailable = 0x1, StateFocused = 0x4, StateReadOnly = 0x40, StateFocusable = 0x100000, StateProtected = 0x20000000;
-
-    /// Password (refuse the take), a kind pFlow can write to, or null with the reason. Never in a Chromium
-    /// window (browsers and Electron apps keep their own path); never with more than one caret or selection,
-    /// since a paste would land at each one and the result could not be checked.
-    public static (WeakKind? Kind, bool Password, string Why) Decide(WeakFacts f)
-    {
-        if (f.Chromium) return (null, false, InChromium);
-        if (f.UiaPassword || (f.State & StateProtected) != 0) return (null, true, "password");
-        if (f.Selections > 1) return (null, false, "more than one caret or selection");
-        bool usable = (f.State & (StateUnavailable | StateReadOnly)) == 0;
-        if (f.Scintilla) return f.ScintillaReadOnly ? (null, false, "Scintilla: read-only") : (WeakKind.Scintilla, false, "ok");
-        if (f.MsaaFound && !f.MsaaChild && ((f.State & StateFocused) != 0 || f.ByCaret) && usable && f.AccessibleText) return (WeakKind.Accessible, false, "ok");
-        bool msaaEditable = f.MsaaFound && f.Role is RoleText or RoleDocument && (f.State & (StateFocused | StateFocusable)) == (StateFocused | StateFocusable) && usable;
-        if (msaaEditable || f.UiaEditable) return (WeakKind.PasteOnly, false, "ok");
-        return (null, false, "not an editable field (MSAA role " + f.Role + ", state 0x" + f.State.ToString("x") + ")");
-    }
 }
 
 /// A total time limit for a run of calls into another app (each one a cross-process call on pFlow's UI

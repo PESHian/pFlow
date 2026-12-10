@@ -23,24 +23,6 @@ internal static class InsertionRuleChecks
             !InputPanels.Counts(true, true, true, 200, 263, 1728) && !InputPanels.Counts(true, false, false, 200, 263, 1728) && !InputPanels.Counts(true, true, false, 0, 0, 1728)
             && !InputPanels.Counts(false, true, false, 200, 263, 1728) && !InputPanels.Counts(true, true, false, 923, 544, 1728) && !InputPanels.Counts(true, true, false, 1728, 400, 1728));
 
-        // Apps UI Automation cannot read.
-        var paste = new WeakFacts(false, false, true, false, WeakFieldRule.RoleText, WeakFieldRule.StateFocused | WeakFieldRule.StateFocusable, false, false, false, false, 0);
-        Check("weak field: an editable MSAA text field pFlow cannot read is pasted into (PasteOnly)", WeakFieldRule.Decide(paste) is (WeakKind.PasteOnly, false, _));
-        Check("weak field: a password through UI Automation IsPassword is refused", WeakFieldRule.Decide(paste with { UiaPassword = true }) is (null, true, _));
-        Check("weak field: a password through MSAA PROTECTED is refused", WeakFieldRule.Decide(paste with { State = paste.State | WeakFieldRule.StateProtected }) is (null, true, _));
-        Check("weak field: PROTECTED refuses even a readable IAccessible2 field or Scintilla", WeakFieldRule.Decide(paste with { AccessibleText = true, State = paste.State | WeakFieldRule.StateProtected }).Password
-            && WeakFieldRule.Decide(paste with { Scintilla = true, UiaPassword = true }).Password);
-        Check("weak field: never in a Chromium window", WeakFieldRule.Decide(paste with { Chromium = true }).Kind == null && WeakFieldRule.Decide(paste with { Chromium = true, UiaEditable = true }).Kind == null);
-        Check("weak field: read-only or unavailable is not pasted into", WeakFieldRule.Decide(paste with { State = paste.State | WeakFieldRule.StateReadOnly }).Kind == null
-            && WeakFieldRule.Decide(paste with { State = paste.State | WeakFieldRule.StateUnavailable }).Kind == null);
-        Check("weak field: an MSAA object that is not a text field, and no UI Automation edit, is not pasted into", WeakFieldRule.Decide(paste with { Role = 10 }).Kind == null);
-        Check("weak field: a focused UI Automation edit or document is enough for PasteOnly", WeakFieldRule.Decide(paste with { MsaaFound = false, UiaEditable = true }).Kind == WeakKind.PasteOnly);
-        Check("weak field: IAccessible2 text on the focused object is read and checked (Accessible)", WeakFieldRule.Decide(paste with { AccessibleText = true }).Kind == WeakKind.Accessible);
-        Check("weak field: Scintilla is read through its own messages, unless read-only", WeakFieldRule.Decide(paste with { Scintilla = true }).Kind == WeakKind.Scintilla
-            && WeakFieldRule.Decide(paste with { Scintilla = true, ScintillaReadOnly = true }).Kind == null);
-        Check("weak field: more than one caret or selection is refused (a paste would land at each)", WeakFieldRule.Decide(paste with { Scintilla = true, Selections = 2 }).Kind == null
-            && WeakFieldRule.Decide(paste with { AccessibleText = true, Selections = 2 }).Kind == null && WeakFieldRule.Decide(paste with { Scintilla = true, Selections = 1 }).Kind == WeakKind.Scintilla);
-
         // Places pFlow never types into, whatever the path.
         Check("no-type places: consoles and terminals by window class", new[] { "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty", "VirtualConsoleClass", "PuTTY" }
             .All(c => NoTypePlaces.Refusal(c, "", "fictional", null) == NoTypePlaces.Terminal));

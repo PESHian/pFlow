@@ -35,11 +35,11 @@ internal static class DiagnosticChecks
                 session.Complete(request, [new WhisperWindowSegment(0, 1000, fixture[(int)(took % 7)] + " " + fixture[1], 0.01)]);
                 var verdict = session.LastVerdict!.Value;
                 recorder.Detail("live.window", new DiagField("seq", verdict.Sequence), new DiagField("audioMs", verdict.AudioMs), new DiagField("tookMs", verdict.TookMs),
-                    new DiagField("limitMs", verdict.LimitMs), new DiagField("slow", verdict.Slow), new DiagField("slowInARow", verdict.SlowRun), new DiagField("words", DiagnosticRecorder.Words(session.Text)));
+                    new DiagField("limitMs", verdict.LimitMs), new DiagField("slow", verdict.Slow), new DiagField("words", DiagnosticRecorder.Words(session.Text)));
                 now += took; session.Append(pcm);
             }
             Check("slow windows are recorded without ending live words",
-                session.SlowWindows == 2 && session.LastVerdict is { Slow: true, SlowRun: 2, TooSlow: false, LimitMs: 9000, TookMs: 9500, Judged: true });
+                session.SlowWindows == 2 && session.LastVerdict is { Slow: true, LimitMs: 9000, TookMs: 9500, Judged: true });
             now += 500;
             recorder.EndTake(new DiagField("result", "Inserted"), new DiagField("finalPassMs", 1234.56));
 
@@ -65,7 +65,7 @@ internal static class DiagnosticChecks
                 && report.Contains("-05:00 take: app=notepad field=Document/RichEditD2DPT/Win32 live=type copy=False")
                 && report.Contains("-05:00 diag take 1 +0 ms take.start trigger=hold"));
             Check("report keeps every live window with its verdict",
-                report.Split('\n').Count(l => l.Contains(" live.window ")) == 3 && report.Contains("tookMs=7000 limitMs=6000 slow=yes slowInARow=1"));
+                report.Split('\n').Count(l => l.Contains(" live.window ")) == 3 && report.Contains("tookMs=7000 limitMs=6000 slow=yes"));
             Check("take summary counts its steps in the log",
                 compact.Any(l => l.StartsWith("diag take 1 ") && l.Contains("take.end") && l.Contains("live.window=3")));
             Check("log excludes per-window detail lines",

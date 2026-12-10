@@ -7,12 +7,12 @@ namespace PFlow.Core;
 /// and saved values match the Mac app (`LiveTextMode.swift`).
 public static class LiveTextModes
 {
-    public const string Off = "off", Show = "type", TypeInApp = "type";
+    public const string Off = "off", Show = "type";
     const string RetiredPreview = "preview";
     public sealed record Choice(string Id, string Title) { public override string ToString() => Title; }
     public static readonly IReadOnlyList<Choice> All = [new(Off, "Off"), new(Show, "Show words while I talk")];
 
-    public static string Resolve(string? value) => value is TypeInApp or "show" or RetiredPreview ? Show : Off;
+    public static string Resolve(string? value) => value is Show or "show" or RetiredPreview ? Show : Off;
 
     public static bool ShowsPreview(string? value) => Resolve(value) != Off;
 
@@ -37,8 +37,7 @@ public sealed class LiveTranscriptReconciler
     public Phases Phase { get; private set; } = Phases.Idle;
     public string Text { get; private set; } = "";
     long? lastSequence;
-    /// The newest accepted update. A repeat of the same words still moves it,
-    /// which is how the last words settle for live typing.
+    /// The newest accepted update. A repeat of the same words still moves it.
     public long? LastSequence => lastSequence;
 
     public void Begin(string session) { Session = session; Phase = Phases.Open; Text = ""; lastSequence = null; }

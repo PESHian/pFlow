@@ -31,7 +31,7 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
         if (string.IsNullOrWhiteSpace(text)) {
             UpdateHistory(entry, "Inserted");
             state(Phase.Inserted, "Inserted");
-            return new Result("Inserted", null, null, prepared.TemplateNeedsDownload);
+            return new Result("Inserted", null, null);
         }
         state(Phase.Inserting, null);
         using var localCapture = capture == null ? ClipboardLease.BeginCapture(preferences.CopyDictationToClipboard || originalTarget is not InsertionTarget) : null;
@@ -51,11 +51,11 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
         UpdateHistory(entry, delivery.Status);
         state(delivery.Sent ? Phase.Inserted : Phase.Saved, delivery.Status);
         PromptOffer? offer = !delivery.Sent && !string.IsNullOrWhiteSpace(text)
-            ? new PromptOffer(text, delivery.PromptReason ?? delivery.Status, delivery.Card ?? DeliveryCard.CopyOnly)
+            ? new PromptOffer(text, delivery.Status, delivery.Card ?? DeliveryCard.CopyOnly)
             : null;
         if (offer != null) InsertionLog.Record("card shown: " + InsertionPrompt.Reason(offer.Value.Reason));
         string? notice = !delivery.Sent ? null : unavailable ? "The template did not run. Your words were inserted as plain dictation." : null;
-        return new Result(delivery.Status, notice, offer, prepared.TemplateNeedsDownload);
+        return new Result(delivery.Status, notice, offer);
     }
 
     void UpdateHistory(Transcript entry, string status)

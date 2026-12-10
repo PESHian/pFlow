@@ -59,7 +59,7 @@ internal static partial class Program
                     && liveChoices.All(x => x.IsVisible) && !Descendants<ComboBox>(settings).Any(x => System.Windows.Automation.AutomationProperties.GetName(x) == "Live text"));
                 Check("the saved Live text choice is the one selected", liveChoices.Single(x => x.IsChecked == true).Tag as string == LiveTextModes.Off);
                 liveChoices[1].IsChecked = true; Drain();
-                Check("picking Type in the current app saves it for the next take", new StateStore(root).Preferences.LiveTextMode == LiveTextModes.TypeInApp && liveChoices.Count(x => x.IsChecked == true) == 1);
+                Check("picking Show words while I talk saves it for the next take", new StateStore(root).Preferences.LiveTextMode == LiveTextModes.Show && liveChoices.Count(x => x.IsChecked == true) == 1);
                 liveChoices[0].IsChecked = true; Drain();
                 Check("picking Off saves it again", new StateStore(root).Preferences.LiveTextMode == LiveTextModes.Off);
                 var sound = Descendants<CheckBox>(settings).Single(x => x.Content as string == "Start and stop sounds");

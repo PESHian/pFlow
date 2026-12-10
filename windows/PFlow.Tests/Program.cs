@@ -27,7 +27,7 @@ if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
     Console.WriteLine(args[0] == "--cut-pcm" ? JsonSerializer.Serialize(cuts) : JsonSerializer.Serialize(plan)); return;
 }
 if (args.Contains("--w044-only")) { SpokenTemplateChecks.Run(); return; }
-if (args.Contains("--w031-only")) { FieldReadChecks.Run(); QuietMicChecks.Run(); return; }
+if (args.Contains("--w031-only")) { QuietMicChecks.Run(); return; }
 if (args.Contains("--capture-only")) { KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
 if (args.Contains("--learn-keys-only")) { HotkeyChecks.Run(); KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
 if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); await WordsShownChecks.Run(); SpeechChecks.Run(); InstalledChecks.Run(); return; }
@@ -41,7 +41,7 @@ if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); re
 if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
 Windows043Checks.Run();
 await ParakeetDownloadChecks.Run();
-FieldReadChecks.Run(); QuietMicChecks.Run();
+QuietMicChecks.Run();
 UpdateChecks.Run();
 if (!args.Contains("--hotkeys-only")) await UpdateChecks.Network();
 if (args.Contains("--updates-only")) return;
@@ -297,7 +297,7 @@ try {
 foreach (string retired in new[] { "large-v3-turbo-q8_0", "medium-q5_0" }) {
     File.WriteAllText(Path.Combine(directory, "settings.json"), "{\"language\":\"es\",\"liveTextMode\":\"type\",\"speechModel\":\"" + retired + "\",\"paragraphs\":false}");
     var fromTurbo = new StateStore(directory);
-    Check("a saved " + retired + " choice is dropped silently and the other choices survive", fromTurbo.Preferences.Language == "es" && fromTurbo.Preferences.LiveTextMode == LiveTextModes.TypeInApp && !fromTurbo.Preferences.Paragraphs);
+    Check("a saved " + retired + " choice is dropped silently and the other choices survive", fromTurbo.Preferences.Language == "es" && fromTurbo.Preferences.LiveTextMode == LiveTextModes.Show && !fromTurbo.Preferences.Paragraphs);
     fromTurbo.SavePreferences();
     Check("the saved file no longer carries the " + retired + " choice", !File.ReadAllText(Path.Combine(directory, "settings.json")).Contains("speechModel", StringComparison.OrdinalIgnoreCase));
 }

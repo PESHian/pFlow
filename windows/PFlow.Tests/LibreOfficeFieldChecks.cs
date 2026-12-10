@@ -68,9 +68,8 @@ internal static class LibreOfficeFieldChecks
             var t = Writer(); t.Add("window", "findbar", Toolbar).Add("findbar", "findwindow", Client, Focused | Focusable).Add("findwindow", "combo", Combo, Focused)
                 .Add("combo", "findtext", Text, Focused | Focusable).Add("combo", "findlist", List, Focused | Focusable | 0x8000);
             var found = t.Find();
-            var decided = WeakFieldRule.Decide(new WeakFacts(false, false, true, false, Client, Focused | Focusable, false, false, false, false, 0));
-            Check("Writer's find bar (focused container > focused combo > focused text): the container, refused by the field rules, nothing pasted",
-                found is { Field: "findwindow", ByCaret: false } && decided.Kind == null && !decided.Password);
+            Check("Writer's find bar (focused container > focused combo > focused text): finds the focused container",
+                found is { Field: "findwindow", ByCaret: false });
         }
         {
             var t = Writer(); t.Add("formatting", "stylebox", Combo, Focused).Add("stylebox", "styletext", Text, Focused | Focusable);
@@ -108,8 +107,8 @@ internal static class LibreOfficeFieldChecks
         }
         {
             var t = Writer(); t.Facts["menubar"] = (LibreOfficeField.RoleMenuBar, Focused);
-            Check("a FOCUSED menu bar (the person is in the menus) is still seen: it is the field, and the field rules refuse it",
-                t.Find() is { Field: "menubar" } && WeakFieldRule.Decide(new WeakFacts(false, false, true, false, LibreOfficeField.RoleMenuBar, Focused, false, false, false, false, 0)).Kind == null);
+            Check("a FOCUSED menu bar (the person is in the menus) is still seen as the field",
+                t.Find() is { Field: "menubar" });
         }
         {
             var t = Writer(); t.Cost = 5;
@@ -137,26 +136,15 @@ internal static class LibreOfficeFieldChecks
             var t = new Tree(); t.Add("window", "group", Pane).Add("group", "label", 0x29).Add("group", "row", Pane).Add("row", "password", Text, Focused | Focusable | WeakFieldRule.StateProtected);
             t.Facts["window"] = (Dialog, 0x20000);
             var found = t.Find();
-            var decided = WeakFieldRule.Decide(new WeakFacts(false, false, true, false, Text, Focused | Focusable | WeakFieldRule.StateProtected, false, false, true, false, 0));
-            Check("LibreOffice's password prompt at first contact: its password box is the field, and refused as a password", found is { Field: "password" } && decided.Password && decided.Kind == null);
+            Check("LibreOffice's password prompt at first contact: its password box is found and MSAA protected", found is { Field: "password" } && WindowRules.IsMsaaProtected(Focused | Focusable | WeakFieldRule.StateProtected));
         }
         {
-            // Calc with a cell selected (measured): the sheet's table is FOCUSED, no caret anywhere: the table, refused.
+            // Calc with a cell selected (measured): the sheet's table is FOCUSED, no caret anywhere.
             var t = new Tree(); t.Add("window", "area", Pane).Add("area", "document", Document).Add("document", "sheet", Table, Focused | Focusable | 0x1200000);
             var found = t.Find();
-            Check("Calc, a cell selected and not editing: the sheet is the field, and the field rules refuse it",
-                found is { Field: "sheet", ByCaret: false } && WeakFieldRule.Decide(new WeakFacts(false, false, true, false, Table, Focused | Focusable | 0x1200000, false, false, false, false, 0)).Kind == null);
+            Check("Calc, a cell selected and not editing: the sheet is found as focused",
+                found is { Field: "sheet", ByCaret: false });
         }
-
-        // The caret paragraph through the field rules: found by its caret it stands in for FOCUSED; every other check holds.
-        var paragraph = new WeakFacts(false, false, true, false, Client, 0x1160000, false, false, true, false, 0, ByCaret: true);
-        Check("field rules: the caret paragraph (state 0x1160000, no FOCUSED) found by its caret is read and checked (Accessible)", WeakFieldRule.Decide(paragraph).Kind == WeakKind.Accessible);
-        Check("field rules: the same paragraph not found by its caret (no FOCUSED) is refused, as before", WeakFieldRule.Decide(paragraph with { ByCaret = false }).Kind == null);
-        Check("field rules: found by its caret, a PROTECTED object is a password", WeakFieldRule.Decide(paragraph with { State = paragraph.State | WeakFieldRule.StateProtected }) is (null, true, _));
-        Check("field rules: found by its caret, read-only or unavailable is refused", WeakFieldRule.Decide(paragraph with { State = paragraph.State | WeakFieldRule.StateReadOnly }).Kind == null
-            && WeakFieldRule.Decide(paragraph with { State = paragraph.State | WeakFieldRule.StateUnavailable }).Kind == null);
-        Check("field rules: found by its caret, more than one selection is refused", WeakFieldRule.Decide(paragraph with { Selections = 2 }).Kind == null);
-        Check("field rules: found by its caret, an object without IAccessibleText is refused", WeakFieldRule.Decide(paragraph with { AccessibleText = false }).Kind == null);
 
         // The second look at the take's end.
         var spot = new LibreOfficeField.Spot(0x1001, 4321, 0x1001);

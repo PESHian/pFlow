@@ -132,14 +132,11 @@ internal sealed class PromptCard : Window
     internal void ShowWords(string text, string status, IntPtr anchor, DeliveryCard card = DeliveryCard.CopyOnly)
     {
         expiry.Stop(); copied.Stop();
-        title.Text = card == DeliveryCard.CopyOnly ? InsertionPrompt.Title : "Words on clipboard";
-        reason.Text = card switch {
-            DeliveryCard.ClipboardPaste => Delivery.PressPaste,
-            DeliveryCard.ClickAndPaste => Delivery.ClickAndPaste,
-            _ => InsertionPrompt.Reason(status)
-        };
+        var (cardTitle, cardReason, cardHint) = InsertionPrompt.CardLines(status, card);
+        title.Text = cardTitle;
+        reason.Text = cardReason;
         words.Text = text;
-        hint.Text = card == DeliveryCard.CopyOnly ? InsertionPrompt.Hint : InsertionPrompt.Reason(status);
+        hint.Text = cardHint;
         words.Visibility = hint.Visibility = copy.Visibility = Visibility.Visible; secondary.Visibility = Visibility.Collapsed; copy.Content = InsertionPrompt.Copy;
         secondary.Margin = new Thickness(10, 12, 0, 0);
         Reveal(anchor);

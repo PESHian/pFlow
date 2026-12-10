@@ -25,15 +25,10 @@ public static class ActivationKeys
     public static bool IsKey(uint key) => key is >= 8 and <= 255 && key != 0x1B && key is not (0x10 or 0x11 or 0x12);
     const string Types = "That key types. Press one that doesn't, like Right Ctrl or an F key.";
     const string AltGr = "A keyboard layout on this PC uses Right Alt as AltGr to type symbols like @ and \u20AC. Press another key.";
-    /// Why `key` cannot be the activation key, in one plain sentence; null when it can. The one rule for the Settings
-    /// list (Offered), for "Press a key" (KeyCapture) and for a saved key (Resolve). As on the Mac, keys that type or
-    /// that Windows uses itself are refused and Escape stays for cancelling; anything else can be chosen: Right Windows,
-    /// either Ctrl, Menu, F1-F24, Pause, Scroll Lock, Left Alt, app-launch buttons and the codes a vehicle keypad sends.
-    /// `altGr`: a keyboard layout on this PC types with Right Alt (the app's KeyboardLayouts.HasAltGr). Windows then
-    /// sends a Left Ctrl with Right Alt and keeps it down while pFlow holds Right Alt back: typed live words would
-    /// wait the whole take ("a key is held") and clicks would become Ctrl+clicks.
+    /// Why `key` cannot be the activation key, in one plain sentence; null when it can.
+    /// Escape is reserved for dialogs and key selection; AltGr sends Left Ctrl with Right Alt.
     public static string? Refusal(uint key, bool altGr) => key switch {
-        0x1B => "Escape cancels dictation, so it can't start it. Press another key.",
+        0x1B => "Escape cancels dialogs and key selection, so it can't start dictation. Press another key.",
         _ when !IsKey(key) => "Windows did not report a usable keyboard key. Try another key.",
         0xA5 => altGr ? AltGr : null,
         >= 0x30 and <= 0x39 or >= 0x41 and <= 0x5A or >= 0x60 and <= 0x6F or 0x08 or 0x09 or 0x0C or 0x0D or 0x20

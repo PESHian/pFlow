@@ -52,12 +52,12 @@ internal static class InstalledChecks
             && !ShownText.Landed("Same words.\nSame words.", "Same words.\nSame words.", "Same words.")
             && !ShownText.Landed("x", "x  ", "  ") && ShownText.Count("aaaa", "aa") == 2);
         Check("the card's reason line says each known outcome in plain words, no 'focus' or 'insertion' jargon",
-            InsertionPrompt.Reason("Focus changed. Your text is in History.") == "You switched to another window before pFlow could type."
+            InsertionPrompt.Reason("Focus changed. Your text is in History.") == "You switched to another window before pFlow could paste."
             && InsertionPrompt.Reason("Saved to History. Open History to copy your dictation.") == "pFlow can't type into that kind of box."
             && InsertionPrompt.Reason("Couldn't reach that box. Your words are in History.") == "That box did not let pFlow in."
             && InsertionPrompt.Reason("Dictation is off in password fields.") == "pFlow never types into a password box."
             && InsertionPrompt.Reason("Insertion could not be confirmed; check the field before copying from History.").StartsWith("pFlow could not check that the words went in.")
-            && InsertionPrompt.Reason("This field is no longer editable. Your text is in History.") == "That box stopped taking text before pFlow could type."
+            && InsertionPrompt.Reason("This field is no longer editable. Your text is in History.") == "That box stopped taking text before pFlow could paste."
             && InsertionPrompt.Reason("Kept in History. Recognition stopped before it finished, so nothing was typed. The speech engine stopped answering.") == "Recognition stopped before it finished, so nothing was typed."
             && InsertionPrompt.Reason("Click in the app where the words should go, then dictate. The cursor was in pFlow's own window.").StartsWith("The cursor was in pFlow's own window.")
             && !new[] { "Focus changed. Your text is in History.", "Insertion could not be confirmed; check the field before copying from History.", "Release the shortcut keys first. Your text is in History.", "The clipboard changed before insertion. Your text is in History." }

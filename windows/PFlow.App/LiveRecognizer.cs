@@ -133,7 +133,7 @@ internal sealed class LiveRecognizer
         long now = Environment.TickCount64;
         Diagnostics.Recorder.Detail("live.window", new DiagField("seq", request.Sequence), new DiagField("audioMs", (request.EndSample - request.StartSample) / LiveWindowPlanner.SamplesPerMs),
             new DiagField("waitMs", began < 0 ? now - asked : began - asked), new DiagField("tookMs", began < 0 ? -1 : now - began),
-            new DiagField("limitMs", verdict?.LimitMs ?? -1), new DiagField("slow", verdict?.Slow ?? false), new DiagField("slowInARow", verdict?.SlowRun ?? 0),
+            new DiagField("limitMs", verdict?.LimitMs ?? -1), new DiagField("slow", verdict?.Slow ?? false),
             new DiagField("result", segments == null ? "canceled" : update == null || update.Text == recordedText ? "no change" : "update"), new DiagField("segments", segments?.Count ?? 0),
             new DiagField("words", DiagnosticRecorder.Words(update?.Text ?? "")), new DiagField("liveModel", whisper.LiveModelReady),
             // Processor time the worker used for the window: with tookMs it shows how many cores it really got.
