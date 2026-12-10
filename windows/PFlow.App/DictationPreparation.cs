@@ -13,9 +13,8 @@ internal sealed partial class DictationPipeline
         try { return await action(); } finally { Timing?.Invoke(name, clock.Elapsed.TotalMilliseconds); }
     }
     internal const string CopyFailed = "Inserted, but it could not be copied to the clipboard. Copy it from History.";
-    /// `Prompt` carries the words for pFlow's "couldn't type this" card, with the
-    /// reason line, whenever the words did not go into the app (one rule: InsertionPrompt.Offer).
-    internal readonly record struct Result(string Status, string? Notice, (string Text, string Reason)? Prompt = null, bool TemplateNeedsDownload = false);
+    internal readonly record struct PromptOffer(string Text, string Reason, DeliveryCard Card = DeliveryCard.CopyOnly);
+    internal readonly record struct Result(string Status, string? Notice, PromptOffer? Prompt = null, bool TemplateNeedsDownload = false);
     internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, bool ReportUnavailable, bool TemplateNeedsDownload = false);
     internal async Task<Prepared> Prepare(string audio, double seconds, string folder, Action<Phase, string?> state, CancellationToken cancel, Func<CancellationToken, Task<string?>>? pieces = null)
     {

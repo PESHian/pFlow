@@ -187,13 +187,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     /// 3.0-3.5 cores busy; resting cut that to 2.0-2.2, first words unchanged
     /// at about 1.7 s, updates every 1.5-1.8 s instead of about 1.1 s.
     public const double RestRatio = 1.0;
-    /// A window that takes longer than the audio it covers (and longer than
-    /// `SlowWindowFloorMs`) means this computer cannot keep up with live words.
-    /// Two such windows in a row end live recognition for the take (`TooSlow`):
-    /// the words shown stay, and the finished text still comes from the final
-    /// pass, which then has the processor to itself. A window still running
-    /// after `WindowLimitMs` is canceled by the recognizer and counts as slow.
-    public const int SlowWindowFloorMs = 3000, WindowLimitMs = 10_000, SlowWindowsBeforeStop = 2;
+    public const int SlowWindowFloorMs = 3000, WindowLimitMs = 10_000;
     /// How often the live loop asks `Next` for a window: once per recorder block
     /// (100 ms), so the first window starts within a block of `FirstSpeechMs`.
     /// At 250 ms it waited up to 250 ms more (W029 W4a, measured on the ARM64 VM).
@@ -214,9 +208,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     public uint Session { get; } = session;
     public bool Closed { get; private set; }
     public bool Failed { get; private set; }
-    /// Live words ended for this take because two windows in a row were slower than real time.
     public int SlowWindows { get; private set; }
-    public bool TooSlow { get; private set; }
     int slowRun;
     public int Inferences { get; private set; }
     /// Audio that arrived after the first window was due (`FirstSpeechMs` after
@@ -242,7 +234,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     public LiveWindowRequest? Next()
     {
         lock (sync) {
-            if (Closed || Failed || TooSlow || inFlight != null) return null;
+            if (Closed || Failed || inFlight != null) return null;
             long now = clock?.Invoke() ?? 0;
             if (now < restUntil) return null;
             long start, end, late = -1;
@@ -313,16 +305,15 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
         long now = clock?.Invoke() ?? 0;
         // A window that never ran has nothing to rest from and says nothing about speed.
         long audioMs = (ended.EndSample - ended.StartSample) / LiveWindowPlanner.SamplesPerMs;
-        if (!began) { restUntil = now; LastVerdict = new(ended.Sequence, audioMs, -1, -1, canceled, false, false, slowRun, TooSlow); return; }
+        if (!began) { restUntil = now; LastVerdict = new(ended.Sequence, audioMs, -1, -1, canceled, false, false, slowRun, false); return; }
         long took = Math.Max(0, now - inFlightSince);
         restUntil = now + (long)(took * RestRatio);
-        // Replays have no clock; a window canceled because the take stopped says nothing about speed.
-        if (clock == null || Closed) { LastVerdict = new(ended.Sequence, audioMs, took, -1, canceled, false, false, slowRun, TooSlow); return; }
+        if (clock == null || Closed) { LastVerdict = new(ended.Sequence, audioMs, took, -1, canceled, false, false, slowRun, false); return; }
         long limit = Math.Max(audioMs, SlowWindowFloorMs);
         bool slow = canceled || took > limit;
-        if (slow) { SlowWindows++; if (++slowRun >= SlowWindowsBeforeStop) TooSlow = true; }
+        if (slow) { SlowWindows++; slowRun++; }
         else slowRun = 0;
-        LastVerdict = new(ended.Sequence, audioMs, took, limit, canceled, true, slow, slowRun, TooSlow);
+        LastVerdict = new(ended.Sequence, audioMs, took, limit, canceled, true, slow, slowRun, false);
     }
 
     /// How the last window that ended was judged, for the diagnostic report.

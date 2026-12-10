@@ -4,7 +4,6 @@ using PFlow.Windows;
 
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());
 try {
-    if (args.Contains("--blind-live-only")) { await BlindChecks.Run(root); await BlindNativeChecks.Run(); return; }
     if (args.Contains("--delivery-only")) { await DeliveryChecks.Run(root); return; }
     foreach (bool primary in new[] { true, false }) {
         var store = new StateStore(Path.Combine(root, primary.ToString()));

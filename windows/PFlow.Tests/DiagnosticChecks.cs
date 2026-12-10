@@ -130,8 +130,8 @@ internal static class DiagnosticChecks
                     new DiagField("limitMs", verdict.LimitMs), new DiagField("slow", verdict.Slow), new DiagField("slowInARow", verdict.SlowRun), new DiagField("words", DiagnosticRecorder.Words(session.Text)));
                 now += took; session.Append(pcm);
             }
-            Check("the speed rule's verdicts are kept per window: 7,000 ms for 6 s of audio is slow, two slow in a row end live words",
-                session.TooSlow && session.LastVerdict is { Slow: true, SlowRun: 2, TooSlow: true, LimitMs: 9000, TookMs: 9500, Judged: true });
+            Check("slow windows are recorded without ending live words",
+                session.SlowWindows == 2 && session.LastVerdict is { Slow: true, SlowRun: 2, TooSlow: false, LimitMs: 9000, TookMs: 9500, Judged: true });
             // Live typing through the real session: words agree and are typed, then a write the field drops ends typing.
             var field = new Field("Dear Quorvane team, ");
             var slot = new LiveInlineSlot();

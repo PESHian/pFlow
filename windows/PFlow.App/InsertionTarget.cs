@@ -9,8 +9,8 @@ internal interface IInsertionTarget
     bool CanInsert { get; }
     string ApplicationName { get; }
     string ApplicationId { get; }
+    Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null);
     Task<string> Insert(string text, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null);
-    /// The finished text over the selection pFlow made of its own live words (`own`), through the same checked path.
     Task<string> InsertOverSelection(string text, OwnedWords own, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null, SelectionWrite? write = null) =>
         Task.FromResult("The field changed. Your text is in History.");
 }
@@ -82,7 +82,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     /// Chromium's top-level window class (Chrome, Edge, Electron) and its legacy content window.
     static readonly string[] ChromiumHosts = ["Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND"];
     public const string PlainOnly = "Inserted as plain text; bold headings could not be applied safely.";
-    public bool CanInsert => standIn || readable || placeholder || weak != null;
+    public bool CanInsert => true;
     /// Chromium's placeholder pane: worth capturing again shortly (see `placeholder`).
     internal bool Placeholder => placeholder;
     public string ApplicationName { get; }
@@ -94,6 +94,20 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     internal bool StandIn => standIn;
     /// Why the field cannot take text, for the log; null when it can.
     internal string? Refusal { get; }
+    InsertionTarget(IntPtr front, uint pid, AutomationElement? focused)
+    {
+        element = focused!; runtimeId = []; before = ""; start = 0; length = 0; readable = false;
+        foreground = front; processId = pid; control = WindowCheck.FocusedControl(front);
+        string appName = ProcessName(pid);
+        ApplicationName = appName; ApplicationId = appName;
+        TypingNote = TypingNoteFor(pid, appName);
+        Kind = focused != null ? Describe(focused) : "unreadable";
+    }
+    static string ProcessName(uint pid)
+    {
+        try { using var p = Process.GetProcessById((int)pid); return p.ProcessName; }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException) { return "Unknown"; }
+    }
     InsertionTarget(AutomationElement e, string text, int start, int length, bool readable, string? refusal, WeakField? weak = null, string? blocked = null, bool hidden = false,
         bool office = false, bool unfinished = false, bool standIn = false)
     {
@@ -243,6 +257,137 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     /// `foreground` stands in for the real foreground window in a test (a test process started by a
     /// scheduled task is never allowed to bring its own window to the front).
     public static InsertionTarget Capture(Func<IntPtr>? foreground = null)
+    {
+        IntPtr front = foreground != null ? foreground() : Native.GetForegroundWindow();
+        if (Refused(front)) throw new InvalidOperationException(OwnWindow);
+        Native.GetWindowThreadProcessId(front, out uint pid);
+        // Reading FocusedElement at key-down wakes a cold Chrome tab's accessibility tree.
+        AutomationElement? focused = SafeRead<AutomationElement?>(() => AutomationElement.FocusedElement, null);
+        if (focused != null && SafeRead(() => focused.Current.ProcessId == Environment.ProcessId && Refused((IntPtr)focused.Current.NativeWindowHandle), false))
+            throw new InvalidOperationException(OwnWindow);
+        if (WindowCheck.IsPassword(front, focused))
+            throw new InvalidOperationException("Dictation is off in password fields.");
+        return new InsertionTarget(front, pid, focused);
+    }
+
+    static T SafeRead<T>(Func<T> read, T fallback)
+    {
+        try { return read(); }
+        catch (Exception error) when (error is not OperationCanceledException) { return fallback; }
+    }
+
+    static async Task<bool> WaitForKeysUp(Func<bool> triggerKeyDown, CancellationToken cancel)
+    {
+        var clock = Stopwatch.StartNew();
+        while (AnyKeyDown(triggerKeyDown)) {
+            if (clock.ElapsedMilliseconds >= Delivery.KeyWaitLimitMs) return true;
+            await Task.Delay(20, cancel);
+        }
+        return false;
+    }
+
+    static bool AnyKeyDown(Func<bool> triggerKeyDown) =>
+        triggerKeyDown() || new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }.Any(k => Native.GetAsyncKeyState(k) < 0);
+
+    DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable)
+    {
+        IntPtr front = Native.GetForegroundWindow();
+        Native.GetWindowThreadProcessId(front, out uint frontPid);
+        IntPtr ctrl = SafeRead(() => WindowCheck.FocusedControl(front), IntPtr.Zero);
+        AutomationElement? focused = SafeRead<AutomationElement?>(() => AutomationElement.FocusedElement, null);
+        bool password = SafeRead(() => WindowCheck.IsPassword(front, focused), false);
+        string? noType = SafeRead(() => NoTypePlaces.Refusal(
+            WindowCheck.ClassName(front),
+            WindowCheck.ClassName(ctrl),
+            ProcessName(frontPid),
+            SafeRead<string?>(() => focused?.Current.ClassName, null)), null);
+        bool elevated = WindowCheck.TargetAboveUs(frontPid);
+        bool composing = SafeRead(() => InputComposition.InProgress(ctrl) != null, false);
+        bool menuOpen = SafeRead(() => WindowCheck.MenuOpen(front), false);
+        bool? editable = ReadEditable(ctrl, focused);
+        return new DeliveryFacts(
+            KeyDownApp: processId,
+            KeyDownWindow: foreground != IntPtr.Zero ? foreground.ToInt64() : null,
+            FrontApp: frontPid,
+            FrontWindow: front != IntPtr.Zero ? front.ToInt64() : null,
+            Password: password,
+            TerminalOrRemoteReason: noType,
+            Elevated: elevated,
+            AccessibilityOff: false,
+            KeysStillHeld: keysStillHeld,
+            ClipboardUnavailable: clipboardUnavailable,
+            Composing: composing,
+            FieldEditable: editable,
+            MenuOpen: menuOpen);
+    }
+
+    static bool? ReadEditable(IntPtr ctrl, AutomationElement? focused)
+    {
+        if (ctrl != IntPtr.Zero) {
+            if (!SafeRead(() => IsWindowEnabled(ctrl), true)) return false;
+            string baseClass = SafeRead(() => WindowCheck.BaseClass(ctrl), "");
+            bool editClass = baseClass.Equals("Edit", StringComparison.OrdinalIgnoreCase)
+                || baseClass.StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase);
+            if (editClass && (SafeRead(() => Native.GetWindowLongPtr(ctrl, -16).ToInt64(), 0L) & 0x0800L) != 0)
+                return false;
+        }
+        if (focused != null) {
+            if (SafeRead(() => !focused.Current.IsEnabled, false)) return false;
+            bool readOnlyText = SafeRead(() => focused.TryGetCurrentPattern(TextPattern.Pattern, out var tp)
+                && ((TextPattern)tp).DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute) is true, false);
+            if (readOnlyText) return false;
+            bool readOnlyValue = SafeRead(() => focused.TryGetCurrentPattern(ValuePattern.Pattern, out var vp)
+                && ((ValuePattern)vp).Current.IsReadOnly, false);
+            if (readOnlyValue) return false;
+        }
+        return null;
+    }
+
+    (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing()
+    {
+        var deadline = new CallDeadline(Delivery.CaretReadLimitMs).Start();
+        try {
+            IntPtr front = Native.GetForegroundWindow();
+            Native.GetWindowThreadProcessId(front, out uint frontPid);
+            var focused = AutomationElement.FocusedElement;
+            if (focused == null || deadline.Over) return (null, null);
+            if (!focused.TryGetCurrentPattern(TextPattern.Pattern, out var pattern) || deadline.Over) return (null, null);
+            var tp = (TextPattern)pattern;
+            var selections = tp.GetSelection();
+            if (selections.Length != 1 || deadline.Over) return (null, null);
+            var document = tp.DocumentRange;
+            string text = DocumentText(focused, document);
+            if (deadline.Over) return (null, null);
+            var prefix = document.Clone();
+            prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, selections[0], TextPatternRangeEndpoint.Start);
+            int caretStart = DocumentText(focused, prefix).Length;
+            int caretLength = selections[0].GetText(-1).Length;
+            if (deadline.Over || caretStart < 0 || caretLength < 0 || caretStart + caretLength > text.Length) return (null, null);
+            var emptyEditor = EmptyEditorAt(focused, text);
+            return (new FieldState(front.ToInt64(), frontPid, "", text, caretStart, caretLength), emptyEditor);
+        } catch (Exception error) when (error is not OperationCanceledException) {
+            return (null, null);
+        }
+    }
+
+    IntPtr PasteTargetWindow()
+    {
+        IntPtr front = Native.GetForegroundWindow();
+        IntPtr ctrl = SafeRead(() => WindowCheck.FocusedControl(front), IntPtr.Zero);
+        return ctrl != IntPtr.Zero ? ctrl : front != IntPtr.Zero ? front : foreground;
+    }
+
+    async Task WaitAfterPaste(IntPtr app, Action<bool> setBusy)
+    {
+        await Task.Delay(300);
+        bool busy = !Answers(app, ClipboardReturn.AnswerMs);
+        setBusy(busy);
+        if (!busy) await Task.Delay(500);
+    }
+
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+
+    public static InsertionTarget CaptureLegacy(Func<IntPtr>? foreground = null)
     {
         IntPtr front = foreground != null ? foreground() : Native.GetForegroundWindow();
         if (Refused(front)) throw new InvalidOperationException(OwnWindow);

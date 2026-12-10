@@ -15,7 +15,7 @@ namespace PFlow.Windows;
 /// notice) its own timer.
 internal sealed class PromptCard : Window
 {
-    const int ExStyle = -20, ToolWindow = 0x80;
+    const int ExStyle = -20, NoActivate = 0x08000000, ToolWindow = 0x80, MouseActivate = 0x21, PointerActivate = 0x24B, NoActivateReply = 3;
     const double BaseWidth = 380, Gap = 4, ShadowMargin = 12, TouchButton = 44;
     readonly StateStore store;
     readonly Border card, rule;
@@ -95,7 +95,13 @@ internal sealed class PromptCard : Window
         card.SetResourceReference(Border.BackgroundProperty, "PeshFloating"); card.SetResourceReference(Border.BorderBrushProperty, "PeshBorder");
         Content = card;
         System.Windows.Automation.AutomationProperties.SetName(this, "pFlow prompt");
-        SourceInitialized += (_, _) => Native.SetWindowLongPtr(Handle, ExStyle, (IntPtr)(Native.GetWindowLongPtr(Handle, ExStyle).ToInt64() | ToolWindow));
+        SourceInitialized += (_, _) => {
+            Native.SetWindowLongPtr(Handle, ExStyle, (IntPtr)(Native.GetWindowLongPtr(Handle, ExStyle).ToInt64() | NoActivate | ToolWindow));
+            HwndSource.FromHwnd(Handle)?.AddHook((IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled) => {
+                if (msg is MouseActivate or PointerActivate) { handled = true; return (IntPtr)NoActivateReply; }
+                return IntPtr.Zero;
+            });
+        };
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { Dismiss(); e.Handled = true; } };
         copied = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         copied.Tick += (_, _) => { copied.Stop(); copy.Content = InsertionPrompt.Copy; };
@@ -123,11 +129,17 @@ internal sealed class PromptCard : Window
         shadow.Opacity = PeshTheme.Light(store.Preferences) ? .18 : .5;
     }
 
-    /// The finished words that could not go in, with the plain reason. Shown near `anchor` (the recording control).
-    internal void ShowWords(string text, string status, IntPtr anchor)
+    internal void ShowWords(string text, string status, IntPtr anchor, DeliveryCard card = DeliveryCard.CopyOnly)
     {
         expiry.Stop(); copied.Stop();
-        title.Text = InsertionPrompt.Title; reason.Text = InsertionPrompt.Reason(status); words.Text = text; hint.Text = InsertionPrompt.Hint;
+        title.Text = card == DeliveryCard.CopyOnly ? InsertionPrompt.Title : "Words on clipboard";
+        reason.Text = card switch {
+            DeliveryCard.ClipboardPaste => Delivery.PressPaste,
+            DeliveryCard.ClickAndPaste => Delivery.ClickAndPaste,
+            _ => InsertionPrompt.Reason(status)
+        };
+        words.Text = text;
+        hint.Text = card == DeliveryCard.CopyOnly ? InsertionPrompt.Hint : InsertionPrompt.Reason(status);
         words.Visibility = hint.Visibility = copy.Visibility = Visibility.Visible; secondary.Visibility = Visibility.Collapsed; copy.Content = InsertionPrompt.Copy;
         secondary.Margin = new Thickness(10, 12, 0, 0);
         Reveal(anchor);
@@ -166,7 +178,7 @@ internal sealed class PromptCard : Window
 
     void CopyWords()
     {
-        try { ClipboardLease.KeepCopy(Handle, words.Text); Copies++; copy.Content = InsertionPrompt.Copied; copied.Stop(); copied.Start(); }
+        try { ClipboardLease.KeepCopy(Handle, words.Text); Copies++; Dismiss(); }
         catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) { copy.Content = "Could not copy"; copied.Stop(); copied.Start(); }
     }
 

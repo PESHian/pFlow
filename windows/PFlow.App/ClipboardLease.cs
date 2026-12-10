@@ -221,6 +221,13 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
         using var lease = new ClipboardLease(owner, false);
         lease.Put(text); lease.Keep();
     }
+    internal void KeepUnpadded(string text)
+    {
+        if (Installed && Native.GetClipboardSequenceNumber() == InstalledSequence) {
+            try { Put(text); } catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) { }
+        }
+        Keep();
+    }
     /// Ctrl+V, right after the caller's last checks: nothing here waits. The clipboard is not opened (another
     /// program holding it, such as clipboard history right after Put, would make this wait after the focus
     /// checks); the sequence number, readable without the lock, says the clipboard still holds pFlow's words.

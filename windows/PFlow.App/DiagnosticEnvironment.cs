@@ -20,7 +20,7 @@ internal static class DiagnosticEnvironment
         Add("pflow.build", () => ThisCopy.Identity.IsRelease ? "release" : "pFlow Dev (test build)");
         Add("pflow.architecture", () => RuntimeInformation.ProcessArchitecture);
         Add("pflow.installedIn", () => InstallFolder(AppContext.BaseDirectory));
-        Add("pflow.integrity", () => IntegrityName(LiveTextField.Integrity(0)));
+        Add("pflow.integrity", () => IntegrityName(WindowCheck.Integrity(0)));
         Add("pflow.elevated", () => new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator));
         Add("pflow.uptimeMinutes", () => Math.Round((DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMinutes, 1));
         Add("windows.edition", () => Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "EditionID", null));
