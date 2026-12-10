@@ -115,12 +115,6 @@ internal sealed partial class InsertionTarget : IInsertionTarget
 
     void Log(string line) => InsertionLog.Record("insert " + LogName + " " + Kind + ": " + line);
 
-    static T SafeRead<T>(Func<T> read, T fallback)
-    {
-        try { return read(); }
-        catch (Exception error) when (error is not OperationCanceledException) { return fallback; }
-    }
-
     static async Task<bool> WaitForKeysUp(Func<bool> triggerKeyDown, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
@@ -134,37 +128,23 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     static bool AnyKeyDown(Func<bool> triggerKeyDown) =>
         triggerKeyDown() || new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }.Any(k => Native.GetAsyncKeyState(k) < 0);
 
-    DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable)
-    {
-        IntPtr front = Native.GetForegroundWindow();
-        Native.GetWindowThreadProcessId(front, out uint frontPid);
-        IntPtr ctrl = SafeRead(() => WindowCheck.FocusedControl(front), IntPtr.Zero);
-        AutomationElement? focused = SafeRead<AutomationElement?>(() => AutomationElement.FocusedElement, null);
-        bool password = SafeRead(() => WindowCheck.IsPassword(front, focused), false);
-        string? noType = SafeRead(() => NoTypePlaces.Refusal(
-            WindowCheck.ClassName(front),
-            WindowCheck.ClassName(ctrl),
-            ProcessName(frontPid),
-            SafeRead<string?>(() => focused?.Current.ClassName, null)), null);
-        bool elevated = WindowCheck.TargetAboveUs(frontPid);
-        bool composing = SafeRead(() => InputComposition.InProgress(ctrl) != null, false);
-        bool menuOpen = SafeRead(() => WindowCheck.MenuOpen(front), false);
-        bool? editable = ReadEditable(ctrl, focused);
-        return new DeliveryFacts(
-            KeyDownApp: processId,
-            KeyDownWindow: foreground != IntPtr.Zero ? foreground.ToInt64() : null,
-            FrontApp: frontPid,
-            FrontWindow: front != IntPtr.Zero ? front.ToInt64() : null,
-            Password: password,
-            TerminalOrRemoteReason: noType,
-            Elevated: elevated,
-            AccessibilityOff: false,
-            KeysStillHeld: keysStillHeld,
-            ClipboardUnavailable: clipboardUnavailable,
-            Composing: composing,
-            FieldEditable: editable,
-            MenuOpen: menuOpen);
-    }
+    static readonly PasteProbes LiveProbes = new(
+        GetForegroundWindow: Native.GetForegroundWindow,
+        GetWindowProcessId: window => { Native.GetWindowThreadProcessId(window, out uint pid); return pid; },
+        FocusedControl: WindowCheck.FocusedControl,
+        FocusedElement: () => AutomationElement.FocusedElement,
+        IsUiaPassword: focused => focused is AutomationElement element && WindowCheck.IsUiaPassword(element),
+        IsStylePassword: WindowCheck.IsStylePassword,
+        IsMsaaPassword: (front, ctrl) => ctrl != IntPtr.Zero && WindowCheck.IsMsaaPassword(front, ctrl),
+        ClassName: WindowCheck.ClassName,
+        ProcessName: ProcessName,
+        FocusedClassName: focused => focused is AutomationElement element ? element.Current.ClassName : null,
+        TargetAboveUs: WindowCheck.TargetAboveUs,
+        IsComposing: ctrl => InputComposition.InProgress(ctrl) != null,
+        MenuOpen: WindowCheck.MenuOpen,
+        ReadEditable: (ctrl, focused) => ReadEditable(ctrl, focused as AutomationElement));
+
+    PasteProbes Probes => LiveProbes;
 
     static bool? ReadEditable(IntPtr ctrl, AutomationElement? focused)
     {

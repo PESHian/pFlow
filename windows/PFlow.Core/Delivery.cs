@@ -94,6 +94,9 @@ public static class Delivery
         return DeliveryDecision.Send;
     }
 
+    public static bool ShouldKeepOnRefusal(DeliveryDecision decision, bool keepClipboard) =>
+        decision.PutWordsOnClipboard || (keepClipboard && decision.Refusal != DeliveryRefusal.ClipboardUnavailable);
+
     public static DeliveryDecision SendFailed(bool clipboardAvailable = true) =>
         Refuse(DeliveryRefusal.KeysBlocked, clipboardAvailable ? DeliveryCard.ClipboardPaste : DeliveryCard.CopyOnly,
             KeysBlockedStatus, clipboardAvailable ? PressPaste : KeysBlockedStatus, putWords: clipboardAvailable);

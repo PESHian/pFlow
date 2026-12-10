@@ -71,11 +71,14 @@ internal static class WindowCheck
         if (focused != null && IsUiaPassword(focused)) return true;
         IntPtr control = FocusedControl(window);
         if (control == IntPtr.Zero) return false;
-        if ((Native.GetWindowLongPtr(control, -16).ToInt64() & ES_PASSWORD) != 0) return true;
+        if (IsStylePassword(control)) return true;
         return IsMsaaPassword(window, control, budget);
     }
 
-    static bool IsUiaPassword(AutomationElement focused)
+    internal static bool IsStylePassword(IntPtr control) =>
+        control != IntPtr.Zero && (Native.GetWindowLongPtr(control, -16).ToInt64() & ES_PASSWORD) != 0;
+
+    internal static bool IsUiaPassword(AutomationElement focused)
     {
         try {
             for (AutomationElement? node = focused; node != null; node = TreeWalker.ControlViewWalker.GetParent(node))

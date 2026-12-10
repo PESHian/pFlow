@@ -1,4 +1,4 @@
-// Exercises production DictationPipeline, DictationPreparation, and InsertionTarget.DeliverTake on Linux.
+// Exercises production DictationPipeline, DictationPreparation, and InsertionTarget.DeliverTake + ReadPasteFacts on Linux.
 using PFlow.Core;
 using PFlow.Windows;
 
@@ -8,6 +8,22 @@ internal static class DeliveryChecks
     {
         int checks = 0;
         void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL delivery: " + name); checks++; }
+
+        static PasteProbes OkProbes() => new(
+            GetForegroundWindow: () => (IntPtr)500,
+            GetWindowProcessId: _ => 100u,
+            FocusedControl: _ => (IntPtr)600,
+            FocusedElement: () => new object(),
+            IsUiaPassword: _ => false,
+            IsStylePassword: _ => false,
+            IsMsaaPassword: (_, _) => false,
+            ClassName: _ => "Chrome_WidgetWin_1",
+            ProcessName: _ => "chrome",
+            FocusedClassName: _ => null,
+            TargetAboveUs: _ => false,
+            IsComposing: _ => false,
+            MenuOpen: _ => false,
+            ReadEditable: (_, _) => true);
 
         // 1. Healthy paste into empty readable field (Google Docs hidden input box):
         //    first take has no leading space, two takes in a row have one space between, typed "Hi Sam," then take is spaced.
@@ -21,7 +37,7 @@ internal static class DeliveryChecks
             var spacing = new CaretSpacing();
 
             var payload1 = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
-            var target1 = new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true), ReadableState = emptyDocs };
+            var target1 = new InsertionTarget("") { Probes = OkProbes(), ReadableState = emptyDocs };
             var lease1 = new ClipboardLease();
             ClipboardLease.NextReady = lease1; ClipboardLease.NewReads = 0; ClipboardLease.KeptCopy = null;
             var outcome1 = await pipeline.Deliver(payload1, 3, target1, IntPtr.Zero, (_, _) => {}, default, spacing: spacing);
@@ -34,7 +50,7 @@ internal static class DeliveryChecks
 
             // Take 2 in same Docs box (still reads empty): one space between sentences.
             var payload2 = await pipeline.Shape("Boats are in.", root, (_, _) => {}, default);
-            var target2 = new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true), ReadableState = emptyDocs };
+            var target2 = new InsertionTarget("") { Probes = OkProbes(), ReadableState = emptyDocs };
             var lease2 = new ClipboardLease();
             ClipboardLease.NextReady = lease2;
             var outcome2 = await pipeline.Deliver(payload2, 3, target2, IntPtr.Zero, (_, _) => {}, default, spacing: spacing);
@@ -45,10 +61,10 @@ internal static class DeliveryChecks
             var wordSpacing = new CaretSpacing();
             var w1 = await pipeline.Shape("Harbor lights", root, (_, _) => {}, default);
             var wl1 = new ClipboardLease(); ClipboardLease.NextReady = wl1;
-            await pipeline.Deliver(w1, 3, new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: wordSpacing);
+            await pipeline.Deliver(w1, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: wordSpacing);
             var w2 = await pipeline.Shape("near the pier", root, (_, _) => {}, default);
             var wl2 = new ClipboardLease(); ClipboardLease.NextReady = wl2;
-            await pipeline.Deliver(w2, 3, new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: wordSpacing);
+            await pipeline.Deliver(w2, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: wordSpacing);
             Check(wl1.LastPutText + wl2.LastPutText == "Harbor lights near the pier", "two non-sentence takes in Docs have one space between");
 
             // Typed "Hi Sam," then dictated take into empty readable Docs box: spaced after comma.
@@ -58,7 +74,7 @@ internal static class DeliveryChecks
             typedSpacing.OnKeyDown(0xBC, false, false, false); // comma
             var pTyped = await pipeline.Shape("please check.", root, (_, _) => {}, default);
             var lTyped = new ClipboardLease(); ClipboardLease.NextReady = lTyped;
-            await pipeline.Deliver(pTyped, 3, new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: typedSpacing);
+            await pipeline.Deliver(pTyped, 3, new InsertionTarget("") { Probes = OkProbes(), ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: typedSpacing);
             Check("Hi Sam," + lTyped.LastPutText == "Hi Sam, please check. ", "typed Hi Sam, then take in Docs is spaced");
         }
 
@@ -69,7 +85,7 @@ internal static class DeliveryChecks
             store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
             var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
-            var target = new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: null) };
+            var target = new InsertionTarget("") { Probes = OkProbes() with { ReadEditable = (_, _) => null } };
             var lease = new ClipboardLease();
             ClipboardLease.NextReady = lease;
             var outcome = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
@@ -83,32 +99,34 @@ internal static class DeliveryChecks
             store.Preferences.CopyDictationToClipboard = false;
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
             var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
-            var target = new InsertionTarget("") { NextFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: null), BusyApp = true };
+            var target = new InsertionTarget("") { Probes = OkProbes() with { ReadEditable = (_, _) => null }, BusyApp = true };
             var lease = new ClipboardLease();
             ClipboardLease.NextReady = lease;
             var outcome = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
             Check(outcome.Status == "Inserted" && outcome.Prompt == null && lease.Deferred && !lease.Restored, "busy app defers restore with no card");
         }
 
-        // 4. All 7 refusals through production DictationPipeline + DeliverTake.
-        var okFacts = new DeliveryFacts(100, 500, 100, 500, FieldEditable: true);
-        var refusals = new (string Name, DeliveryFacts Facts, bool NullLease, DeliveryCard ExpectedCard, bool ExpectClipboard)[] {
-            ("password", okFacts with { Password = true }, false, DeliveryCard.CopyOnly, false),
-            ("terminal", okFacts with { TerminalOrRemoteReason = NoTypePlaces.Terminal }, false, DeliveryCard.CopyOnly, false),
-            ("focus", okFacts with { FrontWindow = 999 }, false, DeliveryCard.ClipboardPaste, true),
-            ("elevated", okFacts with { Elevated = true }, false, DeliveryCard.ClipboardPaste, true),
-            ("keys-held", okFacts with { KeysStillHeld = true }, false, DeliveryCard.ClipboardPaste, true),
-            ("clipboard", okFacts with { ClipboardUnavailable = true }, true, DeliveryCard.CopyOnly, false),
-            ("composing", okFacts with { Composing = true }, false, DeliveryCard.ClipboardPaste, true),
-            ("readonly", okFacts with { FieldEditable = false }, false, DeliveryCard.ClickAndPaste, true),
-            ("menu-open", okFacts with { MenuOpen = true }, false, DeliveryCard.ClickAndPaste, true),
+        // 4. All paste-time fact reads through REAL ReadPasteFacts + DeliverTake (one probe per fact).
+        var ok = OkProbes();
+        var refusals = new (string Name, PasteProbes Probes, bool KeysHeld, bool NullLease, DeliveryCard ExpectedCard, bool ExpectClipboard)[] {
+            ("password-uia", ok with { IsUiaPassword = _ => true }, false, false, DeliveryCard.CopyOnly, false),
+            ("password-style", ok with { IsStylePassword = _ => true }, false, false, DeliveryCard.CopyOnly, false),
+            ("password-msaa", ok with { IsMsaaPassword = (_, _) => true }, false, false, DeliveryCard.CopyOnly, false),
+            ("terminal", ok with { ProcessName = _ => "WindowsTerminal", ClassName = _ => "CASCADIA_HOSTING_WINDOW_CLASS" }, false, false, DeliveryCard.CopyOnly, false),
+            ("focus", ok with { GetForegroundWindow = () => (IntPtr)999 }, false, false, DeliveryCard.ClipboardPaste, true),
+            ("elevated", ok with { TargetAboveUs = _ => true }, false, false, DeliveryCard.ClipboardPaste, true),
+            ("keys-held", ok, true, false, DeliveryCard.ClipboardPaste, true),
+            ("clipboard", ok, false, true, DeliveryCard.CopyOnly, false),
+            ("composing", ok with { IsComposing = _ => true }, false, false, DeliveryCard.ClipboardPaste, true),
+            ("readonly", ok with { ReadEditable = (_, _) => false }, false, false, DeliveryCard.ClickAndPaste, true),
+            ("menu-open", ok with { MenuOpen = _ => true }, false, false, DeliveryCard.ClickAndPaste, true),
         };
         foreach (var item in refusals) {
             var store = new StateStore(Path.Combine(root, "refusal-" + item.Name));
             store.Preferences.CopyDictationToClipboard = false;
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
             var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
-            var target = new InsertionTarget("") { NextFacts = item.Facts };
+            var target = new InsertionTarget("") { Probes = item.Probes, KeysStillHeld = item.KeysHeld };
             var lease = item.NullLease ? null : new ClipboardLease();
             ClipboardLease.NextReady = lease; ClipboardLease.KeptCopy = null;
             var outcome = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
@@ -117,12 +135,30 @@ internal static class DeliveryChecks
             Check(item.ExpectClipboard ? ClipboardLease.KeptCopy == "Harbor lights." : ClipboardLease.KeptCopy == null, "refusal clipboard rule " + item.Name);
         }
 
+        // 4b. CopyDictationToClipboard on wins on password and terminal refusals; card stays CopyOnly.
+        foreach (var (name, probes) in new (string, PasteProbes)[] {
+            ("password-keep", ok with { IsUiaPassword = _ => true }),
+            ("terminal-keep", ok with { ProcessName = _ => "WindowsTerminal", ClassName = _ => "CASCADIA_HOSTING_WINDOW_CLASS" })
+        }) {
+            var store = new StateStore(Path.Combine(root, "refusal-" + name));
+            store.Preferences.CopyDictationToClipboard = true;
+            var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+            var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+            var target = new InsertionTarget("") { Probes = probes };
+            var lease = new ClipboardLease();
+            ClipboardLease.NextReady = lease; ClipboardLease.KeptCopy = null;
+            var outcome = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+            Check(outcome.Prompt is { } prompt && prompt.Card == DeliveryCard.CopyOnly, name + " keeps same card");
+            Check(lease.Dispatches == 0, name + " sends zero pastes");
+            Check(ClipboardLease.KeptCopy == "Harbor lights.", name + " puts unpadded words on clipboard when setting is on");
+        }
+
         // 5. SendInput returning 0 (DispatchPaste throws) produces Refusal 4 card once, never retries.
         {
             var store = new StateStore(Path.Combine(root, "send-zero"));
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
             var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
-            var target = new InsertionTarget("") { NextFacts = okFacts };
+            var target = new InsertionTarget("") { Probes = ok };
             var lease = new ClipboardLease { FailDispatch = true };
             ClipboardLease.NextReady = lease;
             var outcome = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
@@ -140,7 +176,7 @@ internal static class DeliveryChecks
             store.Preferences.ActiveTemplateId = route == "saved" ? template.Id : null;
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
             var payload = await pipeline.Shape(route == "spoken" ? "Template Spoken layout. Harbor lights." : "Harbor lights.", root, (_, _) => {}, default);
-            var target = new InsertionTarget("") { NextFacts = okFacts, ReadableState = new FieldState(500, 100, "1", "Prior", 5, 0) };
+            var target = new InsertionTarget("") { Probes = ok, ReadableState = new FieldState(500, 100, "1", "Prior", 5, 0) };
             var lease = new ClipboardLease();
             ClipboardLease.NextReady = lease;
             var outcome = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
@@ -160,12 +196,15 @@ namespace PFlow.Windows {
     }
 
     internal sealed partial class InsertionTarget(string initial) : IInsertionTarget {
+        readonly IntPtr foreground = (IntPtr)500;
+        readonly uint processId = 100;
         internal string Value = initial;
         internal ClipboardLease? PreparedClipboard;
         internal bool ClipboardPrepared;
-        internal DeliveryFacts NextFacts = new(100, 500, 100, 500, FieldEditable: true);
+        internal PasteProbes Probes = null!;
+        internal bool KeysStillHeld;
         internal FieldState? ReadableState;
-        internal EditorPlaceholder.Start? EmptyEditor;
+        internal EditorPlaceholder.Start? EmptyEditor { get; set; }
         internal bool BusyApp;
         public bool CanInsert => true;
         public string ApplicationName => "Fictional browser";
@@ -173,8 +212,7 @@ namespace PFlow.Windows {
         internal static Action<bool>? Landing { get; set; }
         internal static Action<string, uint>? ClipboardStep { get; set; }
 
-        Task<bool> WaitForKeysUp(Func<bool> triggerKeyDown, CancellationToken cancel) => Task.FromResult(NextFacts.KeysStillHeld);
-        DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable) => NextFacts with { KeysStillHeld = keysStillHeld || NextFacts.KeysStillHeld, ClipboardUnavailable = clipboardUnavailable || NextFacts.ClipboardUnavailable };
+        Task<bool> WaitForKeysUp(Func<bool> triggerKeyDown, CancellationToken cancel) => Task.FromResult(KeysStillHeld);
         (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing() => (ReadableState, EmptyEditor);
         IntPtr PasteTargetWindow() => IntPtr.Zero;
         Task WaitAfterPaste(IntPtr app, Action<bool> setBusy) { setBusy(BusyApp); return Task.CompletedTask; }

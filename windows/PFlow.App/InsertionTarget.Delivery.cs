@@ -2,9 +2,66 @@ namespace PFlow.Windows;
 
 internal readonly record struct DeliveryResult(bool Sent, string Status, DeliveryCard? Card = null, string? PromptReason = null);
 
+internal sealed record PasteProbes(
+    Func<IntPtr> GetForegroundWindow,
+    Func<IntPtr, uint> GetWindowProcessId,
+    Func<IntPtr, IntPtr> FocusedControl,
+    Func<object?> FocusedElement,
+    Func<object?, bool> IsUiaPassword,
+    Func<IntPtr, bool> IsStylePassword,
+    Func<IntPtr, IntPtr, bool> IsMsaaPassword,
+    Func<IntPtr, string> ClassName,
+    Func<uint, string> ProcessName,
+    Func<object?, string?> FocusedClassName,
+    Func<uint, bool> TargetAboveUs,
+    Func<IntPtr, bool> IsComposing,
+    Func<IntPtr, bool> MenuOpen,
+    Func<IntPtr, object?, bool?> ReadEditable);
+
 // Kept separate so portable fixtures run the production delivery decision and paste path.
 internal sealed partial class InsertionTarget
 {
+    internal DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable)
+    {
+        var p = Probes;
+        IntPtr front = p.GetForegroundWindow();
+        uint frontPid = p.GetWindowProcessId(front);
+        IntPtr ctrl = SafeRead(() => p.FocusedControl(front), IntPtr.Zero);
+        object? focused = SafeRead<object?>(() => p.FocusedElement(), null);
+        bool password = SafeRead(() => p.IsUiaPassword(focused), false)
+            || SafeRead(() => p.IsStylePassword(ctrl), false)
+            || SafeRead(() => p.IsMsaaPassword(front, ctrl), false);
+        string? noType = SafeRead(() => NoTypePlaces.Refusal(
+            p.ClassName(front),
+            p.ClassName(ctrl),
+            p.ProcessName(frontPid),
+            SafeRead<string?>(() => p.FocusedClassName(focused), null)), null);
+        bool elevated = p.TargetAboveUs(frontPid);
+        bool composing = SafeRead(() => p.IsComposing(ctrl), false);
+        bool menuOpen = SafeRead(() => p.MenuOpen(front), false);
+        bool? editable = SafeRead(() => p.ReadEditable(ctrl, focused), null);
+        return new DeliveryFacts(
+            KeyDownApp: processId,
+            KeyDownWindow: foreground != IntPtr.Zero ? foreground.ToInt64() : null,
+            FrontApp: frontPid,
+            FrontWindow: front != IntPtr.Zero ? front.ToInt64() : null,
+            Password: password,
+            TerminalOrRemoteReason: noType,
+            Elevated: elevated,
+            AccessibilityOff: false,
+            KeysStillHeld: keysStillHeld,
+            ClipboardUnavailable: clipboardUnavailable,
+            Composing: composing,
+            FieldEditable: editable,
+            MenuOpen: menuOpen);
+    }
+
+    static T SafeRead<T>(Func<T> read, T fallback)
+    {
+        try { return read(); }
+        catch (Exception error) when (error is not OperationCanceledException) { return fallback; }
+    }
+
     public async Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null)
     {
         cancel.ThrowIfCancellationRequested();
@@ -17,7 +74,7 @@ internal sealed partial class InsertionTarget
             Log("refused: " + decision.Refusal + " (" + decision.Status + ")");
             DeliveryCard card = decision.Card ?? DeliveryCard.CopyOnly;
             string promptReason = decision.PromptReason ?? decision.Status!;
-            if (decision.PutWordsOnClipboard) {
+            if (Delivery.ShouldKeepOnRefusal(decision, keepClipboard)) {
                 try { ClipboardLease.KeepCopy(clipboardOwner, text); }
                 catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) {
                     card = DeliveryCard.CopyOnly;

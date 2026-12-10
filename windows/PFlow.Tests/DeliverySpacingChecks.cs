@@ -2,11 +2,13 @@ using PFlow.Core;
 
 static class DeliverySpacingChecks
 {
+    static int checks;
     public static void Run()
     {
+        checks = 0;
         DecisionChecks();
         SpacingChecks();
-        Console.WriteLine("PASS: Delivery decision and spacing checks (34 checks)");
+        Console.WriteLine($"PASS: Delivery decision and spacing checks ({checks} checks)");
     }
 
     static void DecisionChecks()
@@ -24,12 +26,15 @@ static class DeliverySpacingChecks
         // Refusal 1: password
         var r1 = Delivery.Decide(ok with { Password = true });
         Check(!r1.ShouldSend && r1.Refusal == DeliveryRefusal.Password && r1.Card == DeliveryCard.CopyOnly && !r1.PutWordsOnClipboard, "refusal 1 password");
+        Check(Delivery.ShouldKeepOnRefusal(r1, keepClipboard: true) && !Delivery.ShouldKeepOnRefusal(r1, keepClipboard: false), "refusal 1 honors CopyDictationToClipboard");
 
         // Refusal 2: terminal or remote
         var r2Term = Delivery.Decide(ok with { TerminalOrRemoteReason = NoTypePlaces.Terminal });
         Check(!r2Term.ShouldSend && r2Term.Refusal == DeliveryRefusal.TerminalOrRemote && r2Term.Card == DeliveryCard.CopyOnly && !r2Term.PutWordsOnClipboard, "refusal 2 terminal");
+        Check(Delivery.ShouldKeepOnRefusal(r2Term, keepClipboard: true) && !Delivery.ShouldKeepOnRefusal(r2Term, keepClipboard: false), "refusal 2 terminal honors CopyDictationToClipboard");
         var r2Remote = Delivery.Decide(ok with { TerminalOrRemoteReason = NoTypePlaces.Remote });
         Check(!r2Remote.ShouldSend && r2Remote.Refusal == DeliveryRefusal.TerminalOrRemote && r2Remote.Card == DeliveryCard.CopyOnly && !r2Remote.PutWordsOnClipboard, "refusal 2 remote");
+        Check(Delivery.ShouldKeepOnRefusal(r2Remote, keepClipboard: true) && !Delivery.ShouldKeepOnRefusal(r2Remote, keepClipboard: false), "refusal 2 remote honors CopyDictationToClipboard");
 
         // Refusal 3: switched app or top-level window
         var r3App = Delivery.Decide(ok with { FrontApp = 200 });
@@ -165,5 +170,5 @@ static class DeliverySpacingChecks
         Check(pRead == " world", "readable field uses AtCaret");
     }
 
-    static void Check(bool condition, string message) { if (!condition) throw new Exception("FAIL: " + message); }
+    static void Check(bool condition, string message) { if (!condition) throw new Exception("FAIL: " + message); checks++; }
 }
