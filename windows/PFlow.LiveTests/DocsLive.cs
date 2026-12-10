@@ -6,6 +6,7 @@ using System.Windows.Automation;
 using System.Windows.Automation.Text;
 using System.Windows.Interop;
 using PFlow.Core;
+using PFlow.LiveTests;
 using PFlow.Windows;
 
 // Real Google Docs pass line, extra cases, Gmail/Chat-style pages, Copy-on takes, and refusals on DeliverTake.
@@ -125,12 +126,12 @@ internal static partial class Program
             await whisper.Prewarm();
             BuildLongAudio();
 
-            // 1-10. Pass line in real Google Docs: 10 consecutive takes (5 held, 5 continuous; 5 Show, 5 Off),
-            //       including take 1 in empty box, >1,200-char spoken audio, and >1,200-char with ", %, $ + two paragraphs.
+            // 1-10. Pass line in real Google Docs: 10 consecutive spoken takes (5 held Show, 5 double-tap Off),
+            //       including take 1 in empty box and >1,200-char spoken audio (take 10).
             var spacing = new CaretSpacing();
             await ClearDoc(chromeWindow);
             string expectedDoc = "";
-            string[] audioTakes = ["short-1.wav", "short-2.wav", "short-3.wav", "short-4.wav", "medium-1.wav", "medium-2.wav", "medium-3.wav", "medium-4.wav", "docs-long.wav"];
+            string[] audioTakes = ["short-1.wav", "short-2.wav", "short-3.wav", "short-4.wav", "medium-1.wav", "medium-2.wav", "medium-3.wav", "medium-4.wav", "short-1.wav", "docs-long.wav"];
             for (int i = 0; i < audioTakes.Length; i++) {
                 int take = i + 1;
                 string mode = take <= 5 ? LiveTextModes.Show : LiveTextModes.Off;
@@ -148,16 +149,15 @@ internal static partial class Program
                 bool clipboard = DocsRead() == marker;
                 expectedDoc = take == 1 ? final : expectedDoc + " " + final;
                 string actual = await DocsSnapshot();
-                bool noLeadingOnTake1 = take != 1 || !actual.StartsWith(' ');
-                bool exact = Flat(actual) == Flat(expectedDoc);
-                bool longOk = take != 9 || final.Length >= 800;
-                bool pass = result.Status == "Inserted" && result.Prompt == null && exact && noLeadingOnTake1 && longOk && clipboard;
+                bool exact = DocsMatch.Exact(actual, expectedDoc, allowSingleSentenceSpace: true);
+                bool longOk = take != 10 || final.Length >= 800;
+                bool pass = result.Status == "Inserted" && result.Prompt == null && exact && longOk && clipboard;
                 Console.WriteLine($"DOCS {take}/10 mode={mode} continuous={continuous} len={final.Length} exact={exact} clipboard={clipboard} card={result.Prompt != null} passed={pass}");
                 if (!pass) throw new Exception("Docs pass line failed at take " + take);
                 casesPassed++;
             }
 
-            // Take 10: >1,200 characters with ", %, $ and two paragraphs, following take 9.
+            // 11. >1,200 characters with ", %, $ and two paragraphs, following take 10.
             {
                 string para1 = string.Join(" ", Enumerable.Repeat("Fictional \"harbor\" quote saved 15% and $42 on lantern oil.", 14));
                 string para2 = string.Join(" ", Enumerable.Repeat("Second fictional paragraph notes \"pier\" fees at 8% ($19).", 12));
@@ -170,12 +170,12 @@ internal static partial class Program
                 bool clipboard = DocsRead() == marker;
                 expectedDoc = expectedDoc + " " + longSpecial;
                 string actual = await DocsSnapshot();
-                bool exact = Flat(actual) == Flat(expectedDoc) && actual.Contains('"') && actual.Contains('%') && actual.Contains('$') && actual.Contains('\n');
-                Check("Docs 10/10 >1,200 chars with \", %, $ and two paragraphs lands once with clipboard restored", result.Status == "Inserted" && result.Prompt == null && exact && clipboard);
+                bool exact = DocsMatch.Exact(actual, expectedDoc, allowSingleSentenceSpace: true);
+                Check("Docs >1,200 chars with \", %, $ and two paragraphs lands once with clipboard restored", result.Status == "Inserted" && result.Prompt == null && exact && clipboard);
                 casesPassed++;
             }
 
-            // 11. Extra case: typed "Hi Sam," then a take in Docs -> spaced after comma.
+            // 12. Extra case: typed "Hi Sam," then a take in Docs -> spaced after comma.
             {
                 var typedSpacing = new CaretSpacing();
                 await ClearDoc(chromeWindow);
@@ -191,41 +191,50 @@ internal static partial class Program
                 string final = store.History[0].Text;
                 bool clipOk = DocsRead() == marker;
                 string actual = await DocsSnapshot();
-                Check("Docs typed 'Hi Sam,' then take is spaced", result.Status == "Inserted" && result.Prompt == null && Flat(actual) == Flat("Hi Sam, " + final) && clipOk);
+                Check("Docs typed 'Hi Sam,' then take is spaced", result.Status == "Inserted" && result.Prompt == null && DocsMatch.Exact(actual, "Hi Sam, " + final, allowSingleSentenceSpace: true) && clipOk);
                 casesPassed++;
             }
 
-            // 12 & 13. Extra cases: a take then a typed comma; click back to the end of a finished sentence then a take.
+            // 13 & 14. Extra cases: click back to end of finished sentence then take; take then typed comma.
             {
                 var extraSpacing = new CaretSpacing();
                 await ClearDoc(chromeWindow);
                 await DocsClipboard(marker);
                 var r1 = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights.", null, 2, false), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: extraSpacing);
+                bool clip1 = DocsRead() == marker;
+                await DocsClipboard(marker);
                 var r2 = await pipeline.Deliver(new DictationPipeline.Prepared("Boats are in.", null, 3, false), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: extraSpacing);
+                bool clip2 = DocsRead() == marker;
                 SetCursorPos(650, 372); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); await Task.Delay(250);
                 extraSpacing.OnClick();
                 Keys(0x11, 0x23); await Task.Delay(150); // Ctrl+End back to end of sentence
                 await DocsClipboard(marker);
                 var r3 = await pipeline.Deliver(new DictationPipeline.Prepared("Rain is coming.", null, 3, false), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: extraSpacing);
-                bool clickClip = DocsRead() == marker;
+                bool clip3 = DocsRead() == marker;
                 string afterClick = await DocsSnapshot();
-                Check("Docs click back to end then take is spaced cleanly", r1.Status == "Inserted" && r2.Status == "Inserted" && r3.Status == "Inserted" && Flat(afterClick) == "Harbor lights. Boats are in. Rain is coming." && clickClip);
+                Check("Docs click back to end then take is spaced cleanly with clipboard restored on every take",
+                    r1.Status == "Inserted" && r1.Prompt == null && clip1
+                    && r2.Status == "Inserted" && r2.Prompt == null && clip2
+                    && r3.Status == "Inserted" && r3.Prompt == null && clip3
+                    && DocsMatch.Exact(afterClick, "Harbor lights. Boats are in. Rain is coming.", allowSingleSentenceSpace: true));
 
                 // Take then typed comma.
                 await ClearDoc(chromeWindow);
                 var commaSpacing = new CaretSpacing();
                 await DocsClipboard(marker);
                 var rc = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights", null, 2, false), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: commaSpacing);
+                bool commaClip = DocsRead() == marker;
                 DocsText(","); await Task.Delay(250);
                 string afterComma = await DocsSnapshot();
-                Check("Docs take then typed comma lands without stray space", rc.Status == "Inserted" && Flat(afterComma) == "Harbor lights,");
+                Check("Docs take then typed comma lands without stray space and restores clipboard",
+                    rc.Status == "Inserted" && rc.Prompt == null && commaClip && DocsMatch.Exact(afterComma, "Harbor lights,"));
                 casesPassed += 2;
             }
 
-            // 14. Mid-paragraph take in Docs.
+            // 15. Mid-paragraph take in Docs.
             {
                 await ClearDoc(chromeWindow);
-                const string prefix = "The fictional garden is quiet. ", suffix = " The fictional lantern is blue.";
+                const string prefix = "The fictional garden is quiet. ", suffix = "The fictional lantern is blue.";
                 DocsText(prefix + suffix); await Task.Delay(300);
                 for (int n = 0; n < suffix.Length; n++) Keys(0x25);
                 await Task.Delay(200);
@@ -237,11 +246,12 @@ internal static partial class Program
                 string final = store.History[0].Text;
                 bool midClip = DocsRead() == marker;
                 string actual = await DocsSnapshot();
-                Check("Docs mid-paragraph take lands once between prefix and suffix", result.Status == "Inserted" && result.Prompt == null && Flat(actual) == Flat(prefix + final + suffix) && midClip);
+                Check("Docs mid-paragraph take lands once between prefix and suffix with single spaces",
+                    result.Status == "Inserted" && result.Prompt == null && DocsMatch.Exact(actual, prefix + final + " " + suffix) && midClip);
                 casesPassed++;
             }
 
-            // 15 & 16. Copy dictation ON: one sent take (unpadded on clipboard), one focus-refused take (unpadded on clipboard, card shown).
+            // 16 & 17. Copy dictation ON: one sent take (unpadded on clipboard), one focus-refused take (unpadded on clipboard, card shown).
             {
                 store.Preferences.CopyDictationToClipboard = true;
                 await ClearDoc(chromeWindow);
@@ -250,7 +260,8 @@ internal static partial class Program
                 var sent = await pipeline.Deliver(new DictationPipeline.Prepared("Copy setting active.", null, 3, false), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: copySpacing);
                 string sentClipboard = DocsRead();
                 string actualSent = await DocsSnapshot();
-                Check("Docs Copy-on sent keeps unpadded words on clipboard", sent.Status == "Inserted" && sent.Prompt == null && Flat(actualSent) == "Copy setting active." && sentClipboard == "Copy setting active.");
+                Check("Docs Copy-on sent keeps unpadded words on clipboard",
+                    sent.Status == "Inserted" && sent.Prompt == null && DocsMatch.Exact(actualSent, "Copy setting active.", allowSingleSentenceSpace: true) && sentClipboard == "Copy setting active.");
 
                 Front(chromeWindow); await Task.Delay(250);
                 string beforeRefused = await DocsSnapshot();
@@ -261,12 +272,12 @@ internal static partial class Program
                 Front(chromeWindow); await Task.Delay(250);
                 string afterRefused = await DocsSnapshot();
                 Check("Docs Copy-on refused shows card, leaves Doc unchanged, keeps unpadded words on clipboard",
-                    refusedCopy.Prompt is { Card: DeliveryCard.ClipboardPaste } && Flat(afterRefused) == Flat(beforeRefused) && keptClipboard == "Refused copy words.");
+                    refusedCopy.Prompt is { Card: DeliveryCard.ClipboardPaste } && DocsMatch.Exact(afterRefused, beforeRefused) && keptClipboard == "Refused copy words.");
                 store.Preferences.CopyDictationToClipboard = false;
                 casesPassed += 2;
             }
 
-            // 17. Focus-change refusal with Copy dictation OFF.
+            // 18. Focus-change refusal with Copy dictation OFF (words on clipboard for Ctrl+V card, Doc unchanged).
             {
                 Front(chromeWindow); await Task.Delay(250);
                 string beforeRefusal = await DocsSnapshot();
@@ -274,14 +285,15 @@ internal static partial class Program
                 var target = InsertionTarget.Capture();
                 SetForegroundWindow(owner.Handle); await Task.Delay(200);
                 var refused = await pipeline.Deliver(new DictationPipeline.Prepared("Fictional switched text.", null, 3, false), 1.0, target, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
+                string refusedClipboard = DocsRead();
                 Front(chromeWindow); await Task.Delay(250);
                 string afterRefusal = await DocsSnapshot();
-                Check("Docs focus-change refusal shows ClipboardPaste card and leaves Doc unchanged",
-                    refused.Prompt is { Card: DeliveryCard.ClipboardPaste } && Flat(afterRefusal) == Flat(beforeRefusal));
+                Check("Docs focus-change refusal shows ClipboardPaste card, puts words on clipboard, and leaves Doc unchanged",
+                    refused.Prompt is { Card: DeliveryCard.ClipboardPaste } && refusedClipboard == "Fictional switched text." && DocsMatch.Exact(afterRefusal, beforeRefusal));
                 casesPassed++;
             }
 
-            // 18 & 19. Gmail-style textarea page and Chat-style contenteditable page in Chrome (empty take 1 + take 2 spaced).
+            // 19 & 20. Gmail-style textarea page and Chat-style contenteditable page in Chrome (empty take 1 + take 2 spaced).
             foreach (var (kind, html) in new[] {
                 ("gmail", "<html><body style='padding:100px'><textarea aria-label='Fictional compose' style='width:800px;height:400px'></textarea></body></html>"),
                 ("chat", "<html><body style='padding:100px'><div role='textbox' aria-label='Fictional chat' contenteditable='true' style='width:800px;height:400px;border:1px solid'></div></body></html>")
@@ -297,12 +309,14 @@ internal static partial class Program
                     var t1 = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights.", null, 2, false), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: pageSpacing);
                     bool clip1 = DocsRead() == marker;
                     string s1 = await DocsSnapshot();
-                    Check($"Chrome {kind} take 1 in empty box has no leading space and restores clipboard", t1.Status == "Inserted" && t1.Prompt == null && !s1.StartsWith(' ') && Flat(s1) == "Harbor lights." && clip1);
+                    Check($"Chrome {kind} take 1 in empty box has no leading space and restores clipboard",
+                        t1.Status == "Inserted" && t1.Prompt == null && DocsMatch.Exact(s1, "Harbor lights.", allowSingleSentenceSpace: true) && clip1);
                     await DocsClipboard(marker);
                     var t2 = await pipeline.Deliver(new DictationPipeline.Prepared("Boats are in.", null, 3, false), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: pageSpacing);
                     bool clip2 = DocsRead() == marker;
                     string s2 = await DocsSnapshot();
-                    Check($"Chrome {kind} take 2 follows take 1 with one space and restores clipboard", t2.Status == "Inserted" && t2.Prompt == null && Flat(s2) == "Harbor lights. Boats are in." && clip2);
+                    Check($"Chrome {kind} take 2 follows take 1 with one space and restores clipboard",
+                        t2.Status == "Inserted" && t2.Prompt == null && DocsMatch.Exact(s2, "Harbor lights. Boats are in.", allowSingleSentenceSpace: true) && clip2);
                     casesPassed++;
                 } finally {
                     Front(chromeWindow); await Task.Delay(200); Keys(0x11, 0x57); await Task.Delay(400);
@@ -310,7 +324,7 @@ internal static partial class Program
                 }
             }
 
-            // 20. Password refusal: key-down refusal and paste-time refusal with Copy dictation ON (Fable's ruling).
+            // 21. Password refusal: key-down refusal and paste-time refusal with Copy dictation ON (Fable's ruling).
             {
                 string pwFixture = Path.Combine(root, "fictional-pw.html");
                 File.WriteAllText(pwFixture, "<html><body style='padding:100px'><input id='t' type='text' aria-label='Fictional user'><input id='p' type='password' aria-label='Fictional secret'></body></html>");
@@ -344,8 +358,8 @@ internal static partial class Program
             Keys(0x1B); await Task.Delay(1200);
             bool manualSurvived = DocsRead() == "pflow fictional new manual marker";
             Check("manual Chrome copy survives after Docs takes", !manualEstablished || manualSurvived);
-            Console.WriteLine($"DOCS SUITE PASS: {casesPassed}/20 cases passed");
-            Check("all 20 DocsLive cases ran and passed", casesPassed == 20);
+            Console.WriteLine($"DOCS SUITE PASS: {casesPassed}/21 cases passed");
+            Check("all 21 DocsLive cases ran and passed", casesPassed == 21);
         } finally {
             preview.Close(); capsule.Close();
             if (original != null) await DocsClipboard(original);

@@ -1,5 +1,6 @@
-// Exercises production DictationPipeline, DictationPreparation, and InsertionTarget.DeliverTake + ReadPasteFacts on Linux.
+// Exercises production DictationPipeline, DictationPreparation, InsertionTarget.DeliverTake + ReadPasteFacts, and DocsMatch on Linux.
 using PFlow.Core;
+using PFlow.LiveTests;
 using PFlow.Windows;
 
 internal static class DeliveryChecks
@@ -207,6 +208,64 @@ internal static class DeliveryChecks
             Check(outcome.Prompt == null && lease.Dispatches == 1, route + " template pastes once");
             Check(lease.LastPutText == " " + payload.Text, route + " readable caret adds leading space");
             Check(store.History[^1].Text == payload.Text, route + " History stays unpadded");
+        }
+
+        // 7. DocsLive exact-match checks (cases 1-10, click-back, Gmail/Chat pages) normalize only line endings and reject extra spaces.
+        {
+            Check(DocsMatch.Exact("Line one.\r\n\r\nLine two.", "Line one.\n\nLine two."), "DocsMatch normalizes CRLF to LF");
+            Check(!DocsMatch.Exact("Harbor lights.  Boats are in. ", "Harbor lights. Boats are in.", allowSingleSentenceSpace: true), "DocsMatch rejects double space between takes");
+            Check(!DocsMatch.Exact(" Harbor lights. ", "Harbor lights.", allowSingleSentenceSpace: true), "DocsMatch rejects leading space");
+            Check(!DocsMatch.Exact("Harbor lights.  ", "Harbor lights.", allowSingleSentenceSpace: true), "DocsMatch rejects double trailing space");
+
+            var store = new StateStore(Path.Combine(root, "docs-exact-suite"));
+            store.Preferences.CopyDictationToClipboard = false;
+            store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
+            var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+            var emptyDocs = new FieldState(500, 100, "", "", 0, 0);
+
+            // Simulated cases 1-10 in empty-reading Docs box through real DeliverTake + DocsMatch.Exact.
+            var passSpacing = new CaretSpacing();
+            string doc = "", expected = "";
+            string[] passTakes = [
+                "First take.", "Second take.", "Third take.", "Fourth take.", "Fifth take.",
+                "Sixth take.", "Seventh take.", "Eighth take.", "Ninth take.", "Tenth take."
+            ];
+            for (int i = 0; i < passTakes.Length; i++) {
+                var payload = await pipeline.Shape(passTakes[i], root, (_, _) => {}, default);
+                var lease = new ClipboardLease(); ClipboardLease.NextReady = lease;
+                await pipeline.Deliver(payload, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: passSpacing);
+                doc += lease.LastPutText;
+                expected = i == 0 ? passTakes[i] : expected + " " + passTakes[i];
+                Check(DocsMatch.Exact(doc, expected, allowSingleSentenceSpace: true), $"DocsLive exact case {i + 1}/10");
+            }
+
+            // Simulated click-back case (case 12/13): two takes, click, third take.
+            var clickSpacing = new CaretSpacing();
+            string clickDoc = "";
+            foreach (var (text, clickBefore) in new[] { ("Harbor lights.", false), ("Boats are in.", false), ("Rain is coming.", true) }) {
+                if (clickBefore) clickSpacing.OnClick();
+                var payload = await pipeline.Shape(text, root, (_, _) => {}, default);
+                var lease = new ClipboardLease(); ClipboardLease.NextReady = lease;
+                await pipeline.Deliver(payload, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: clickSpacing);
+                clickDoc += lease.LastPutText;
+            }
+            Check(DocsMatch.Exact(clickDoc, "Harbor lights. Boats are in. Rain is coming.", allowSingleSentenceSpace: true), "DocsLive exact click-back case");
+
+            // Simulated Gmail & Chat usable-reading boxes (cases 18 & 19 / 19 & 20): empty take 1 + take 2 spaced.
+            foreach (string page in new[] { "gmail", "chat" }) {
+                var pageSpacing = new CaretSpacing();
+                string box = "";
+                var l1 = new ClipboardLease(); ClipboardLease.NextReady = l1;
+                await pipeline.Deliver(await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default), 2,
+                    new InsertionTarget("") { Probes = ok, ReadableState = new FieldState(500, 100, page, box, box.Length, 0) }, IntPtr.Zero, (_, _) => {}, default, spacing: pageSpacing);
+                box += l1.LastPutText;
+                Check(DocsMatch.Exact(box, "Harbor lights.", allowSingleSentenceSpace: true), $"DocsLive exact {page} take 1");
+                var l2 = new ClipboardLease(); ClipboardLease.NextReady = l2;
+                await pipeline.Deliver(await pipeline.Shape("Boats are in.", root, (_, _) => {}, default), 2,
+                    new InsertionTarget("") { Probes = ok, ReadableState = new FieldState(500, 100, page, box, box.Length, 0) }, IntPtr.Zero, (_, _) => {}, default, spacing: pageSpacing);
+                box += l2.LastPutText;
+                Check(DocsMatch.Exact(box, "Harbor lights. Boats are in.", allowSingleSentenceSpace: true), $"DocsLive exact {page} take 2");
+            }
         }
 
         Console.WriteLine($"delivery: {checks} production path checks passed");
