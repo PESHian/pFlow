@@ -35,6 +35,36 @@ public static class InsertionSpacing
         text = padding.Apply(text);
         return (text, rtf == null ? null : RichText.Pad(rtf, padding.Before, padding.After), seen.Inserted(text));
     }
+
+    public static Padding ForUnreadable(string text, BeforeCaret before)
+    {
+        if (text.Length == 0) return new("", "");
+        string first = StringInfo.GetNextTextElement(text);
+        string lead = before == BeforeCaret.NeedsGap && NeedsGap("a", first) ? " " : "";
+        string trail = EndsSentence(text) ? " " : "";
+        return new(lead, trail);
+    }
+
+    public static bool EndsSentence(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        int i = text.Length - 1;
+        if (text[i] is '\n' or '\r' || char.IsWhiteSpace(text[i])) return false;
+        while (i >= 0 && "\"'\u201D\u2019\u00BB".Contains(text[i], StringComparison.Ordinal)) i--;
+        return i >= 0 && text[i] is '.' or '!' or '?';
+    }
+
+    public static (string Text, string? Rtf) PrepareForDelivery(string text, string? rtf, FieldState? readable, EditorPlaceholder.Start? emptyEditor, BeforeCaret before)
+    {
+        Padding padding;
+        if (readable != null) {
+            var seen = EditorPlaceholder.Seen(readable, emptyEditor);
+            padding = AtCaret(text, seen.Text, seen.Start, seen.Length);
+        } else {
+            padding = ForUnreadable(text, before);
+        }
+        return (padding.Apply(text), rtf == null ? null : RichText.Pad(rtf, padding.Before, padding.After));
+    }
     static bool IsWord(string value) => value.EnumerateRunes().Any(Rune.IsLetterOrDigit);
     /// Chinese and Japanese are written without spaces between words.
     public static bool UsesUnspacedScript(string value) => value.EnumerateRunes().Any(r => r.Value is >= 0x2E80 and <= 0x9FFF or >= 0xF900 and <= 0xFAFF or >= 0x20000 and <= 0x323AF);

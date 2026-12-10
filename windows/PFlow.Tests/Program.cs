@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 
 KeepMoveChecks.Run();
+DeliverySpacingChecks.Run();
 BlindLiveChecks.Run();
 if (args.Contains("--blind-live-only")) return;
 StandInChecks.Run();

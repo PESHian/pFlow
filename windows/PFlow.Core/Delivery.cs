@@ -1,0 +1,110 @@
+namespace PFlow.Core;
+
+public enum DeliveryRefusal
+{
+    Password,
+    TerminalOrRemote,
+    FocusChanged,
+    KeysBlocked,
+    ClipboardUnavailable,
+    Composing,
+    NotEditable
+}
+
+public enum DeliveryCard
+{
+    CopyOnly,
+    ClipboardPaste,
+    ClickAndPaste
+}
+
+public sealed record DeliveryFacts(
+    long KeyDownApp,
+    long? KeyDownWindow,
+    long FrontApp,
+    long? FrontWindow,
+    bool Password = false,
+    string? TerminalOrRemoteReason = null,
+    bool Elevated = false,
+    bool AccessibilityOff = false,
+    bool KeysStillHeld = false,
+    bool ClipboardUnavailable = false,
+    bool Composing = false,
+    bool? FieldEditable = null,
+    bool MenuOpen = false);
+
+public sealed record DeliveryDecision(
+    bool ShouldSend,
+    DeliveryRefusal? Refusal = null,
+    DeliveryCard? Card = null,
+    string? Status = null,
+    string? PromptReason = null,
+    bool PutWordsOnClipboard = false)
+{
+    public static readonly DeliveryDecision Send = new(true);
+}
+
+public static class Delivery
+{
+    public const int KeyWaitLimitMs = 2000;
+    public const int CaretReadLimitMs = 150;
+    public const string PressPaste = "Press Ctrl+V";
+    public const string ClickAndPaste = "Click where you want it and press Ctrl+V";
+    public const string PasswordStatus = "Dictation is off in password fields. Your words are in History.";
+    public const string FocusChangedStatus = "Focus changed. Your words are on your clipboard. Press Ctrl+V.";
+    public const string KeysHeldStatus = "A key stayed held, so pFlow could not paste. Press Ctrl+V.";
+    public const string KeysBlockedStatus = "Windows blocked keyboard input. Press Ctrl+V.";
+    public const string ClipboardStatus = "The clipboard could not be saved. Your text is in History.";
+    public const string ComposingStatus = "You were still writing with an input method. Press Ctrl+V.";
+    public const string MenuOpenStatus = "A menu was open. Click where you want it and press Ctrl+V.";
+    public const string NotEditableStatus = "That box cannot take text right now. Click where you want it and press Ctrl+V.";
+
+    public static DeliveryDecision Decide(DeliveryFacts facts)
+    {
+        if (facts.Password)
+            return Refuse(DeliveryRefusal.Password, DeliveryCard.CopyOnly, PasswordStatus, PasswordStatus, putWords: false);
+
+        if (!string.IsNullOrEmpty(facts.TerminalOrRemoteReason))
+            return Refuse(DeliveryRefusal.TerminalOrRemote, DeliveryCard.CopyOnly, facts.TerminalOrRemoteReason, facts.TerminalOrRemoteReason, putWords: false);
+
+        bool canUseClipboard = !facts.ClipboardUnavailable;
+
+        if (WindowChanged(facts))
+            return Refuse(DeliveryRefusal.FocusChanged, canUseClipboard ? DeliveryCard.ClipboardPaste : DeliveryCard.CopyOnly,
+                canUseClipboard ? FocusChangedStatus : "Focus changed. Your text is in History.",
+                canUseClipboard ? PressPaste : "Focus changed. Your text is in History.", putWords: canUseClipboard);
+
+        if (facts.Elevated || facts.AccessibilityOff || facts.KeysStillHeld) {
+            string status = facts.Elevated ? NoTypePlaces.Elevated : facts.KeysStillHeld ? KeysHeldStatus : KeysBlockedStatus;
+            return Refuse(DeliveryRefusal.KeysBlocked, canUseClipboard ? DeliveryCard.ClipboardPaste : DeliveryCard.CopyOnly,
+                status, canUseClipboard ? PressPaste : status, putWords: canUseClipboard);
+        }
+
+        if (facts.ClipboardUnavailable)
+            return Refuse(DeliveryRefusal.ClipboardUnavailable, DeliveryCard.CopyOnly, ClipboardStatus, ClipboardStatus, putWords: false);
+
+        if (facts.Composing)
+            return Refuse(DeliveryRefusal.Composing, DeliveryCard.ClipboardPaste, ComposingStatus, PressPaste, putWords: true);
+
+        if (facts.FieldEditable == false || facts.MenuOpen) {
+            string status = facts.MenuOpen ? MenuOpenStatus : NotEditableStatus;
+            return Refuse(DeliveryRefusal.NotEditable, DeliveryCard.ClickAndPaste, status, ClickAndPaste, putWords: true);
+        }
+
+        return DeliveryDecision.Send;
+    }
+
+    public static DeliveryDecision SendFailed(bool clipboardAvailable = true) =>
+        Refuse(DeliveryRefusal.KeysBlocked, clipboardAvailable ? DeliveryCard.ClipboardPaste : DeliveryCard.CopyOnly,
+            KeysBlockedStatus, clipboardAvailable ? PressPaste : KeysBlockedStatus, putWords: clipboardAvailable);
+
+    static bool WindowChanged(DeliveryFacts f)
+    {
+        if (f.FrontApp != f.KeyDownApp) return true;
+        if (f.KeyDownWindow is > 0 && f.FrontWindow is > 0 && f.KeyDownWindow != f.FrontWindow) return true;
+        return false;
+    }
+
+    static DeliveryDecision Refuse(DeliveryRefusal refusal, DeliveryCard card, string status, string promptReason, bool putWords) =>
+        new(false, refusal, card, status, promptReason, putWords);
+}
