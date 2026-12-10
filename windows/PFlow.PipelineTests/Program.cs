@@ -27,7 +27,7 @@ try {
         var pipeline = new DictationPipeline(store, new Whisper(), model);
         var result = await pipeline.Shape("Template notes. Call Sam about the roof.", root, (_, _) => {}, default);
         if (result.Text != (ready && enabled ? "Notes: Call Sam about the roof." : "Call Sam about the roof.")
-            || result.TemplateNeedsDownload != !ready || model.ReportCalls != (ready && enabled ? 1 : 0)
+            || model.ReportCalls != (ready && enabled ? 1 : 0)
             || result.ReportUnavailable != !(ready && enabled)) throw new Exception("Template readiness or command routing failed");
         if (!ready && (!store.TakeTemplateDownloadNotice() || new StateStore(store.DirectoryPath).TakeTemplateDownloadNotice())) throw new Exception("Template download notice must be once");
         var empty = await pipeline.Shape("Template notes.", root, (_, _) => {}, default);
@@ -55,7 +55,7 @@ try {
         var model = new LocalTextModel(); var pipeline = new DictationPipeline(store, new Whisper(), model);
         foreach (string source in new[] { "Template up on the wall needs updating.", "Template from Monday is fine.", "Template about the roof is done.", "Template from last week is outdated.", "Template of the month goes to Sam.", "Template up.", "Template general.", "Template general call Sam about the roof.", "Template-general settings apply.", "Template-notes are in the drawer.", "Use General notes. Call Sam about the roof.", "Use force. Call Sam about the roof.", "Template of the month goes to Sam.", "Template's notes are in the drawer.", "Use the notes from Monday to call Sam.", "This is a report on the roof.", "Write this as an email to Sam about the roof.", "Use notes from Tuesday.", "Please format this as a report about rain.", "This is an email from Sam." }) {
             var result = await pipeline.Shape(source, root, (_, detail) => { if (detail == "Formatting") throw new Exception("Unexpected formatting"); }, default);
-            if (result.Text != source || result.Rtf != null || result.ReportUnavailable || result.TemplateNeedsDownload || model.ReportCalls != 0 || InsertionLog.Last != "take template: none") throw new Exception("Ordinary narration selected template");
+            if (result.Text != source || result.Rtf != null || result.ReportUnavailable || model.ReportCalls != 0 || InsertionLog.Last != "take template: none") throw new Exception("Ordinary narration selected template");
             routingChecks++;
         }
         store.Preferences.ActiveTemplateId = store.Preferences.Templates[0].Id;

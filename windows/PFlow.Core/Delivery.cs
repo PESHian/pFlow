@@ -38,7 +38,6 @@ public sealed record DeliveryDecision(
     DeliveryRefusal? Refusal = null,
     DeliveryCard? Card = null,
     string? Status = null,
-    string? PromptReason = null,
     bool PutWordsOnClipboard = false)
 {
     public static readonly DeliveryDecision Send = new(true);
@@ -62,33 +61,32 @@ public static class Delivery
     public static DeliveryDecision Decide(DeliveryFacts facts)
     {
         if (facts.Password)
-            return Refuse(DeliveryRefusal.Password, DeliveryCard.CopyOnly, PasswordStatus, PasswordStatus, putWords: false);
+            return Refuse(DeliveryRefusal.Password, DeliveryCard.CopyOnly, PasswordStatus, putWords: false);
 
         if (!string.IsNullOrEmpty(facts.TerminalOrRemoteReason))
-            return Refuse(DeliveryRefusal.TerminalOrRemote, DeliveryCard.CopyOnly, facts.TerminalOrRemoteReason, facts.TerminalOrRemoteReason, putWords: false);
+            return Refuse(DeliveryRefusal.TerminalOrRemote, DeliveryCard.CopyOnly, facts.TerminalOrRemoteReason, putWords: false);
 
         bool canUseClipboard = !facts.ClipboardUnavailable;
 
         if (WindowChanged(facts))
             return Refuse(DeliveryRefusal.FocusChanged, canUseClipboard ? DeliveryCard.ClipboardPaste : DeliveryCard.CopyOnly,
-                canUseClipboard ? FocusChangedStatus : "Focus changed. Your text is in History.",
-                canUseClipboard ? PressPaste : "Focus changed. Your text is in History.", putWords: canUseClipboard);
+                canUseClipboard ? FocusChangedStatus : "Focus changed. Your text is in History.", putWords: canUseClipboard);
 
         if (facts.Elevated || facts.AccessibilityOff || facts.KeysStillHeld) {
             string status = facts.Elevated ? NoTypePlaces.Elevated : facts.KeysStillHeld ? KeysHeldStatus : KeysBlockedStatus;
             return Refuse(DeliveryRefusal.KeysBlocked, canUseClipboard ? DeliveryCard.ClipboardPaste : DeliveryCard.CopyOnly,
-                status, canUseClipboard ? PressPaste : status, putWords: canUseClipboard);
+                status, putWords: canUseClipboard);
         }
 
         if (facts.ClipboardUnavailable)
-            return Refuse(DeliveryRefusal.ClipboardUnavailable, DeliveryCard.CopyOnly, ClipboardStatus, ClipboardStatus, putWords: false);
+            return Refuse(DeliveryRefusal.ClipboardUnavailable, DeliveryCard.CopyOnly, ClipboardStatus, putWords: false);
 
         if (facts.Composing)
-            return Refuse(DeliveryRefusal.Composing, DeliveryCard.ClipboardPaste, ComposingStatus, PressPaste, putWords: true);
+            return Refuse(DeliveryRefusal.Composing, DeliveryCard.ClipboardPaste, ComposingStatus, putWords: true);
 
         if (facts.FieldEditable == false || facts.MenuOpen) {
             string status = facts.MenuOpen ? MenuOpenStatus : NotEditableStatus;
-            return Refuse(DeliveryRefusal.NotEditable, DeliveryCard.ClickAndPaste, status, ClickAndPaste, putWords: true);
+            return Refuse(DeliveryRefusal.NotEditable, DeliveryCard.ClickAndPaste, status, putWords: true);
         }
 
         return DeliveryDecision.Send;
@@ -99,7 +97,7 @@ public static class Delivery
 
     public static DeliveryDecision SendFailed(bool clipboardAvailable = true) =>
         Refuse(DeliveryRefusal.KeysBlocked, clipboardAvailable ? DeliveryCard.ClipboardPaste : DeliveryCard.CopyOnly,
-            KeysBlockedStatus, clipboardAvailable ? PressPaste : KeysBlockedStatus, putWords: clipboardAvailable);
+            KeysBlockedStatus, putWords: clipboardAvailable);
 
     static bool WindowChanged(DeliveryFacts f)
     {
@@ -108,6 +106,6 @@ public static class Delivery
         return false;
     }
 
-    static DeliveryDecision Refuse(DeliveryRefusal refusal, DeliveryCard card, string status, string promptReason, bool putWords) =>
-        new(false, refusal, card, status, promptReason, putWords);
+    static DeliveryDecision Refuse(DeliveryRefusal refusal, DeliveryCard card, string status, bool putWords) =>
+        new(false, refusal, card, status, putWords);
 }

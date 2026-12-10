@@ -46,7 +46,7 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
             delivery = await Measure("insertionMs", () => originalTarget.DeliverTake(text, owner, preferences.CopyDictationToClipboard, spacing ?? new CaretSpacing(), triggerKeyDown ?? (() => false), cancel, rtf));
         } catch (Exception error) when (error is not OperationCanceledException) {
             InsertionLog.Record("insert failed: " + InsertionLog.Reason(error));
-            delivery = new DeliveryResult(false, error.Message, DeliveryCard.CopyOnly, error.Message);
+            delivery = new DeliveryResult(false, error.Message, DeliveryCard.CopyOnly);
         }
         UpdateHistory(entry, delivery.Status);
         state(delivery.Sent ? Phase.Inserted : Phase.Saved, delivery.Status);

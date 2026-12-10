@@ -14,7 +14,7 @@ internal sealed partial class DictationPipeline
     }
     internal readonly record struct PromptOffer(string Text, string Reason, DeliveryCard Card = DeliveryCard.CopyOnly);
     internal readonly record struct Result(string Status, string? Notice, PromptOffer? Prompt = null);
-    internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, bool ReportUnavailable, bool TemplateNeedsDownload = false);
+    internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, bool ReportUnavailable);
     internal async Task<Prepared> Prepare(string audio, double seconds, string folder, Action<Phase, string?> state, CancellationToken cancel, Func<CancellationToken, Task<string?>>? pieces = null)
     {
         state(Phase.Processing, "Transcribing");
@@ -50,8 +50,7 @@ internal sealed partial class DictationPipeline
         if (preferences.Paragraphs) text = TextProcessing.Paragraphs(text);
         var template = spoken?.Template ?? preferences.Templates.FirstOrDefault(x => x.Id == preferences.ActiveTemplateId);
         InsertionLog.Record("take template: " + (spoken != null ? "spoken command" : template != null ? "saved default" : "none"));
-        bool needsDownload = template?.NeedsAI == true && !textModel.FilesPresent;
-        if (string.IsNullOrWhiteSpace(text)) return new Prepared("", null, 0, false, needsDownload);
+        if (string.IsNullOrWhiteSpace(text)) return new Prepared("", null, 0, false);
         bool unavailable = template?.NeedsAI == true;
         string? rtf = null;
         if (template != null && localReady && template.NeedsAI) {
@@ -66,6 +65,6 @@ internal sealed partial class DictationPipeline
         }
         else if (template != null && !template.NeedsAI) { var formatted = RichText.Render(text, template); text = formatted.Text; rtf = formatted.Rtf; }
         cancel.ThrowIfCancellationRequested();
-        return new Prepared(text, rtf, TextProcessing.WordCount(raw), unavailable, needsDownload);
+        return new Prepared(text, rtf, TextProcessing.WordCount(raw), unavailable);
     }
 }

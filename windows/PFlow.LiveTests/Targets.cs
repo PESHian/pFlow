@@ -236,7 +236,7 @@ internal static partial class Program
     {
         public bool CanInsert => true; public string ApplicationName => "Fictional"; public string ApplicationId => "fictional";
         public Task<DeliveryResult> DeliverTake(string text, IntPtr owner, bool keep, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null) =>
-            Task.FromResult(new DeliveryResult(false, status, card, status));
+            Task.FromResult(new DeliveryResult(false, status, card));
     }
     sealed class InsertingTarget : IInsertionTarget
     {

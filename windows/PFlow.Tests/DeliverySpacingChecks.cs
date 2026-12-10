@@ -38,7 +38,7 @@ static class DeliverySpacingChecks
 
         // Refusal 3: switched app or top-level window
         var r3App = Delivery.Decide(ok with { FrontApp = 200 });
-        Check(!r3App.ShouldSend && r3App.Refusal == DeliveryRefusal.FocusChanged && r3App.Card == DeliveryCard.ClipboardPaste && r3App.PromptReason == Delivery.PressPaste && r3App.PutWordsOnClipboard, "refusal 3 app changed");
+        Check(!r3App.ShouldSend && r3App.Refusal == DeliveryRefusal.FocusChanged && r3App.Card == DeliveryCard.ClipboardPaste && r3App.PutWordsOnClipboard, "refusal 3 app changed");
         var r3Win = Delivery.Decide(ok with { FrontWindow = 600 });
         Check(!r3Win.ShouldSend && r3Win.Refusal == DeliveryRefusal.FocusChanged && r3Win.Card == DeliveryCard.ClipboardPaste && r3Win.PutWordsOnClipboard, "refusal 3 top-level window changed");
         var r3NoWin = Delivery.Decide(ok with { KeyDownWindow = null, FrontWindow = 600 });
@@ -46,7 +46,7 @@ static class DeliverySpacingChecks
 
         // Refusal 4: elevated, accessibility off, keys held, SendInput 0
         var r4Elev = Delivery.Decide(ok with { Elevated = true });
-        Check(!r4Elev.ShouldSend && r4Elev.Refusal == DeliveryRefusal.KeysBlocked && r4Elev.Card == DeliveryCard.ClipboardPaste && r4Elev.PromptReason == Delivery.PressPaste && r4Elev.PutWordsOnClipboard, "refusal 4 elevated");
+        Check(!r4Elev.ShouldSend && r4Elev.Refusal == DeliveryRefusal.KeysBlocked && r4Elev.Card == DeliveryCard.ClipboardPaste && r4Elev.PutWordsOnClipboard, "refusal 4 elevated");
         var r4Acc = Delivery.Decide(ok with { AccessibilityOff = true });
         Check(!r4Acc.ShouldSend && r4Acc.Refusal == DeliveryRefusal.KeysBlocked && r4Acc.Card == DeliveryCard.ClipboardPaste && r4Acc.PutWordsOnClipboard, "refusal 4 accessibility off");
         var r4Held = Delivery.Decide(ok with { KeysStillHeld = true });
@@ -60,13 +60,13 @@ static class DeliverySpacingChecks
 
         // Refusal 6: IME composing
         var r6 = Delivery.Decide(ok with { Composing = true });
-        Check(!r6.ShouldSend && r6.Refusal == DeliveryRefusal.Composing && r6.Card == DeliveryCard.ClipboardPaste && r6.PromptReason == Delivery.PressPaste && r6.PutWordsOnClipboard, "refusal 6 composing");
+        Check(!r6.ShouldSend && r6.Refusal == DeliveryRefusal.Composing && r6.Card == DeliveryCard.ClipboardPaste && r6.PutWordsOnClipboard, "refusal 6 composing");
 
         // Refusal 7: read-only/disabled or open menu
         var r7Ro = Delivery.Decide(ok with { FieldEditable = false });
-        Check(!r7Ro.ShouldSend && r7Ro.Refusal == DeliveryRefusal.NotEditable && r7Ro.Card == DeliveryCard.ClickAndPaste && r7Ro.PromptReason == Delivery.ClickAndPaste && r7Ro.PutWordsOnClipboard, "refusal 7 read-only/disabled");
+        Check(!r7Ro.ShouldSend && r7Ro.Refusal == DeliveryRefusal.NotEditable && r7Ro.Card == DeliveryCard.ClickAndPaste && r7Ro.PutWordsOnClipboard, "refusal 7 read-only/disabled");
         var r7Menu = Delivery.Decide(ok with { MenuOpen = true });
-        Check(!r7Menu.ShouldSend && r7Menu.Refusal == DeliveryRefusal.NotEditable && r7Menu.Card == DeliveryCard.ClickAndPaste && r7Menu.PromptReason == Delivery.ClickAndPaste && r7Menu.PutWordsOnClipboard, "refusal 7 open menu");
+        Check(!r7Menu.ShouldSend && r7Menu.Refusal == DeliveryRefusal.NotEditable && r7Menu.Card == DeliveryCard.ClickAndPaste && r7Menu.PutWordsOnClipboard, "refusal 7 open menu");
 
         // Combined focus change + unavailable clipboard leaves clipboard untouched.
         var combo = Delivery.Decide(ok with { FrontApp = 200, ClipboardUnavailable = true });

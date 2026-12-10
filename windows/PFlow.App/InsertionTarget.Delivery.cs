@@ -1,6 +1,6 @@
 namespace PFlow.Windows;
 
-internal readonly record struct DeliveryResult(bool Sent, string Status, DeliveryCard? Card = null, string? PromptReason = null);
+internal readonly record struct DeliveryResult(bool Sent, string Status, DeliveryCard? Card = null);
 
 internal sealed record PasteProbes(
     Func<IntPtr> GetForegroundWindow,
@@ -73,15 +73,13 @@ internal sealed partial class InsertionTarget
             lease?.Dispose();
             Log("refused: " + decision.Refusal + " (" + decision.Status + ")");
             DeliveryCard card = decision.Card ?? DeliveryCard.CopyOnly;
-            string promptReason = decision.PromptReason ?? decision.Status!;
             if (Delivery.ShouldKeepOnRefusal(decision, keepClipboard)) {
                 try { ClipboardLease.KeepCopy(clipboardOwner, text); }
                 catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) {
                     card = DeliveryCard.CopyOnly;
-                    promptReason = decision.Status!;
                 }
             }
-            return new DeliveryResult(false, decision.Status!, card, promptReason);
+            return new DeliveryResult(false, decision.Status!, card);
         }
 
         long frontWindow = facts.FrontWindow ?? 0;
@@ -109,7 +107,7 @@ internal sealed partial class InsertionTarget
             lease.Put(padded, paddedRtf);
         } catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) {
             Log("refused: clipboard put failed (" + error.Message + ")");
-            return new DeliveryResult(false, Delivery.ClipboardStatus, DeliveryCard.CopyOnly, Delivery.ClipboardStatus);
+            return new DeliveryResult(false, Delivery.ClipboardStatus, DeliveryCard.CopyOnly);
         }
 
         ClipboardStep?.Invoke("put", lease.InstalledSequence);
@@ -119,12 +117,12 @@ internal sealed partial class InsertionTarget
         } catch (InvalidOperationException error) {
             if (error.Message.Contains("clipboard changed", StringComparison.OrdinalIgnoreCase)) {
                 Log("refused: clipboard changed before paste");
-                return new DeliveryResult(false, Delivery.ClipboardStatus, DeliveryCard.CopyOnly, Delivery.ClipboardStatus);
+                return new DeliveryResult(false, Delivery.ClipboardStatus, DeliveryCard.CopyOnly);
             }
             Log("refused: SendInput failed (" + error.Message + ")");
             var failed = Delivery.SendFailed(clipboardAvailable: true);
             lease.KeepUnpadded(unpadded);
-            return new DeliveryResult(false, failed.Status!, failed.Card, failed.PromptReason);
+            return new DeliveryResult(false, failed.Status!, failed.Card);
         }
 
         ClipboardStep?.Invoke("pasted", lease.InstalledSequence);
