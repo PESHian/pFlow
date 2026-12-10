@@ -146,9 +146,9 @@ internal sealed partial class SettingsWindow : Window
         System.Windows.Threading.DispatcherTimer timeout = null!;
         learn = Button("Press a key", BeginSelection); cancelKey = Button("Cancel key selection", () => CancelSelection()); cancelKey.Visibility = Visibility.Collapsed;
         var keyButtons = new WrapPanel(); keyButtons.Children.Add(learn); keyButtons.Children.Add(cancelKey); p.Children.Add(keyButtons);
-        p.Children.Add(Text("Fn works only if your keyboard sends it as a keyboard key to Windows. Menu / App and App buttons may have different names; press yours to detect it. Escape cancels key selection and dictation."));
+        p.Children.Add(Text("Fn works only if your keyboard sends it as a keyboard key to Windows. Menu / App and App buttons may have different names; press yours to detect it. Escape cancels key selection."));
         timeout = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(15),System.Windows.Threading.DispatcherPriority.Background,(_,_) => CancelSelection("No usable key was detected. Try another key. Some Fn buttons send no keyboard key to Windows."),Dispatcher); timeout.Stop();
-        string ShortcutHelp() => $"Hold {KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))} to dictate. Release to insert. Double-tap within 300 ms for continuous recording; tap again to finish. Escape cancels. You can also click the waveform to start and stop; drag it to move.";
+        string ShortcutHelp() => $"Hold {KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))} to dictate. Release to insert. Double-tap within 300 ms for continuous recording; tap again to finish. You can also click the waveform to start and stop; drag it to move.";
         void RefreshPicker() {
             updatingPicker = true;
             try { activation.ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey, keyboard.LayoutHasAltGr); activation.SelectedValue = store.Preferences.ActivationKey; }
@@ -192,15 +192,13 @@ internal sealed partial class SettingsWindow : Window
         var mapping = Text("Press an activation key to check what this keyboard sends."); mapping.FontSize = 12; mapping.SetResourceReference(TextBlock.ForegroundProperty,"PeshMuted"); p.Children.Add(mapping);
         void Mapping(uint vk, uint scan) {
             var selected = ActivationKeys.Resolve(keyboard.ActivationKey);
-            mapping.Text = $"Last detected: {KeyLabels.Name(selected.Matches(vk,scan) ? selected : ActivationKeys.FromEvent(vk,scan))}. Keep Mac dictation off when checking VM keys.";
+            mapping.Text = $"Last detected: {KeyLabels.Name(selected.Matches(vk,scan) ? selected : ActivationKeys.FromEvent(vk,scan))}.";
         }
         keyboard.PhysicalKey += Mapping; keyboard.KeyCaptured += Captured;
         Deactivated += (_,_) => CancelSelection(); StateChanged += (_,_) => { if (WindowState == WindowState.Minimized) CancelSelection(); };
         Closed += (_,_) => { CancelSelection(); timeout.Stop(); keyboard.PhysicalKey -= Mapping; keyboard.KeyCaptured -= Captured; };
         p = Section(root, "Live text");
-        // Read when the next recording starts; a recording in progress keeps its choice.
-        // All three choices stay visible, like the Mac app.
-        var liveChoices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new Thickness(-5, 0, -5, 8) };
+        var liveChoices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(-5, 0, -5, 8) };
         var liveNote = Text(LiveTextModes.Note(store.Preferences.LiveTextMode)); liveNote.FontSize = 12; liveNote.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted");
         string saved = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
         foreach (var choice in LiveTextModes.All) {
@@ -212,8 +210,8 @@ internal sealed partial class SettingsWindow : Window
         }
         p.Children.Add(liveChoices); p.Children.Add(liveNote);
         p = Section(root, "Dictation");
-        Check(p, "Copy dictation to clipboard after insertion", store.Preferences.CopyDictationToClipboard, x => store.Preferences.CopyDictationToClipboard = x);
-        Check(p, "Quiet start and stop sounds", store.Preferences.Sounds, x => store.Preferences.Sounds = x);
+        Check(p, "Copy dictation to clipboard", store.Preferences.CopyDictationToClipboard, x => store.Preferences.CopyDictationToClipboard = x);
+        Check(p, SoundPreference.Label, store.Preferences.Sounds, x => SoundPreference.Apply(store.Preferences, x));
         Check(p, "Group long narrations into paragraphs", store.Preferences.Paragraphs, x => store.Preferences.Paragraphs = x);
         Check(p, "Clean up dictation (English)", store.Preferences.Cleanup, x => store.Preferences.Cleanup = x);
         p.Children.Add(Text("Cleanup removes filler words and fixes capitals and spacing right away. Other languages keep their recognized words."));
@@ -267,7 +265,7 @@ internal sealed partial class SettingsWindow : Window
                 : "Not downloaded · choose Download below";
             System.Windows.Automation.AutomationProperties.SetName(speechModel, speechModel.Text);
         }
-        ShowSpeechStatus(); listener.SelectionChanged += (_, _) => ShowSpeechStatus(); p.Children.Add(speechModel);
+        ShowSpeechStatus(); p.Children.Add(speechModel);
         if (RuntimeInformation.ProcessArchitecture != Architecture.X86) {
             speechDownload = new DownloadControl("Parakeet", ParakeetModel.Files.Sum(f => f.Bytes), () => whisper.ParakeetFilesPresent, whisper.ParakeetModelDownload.Download, Blocked, ShowSpeechStatus);
             p.Children.Add(speechDownload);
@@ -317,7 +315,7 @@ internal sealed partial class SettingsWindow : Window
     string? Blocked() => busy() ? "Finish or cancel dictation first." : null;
     UIElement Dictionary()
     {
-        var p = Panel(); p.Children.Add(Text("Learned terms bias Whisper. Exact replacements change only whole words or phrases and never cascade."));
+        var p = Panel(); p.Children.Add(Text("Learned terms help speech recognition pick the right spelling. Exact replacements change only whole words or phrases and never cascade."));
         var terms = Pannable(new TextBox { Text = string.Join("\n", store.Preferences.DictionaryTerms), AcceptsReturn = true, Height = 100, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }); p.Children.Add(terms);
         p.Children.Add(Button("Save learned terms", () => { store.Preferences.DictionaryTerms = terms.Text.Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); Save(); }));
         var list = Pannable(new ListBox { Height = 150 }); void Refresh() => list.ItemsSource = store.Preferences.DictionaryReplacements.Select(x => $"{x.Heard} → {x.Replacement}").ToList(); Refresh(); p.Children.Add(list);

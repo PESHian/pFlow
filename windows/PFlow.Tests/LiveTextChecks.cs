@@ -73,7 +73,7 @@ internal static class LiveTextChecks
 
     static void Settings()
     {
-        Check("Live text labels match the Mac app", LiveTextModes.All.Select(x => x.ToString()).SequenceEqual(new[] { "Off", "Type in the current app" }));
+        Check("Live text labels match contract", LiveTextModes.All.Select(x => x.ToString()).SequenceEqual(new[] { "Off", "Show words while I talk" }));
         Check("Live text is Off for new users", new Preferences().LiveTextMode == LiveTextModes.Off);
         foreach (string? unknown in new[] { null, "", "Off", "Preview", "inline", "type ", "on" }) {
             var preferences = new Preferences { LiveTextMode = unknown! }; preferences.Validate();

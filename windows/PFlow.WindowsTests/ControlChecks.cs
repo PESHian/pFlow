@@ -62,7 +62,8 @@ internal static partial class Program
                 Check("picking Type in the current app saves it for the next take", new StateStore(root).Preferences.LiveTextMode == LiveTextModes.TypeInApp && liveChoices.Count(x => x.IsChecked == true) == 1);
                 liveChoices[0].IsChecked = true; Drain();
                 Check("picking Off saves it again", new StateStore(root).Preferences.LiveTextMode == LiveTextModes.Off);
-                var sound = Descendants<CheckBox>(settings).Single(x => x.Content as string == "Quiet start and stop sounds");
+                var sound = Descendants<CheckBox>(settings).Single(x => x.Content as string == "Start and stop sounds");
+                Check("Copy dictation uses unified label", Descendants<CheckBox>(settings).Any(x => x.Content as string == "Copy dictation to clipboard"));
                 bool previous = store.Preferences.Sounds;
                 var toggle = (IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(sound).GetPattern(PatternInterface.Toggle);
                 toggle.Toggle(); Drain();

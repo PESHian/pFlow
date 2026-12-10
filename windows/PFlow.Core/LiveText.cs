@@ -7,22 +7,17 @@ namespace PFlow.Core;
 /// and saved values match the Mac app (`LiveTextMode.swift`).
 public static class LiveTextModes
 {
-    public const string Off = "off", TypeInApp = "type";
-    /// "Preview in pFlow" was a third choice until 2026-10-22; Type mode shows
-    /// the same card whenever it cannot type, so a saved preview loads as Type.
+    public const string Off = "off", Show = "type", TypeInApp = "type";
     const string RetiredPreview = "preview";
-    /// A choice shows its label wherever it is displayed as text.
     public sealed record Choice(string Id, string Title) { public override string ToString() => Title; }
-    public static readonly IReadOnlyList<Choice> All = [new(Off, "Off"), new(TypeInApp, "Type in the current app")];
+    public static readonly IReadOnlyList<Choice> All = [new(Off, "Off"), new(Show, "Show words while I talk")];
 
-    /// Missing or unknown saved values are Off, so existing installs keep
-    /// today's behavior until the person picks something else.
-    public static string Resolve(string? value) => value is TypeInApp or RetiredPreview ? TypeInApp : Off;
+    public static string Resolve(string? value) => value is TypeInApp or "show" or RetiredPreview ? Show : Off;
 
     public static bool ShowsPreview(string? value) => Resolve(value) != Off;
 
     public static string Note(string? value) => Resolve(value) switch {
-        TypeInApp => "Shows your words in pFlow's preview while you talk, and pastes the finished text when you stop.",
+        Show => "Shows your words in pFlow's preview while you talk, and pastes the finished text when you stop.",
         _ => "Words appear in your app after you stop talking."
     };
 }

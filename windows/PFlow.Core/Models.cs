@@ -211,3 +211,15 @@ public sealed class StateStore
     public void Add(Transcript transcript) { History.Insert(0, transcript); Write("history.json", History); }
     public void Delete(Guid id) { History.RemoveAll(x => x.Id == id); Write("history.json", History); }
 }
+
+public static class SoundPreference
+{
+    public const string Label = "Start and stop sounds";
+    public static void Apply(Preferences preferences, bool ticked) => preferences.Sounds = ticked;
+    public static bool ShouldPlay(Preferences preferences) => preferences.Sounds;
+}
+
+public static class TakeControls
+{
+    public static bool CanCancel(Phase phase) => phase is Phase.Recording or Phase.Continuous or Phase.Processing or Phase.Inserting;
+}

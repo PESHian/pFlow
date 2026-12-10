@@ -23,6 +23,7 @@ internal sealed partial class Program : Application
     long firstLiveAt;
     KeyboardHook keyboard = null!;
     Forms.NotifyIcon tray = null!;
+    Forms.ToolStripItem? trayCancel;
     System.Drawing.Icon? trayIcon;
     SettingsWindow? settings;
     WaveRecorder? recorder;
@@ -97,7 +98,10 @@ internal sealed partial class Program : Application
             menu.Items.Add(TrayMenu.History, null, (_, _) => Dispatcher.Invoke(OpenHistory));
             var enabled = new Forms.ToolStripMenuItem(TrayMenu.Enabled) { Checked = store.Preferences.Enabled, CheckOnClick = true };
             enabled.CheckedChanged += (_, _) => { store.Preferences.Enabled = keyboard.Enabled = enabled.Checked; store.SavePreferences(); if (!enabled.Checked) Cancel(); };
-            menu.Items.Add(enabled); menu.Items.Add(TrayMenu.Cancel, null, (_, _) => Dispatcher.Invoke(Cancel));
+            menu.Items.Add(enabled);
+            trayCancel = menu.Items.Add(TrayMenu.Cancel, null, (_, _) => Dispatcher.Invoke(Cancel));
+            trayCancel.Visible = false;
+            menu.Opening += (_, _) => { if (trayCancel != null) trayCancel.Visible = TakeControls.CanCancel(phase); };
             menu.Items.Add(TrayMenu.Quit, null, (_, _) => Dispatcher.Invoke(Quit));
             trayIcon = TrayIcon.Current();
             tray = new Forms.NotifyIcon { Icon = trayIcon, Text = ThisCopy.Identity.DisplayName, Visible = true, ContextMenuStrip = menu };
@@ -160,6 +164,7 @@ internal sealed partial class Program : Application
     void Set(Phase value, string? detail = null)
     {
         phase = value; capsule?.Set(value, detail);
+        if (trayCancel != null) trayCancel.Visible = TakeControls.CanCancel(value);
         UpdatePreview();
     }
     void UpdatePreview()
@@ -195,7 +200,7 @@ internal sealed partial class Program : Application
     }
     void Cue(bool start)
     {
-        if (!store.Preferences.Sounds) return;
+        if (!SoundPreference.ShouldPlay(store.Preferences)) return;
         // Quiet generated PCM cues (CueSound); no system notification sound or network dependency.
         var memory = new MemoryStream(); using (var writer = new BinaryWriter(memory, System.Text.Encoding.ASCII, true)) {
             const int rate = CueSound.Rate, count = CueSound.Count;

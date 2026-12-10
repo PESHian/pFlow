@@ -156,7 +156,7 @@ public sealed class ActivationRouter
             return new(Replay: Selected);
         }
         if (!Enabled) return default;
-        if (key == 0x1B && down) { Reset(); return new(TriggerAction.Cancel); }
+        if (key == 0x1B && down) return default;
         if (selectedKey) {
             if (down && !trigger.Down && modifiers.Any(modifier => modifier != key && held(modifier))) {
                 passUntilUp = true; return default;
