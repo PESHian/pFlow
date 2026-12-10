@@ -47,12 +47,8 @@ public static class EditorPlaceholder
         return new(value[start..end], moved, start);
     }
 
-    public static LiveFieldState Seen(LiveFieldState state, string? placeholderText)
-    {
-        if (state.Value is not string raw) return state;
-        var view = Seen(raw, state.Selection, placeholderText);
-        return state with { Value = view.Value, Selection = view.Selection, EmptyViewAmbiguous = raw.Length > 0 && !string.IsNullOrEmpty(placeholderText) && Only(raw, placeholderText) };
-    }
+    public static bool LabelOnly(string text, string? name, string? value) =>
+        text.Length > 0 && value is { Length: 0 } && text == name;
 
     public static FieldState Seen(FieldState state, Start? start)
     {
@@ -62,7 +58,4 @@ public static class EditorPlaceholder
         int at = Math.Min(selection.Start, view.Value.Length);
         return state with { Text = view.Value, Start = at, Length = Math.Min(selection.Length, view.Value.Length - at) };
     }
-
-    public static TextSpan FieldRange(TextSpan range, string? raw, string? placeholderText) =>
-        raw == null ? range : new(range.Start + Seen(raw, null, placeholderText).Leading, range.Length);
 }

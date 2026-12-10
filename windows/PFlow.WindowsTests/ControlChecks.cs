@@ -217,7 +217,8 @@ internal static partial class Program
                 anchor.Show(); Drain();
                 uint clipboard = Native.GetClipboardSequenceNumber();
                 card.ShowWords(words, "Focus changed. Your text is in History.", new WindowInteropHelper(anchor).Handle); Drain();
-                Check($"{theme} card shows without taking focus", card.IsVisible && !card.ShowActivated && !card.IsActive);
+                Check($"{theme} card shows without taking focus", card.IsVisible && !card.ShowActivated && !card.IsActive
+                    && (Native.GetWindowLongPtr(card.Handle, -20).ToInt64() & 0x08000000) == 0x08000000);
                 Check($"{theme} card shows the title, the plain reason and the exact words to copy", card.Title_ == InsertionPrompt.Title && card.Reason == "You switched to another window before pFlow could type." && card.Words == words && card.WordsShown && card.CopyShown);
                 var face = card.Card is Border b ? b.Background : Brushes.Black;
                 Check($"{theme} card text is readable: title, reason, words and the Copy label", Contrast(card.TitleBrush, face) >= 7 && Contrast(card.ReasonBrush, face) >= 4.5
@@ -227,7 +228,7 @@ internal static partial class Program
                 if (shots != null) Shoot(card, Path.Combine(shots, $"prompt-{theme}.png"), theme == "light");
                 var copy = card.Card is Border border && border.Child is StackPanel stack ? stack.Children.OfType<StackPanel>().Last().Children.OfType<Button>().First() : null;
                 copy!.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Drain();
-                Check($"{theme} Copy puts exactly the words on the clipboard and says Copied", card.Copies == 1 && Native.GetClipboardSequenceNumber() != clipboard && Clipboard.GetText() == words && card.CopyLabel == InsertionPrompt.Copied);
+                Check($"{theme} Copy puts exactly the words on the clipboard and closes the card", card.Copies == 1 && Native.GetClipboardSequenceNumber() != clipboard && Clipboard.GetText() == words && !card.IsVisible);
                 // The words box focused inside pFlow's own window: a take must refuse, never target whatever hides behind the card.
                 // The cursor in the card: a take must refuse, never target whatever hides behind the card. Only pFlow's floating
                 // windows are refused; a window like Settings (not registered) with its own editable fields is not. A process started

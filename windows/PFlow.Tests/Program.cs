@@ -4,10 +4,6 @@ using System.Text.RegularExpressions;
 
 KeepMoveChecks.Run();
 DeliverySpacingChecks.Run();
-BlindLiveChecks.Run();
-if (args.Contains("--blind-live-only")) return;
-StandInChecks.Run();
-if (args.Contains("--stand-in-only")) return;
 ListenerDefaultChecks.Run();
 if (args.Contains("--w043-only")) { Windows043Checks.Run(); await ParakeetDownloadChecks.Run(); return; }
 if (args.Contains("--listener-default-only")) return;
@@ -19,7 +15,6 @@ if (args.Contains("--spoken-template-only")) { SpokenTemplateChecks.Run(); retur
 SpokenTemplateChecks.Run();
 
 if (args.Contains("--updates-network-only")) { await UpdateChecks.Network(); return; }
-if (args.Contains("--paste-only")) { PasteRuleChecks.Run(); return; }
 if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
     var planner = new FinishedPiecePlanner(); var cuts = new List<long>(); var plan = new List<object>(); byte[] pcm = File.ReadAllBytes(args[1]);
     for (int at = 0; at < pcm.Length; at += 3200) {
@@ -30,15 +25,11 @@ if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
     }
     Console.WriteLine(args[0] == "--cut-pcm" ? JsonSerializer.Serialize(cuts) : JsonSerializer.Serialize(plan)); return;
 }
-if (args.Length >= 1 && args[0] == "--fix030-only") { Fix030Checks.Run(args.ElementAtOrDefault(1)); return; }
 if (args.Contains("--w044-only")) { SpokenTemplateChecks.Run(); return; }
-if (args.Contains("--settled-only")) { SettledWordsChecks.Run(); return; }
-if (args.Contains("--w035-only")) { RespacedChecks.Run(); return; }
-if (args.Contains("--w031-only")) { FieldReadChecks.Run(); LandedChecks.Run(); QuietMicChecks.Run(); return; }
-if (args.Contains("--w030-only")) { Windows030Checks.Run(); return; }
+if (args.Contains("--w031-only")) { FieldReadChecks.Run(); QuietMicChecks.Run(); return; }
 if (args.Contains("--capture-only")) { KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
 if (args.Contains("--learn-keys-only")) { HotkeyChecks.Run(); KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
-if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); LiveInlineChecks.Run(); await WordsShownChecks.Run(); SpeechChecks.Run(); InstalledChecks.Run(); return; }
+if (args.Contains("--live-text-only")) { await LiveTextChecks.Run(); await WordsShownChecks.Run(); SpeechChecks.Run(); InstalledChecks.Run(); return; }
 if (args.Contains("--words-shown-only")) { await WordsShownChecks.Run(); return; }
 if (args.Contains("--clipboard-only")) { ClipboardCaptureChecks.Run(); ClipboardHoldChecks.Run(); ClipboardFormatChecks.Run(); return; }
 if (args.Contains("--installed-only")) { InstalledChecks.Run(); InsertionRuleChecks.Run(); return; }
@@ -49,10 +40,7 @@ if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); re
 if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
 Windows043Checks.Run();
 await ParakeetDownloadChecks.Run();
-Fix030Checks.Run();
-SettledWordsChecks.Run();
-FieldReadChecks.Run(); LandedChecks.Run(); QuietMicChecks.Run(); RespacedChecks.Run();
-Windows030Checks.Run();
+FieldReadChecks.Run(); QuietMicChecks.Run();
 UpdateChecks.Run();
 if (!args.Contains("--hotkeys-only")) await UpdateChecks.Network();
 if (args.Contains("--updates-only")) return;
@@ -61,7 +49,6 @@ KeyCaptureChecks.Run();
 ActivationKeyRuleChecks.Run();
 if (args.Contains("--hotkeys-only")) return;
 await LiveTextChecks.Run();
-LiveInlineChecks.Run();
 await WordsShownChecks.Run();
 ClipboardCaptureChecks.Run(); ClipboardHoldChecks.Run();
 ClipboardFormatChecks.Run();
@@ -419,11 +406,6 @@ Check("cancel/start waits for old cleanup", restartRefused && gate.Busy);
 Check("old session drains", gate.Complete(first) && !gate.Busy);
 long second = gate.Start(); Check("old finally cannot clear new session", !gate.Complete(first) && gate.Busy); gate.Complete(second);
 var original = new FieldState(10, 20, "field-1", "Fictional prefix suffix", 16, 0);
-foreach (var changed in new[] { original with { Window = 11 }, original with { Process = 21 }, original with { Element = "field-2" }, original with { Text = "changed" }, original with { Start = 0 }, original with { Length = 1 }, original with { Secure = true } }) {
-    bool refused = false; try { FieldState.RequireUnchanged(original, changed); } catch (InvalidOperationException) { refused = true; }
-    Check("changed or secure target refused " + changed.GetHashCode(), refused);
-}
-FieldState.RequireUnchanged(original, original);
 string longNarration = string.Concat(Enumerable.Repeat("Fictional 李 👮🏽‍♀️ 123.\n\n", 10000));
 Check("long Unicode insertion preserves prefix and suffix", original.Inserted(longNarration) == original.Text[..16] + longNarration + original.Text[16..]);
 

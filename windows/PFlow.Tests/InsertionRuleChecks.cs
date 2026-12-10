@@ -11,19 +11,6 @@ internal static class InsertionRuleChecks
     public static void Run()
     {
         passed = 0;
-        // The replace: the selection must still be exactly pFlow's own words, in their place.
-        var own = new OwnedWords(18, "harbor lights");
-        const string field = "Fictional prefix. harbor lights";
-        Check("replace: the selection still exactly pFlow's words is allowed", own.Mismatch(field, 18, 13) == null);
-        Check("replace: a no-break space in the field reads as a space", new OwnedWords(18, "harbor lights").Mismatch("Fictional prefix. harbor lights", 18, 13) == null);
-        Check("replace: a selection grown over the person's text (Shift+click) is refused", own.Mismatch(field, 16, 15) != null);
-        Check("replace: a selection moved to other words of the same length is refused", own.Mismatch("Fictional prefix. harbor lights", 0, 13) != null);
-        Check("replace: the same place with other text (a script rewrote it) is refused", own.Mismatch("Fictional prefix. harbor nights", 18, 13) != null);
-        Check("replace: a collapsed or shrunk selection is refused", own.Mismatch(field, 18, 0) != null && own.Mismatch(field, 18, 12) != null);
-        Check("replace: a field shorter than pFlow's words is refused", own.Mismatch("Fictional prefix. harbor", 18, 13) != null);
-        // Fix round 2: the person's own key or click after pFlow's selection (UI Automation may still report the old one).
-        Check("replace: nobody watched the person's input, so it counts as interrupted", own.Interrupted() && (own with { PersonActed = () => true }).Interrupted()
-            && !(own with { PersonActed = () => false }).Interrupted());
         Check("person input: a key or a mouse button going down counts", PersonInput.Counts(PersonInput.KeyDown, false, false) && PersonInput.Counts(PersonInput.SystemKeyDown, false, false)
             && PersonInput.Counts(PersonInput.LeftDown, false, false) && PersonInput.Counts(PersonInput.RightDown, false, false) && PersonInput.Counts(PersonInput.MiddleDown, false, false)
             && PersonInput.Counts(PersonInput.ExtraDown, false, false));

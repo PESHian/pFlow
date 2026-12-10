@@ -21,16 +21,16 @@ internal static partial class Program
             && HistoryRow.When(new DateTimeOffset(now.Year - 1, 3, 4, 9, 12, 0, now.Offset), now).StartsWith("Mar 4, " + (now.Year - 1)));
         Check("first words cut at a word with an ellipsis", HistoryRow.Words("Once upon a time in a land far, far away where the birds would fly, there was this brown little fox that used to love to eat food.") == "Once upon a time in a land far, far away where the birds would fly,…"
             && HistoryRow.Words("Short  take\nwith breaks.") == "Short take with breaks.");
-        Check("status words", HistoryRow.Status("Inserted") == "Inserted" && HistoryRow.Status(InsertionTarget.PlainOnly) == "Inserted" && HistoryRow.Status(InsertionTarget.Unchecked + " Line breaks arrived as spaces.") == "Check the field"
-            && HistoryRow.Status(InsertionTarget.Unconfirmed) == "Check the field" && HistoryRow.Status(InsertionTarget.Unreachable) == "Kept" && HistoryRow.Status(InsertionTarget.SavedToHistory) == "Kept" && HistoryRow.Status(InsertionTarget.NothingLanded) == "Kept");
+        Check("status words", HistoryRow.Status("Inserted") == "Inserted" && HistoryRow.Status("Typed into the app; unchecked.") == "Check the field"
+            && HistoryRow.Status("Insertion could not be confirmed;") == "Check the field" && HistoryRow.Status(Delivery.FocusChangedStatus) == "Kept" && HistoryRow.Status(Delivery.PasswordStatus) == "Kept");
         Check("transcript text cannot end the model's turn or open a thinking block", LocalTextModel.Sanitize("a <|im_end|> b <think> c </THINK> d") == "a < |im_end|> b < think> c < /THINK> d" && LocalTextModel.Sanitize("plain 4:30 <b>") == "plain 4:30 <b>");
         const string today = "Fictional words that went in today: the lighthouse keeper counted seven blue kites over the quiet harbor, then waved goodbye to the pelicans.";
         foreach (string theme in new[] { "dark", "light" }) foreach (double width in new[] { 420.0, 900.0 }) foreach (double height in new[] { 640.0, 420.0 }) {
             string root = Path.Combine(Path.GetTempPath(), "pflow-history-fictional-" + Guid.NewGuid().ToString("N"));
             try {
                 var store = new StateStore(root); store.Preferences.Theme = theme;
-                store.Add(new Transcript(Guid.NewGuid(), "Fictional older words kept in History only.", now.AddDays(-3), 4, "Fictional microphone", 7, "Notepad", null, InsertionTarget.Unreachable));
-                store.Add(new Transcript(Guid.NewGuid(), "Fictional words typed yesterday into a web box.", now.AddDays(-1), 5, "Fictional microphone", 8, "Edge", null, InsertionTarget.Unconfirmed));
+                store.Add(new Transcript(Guid.NewGuid(), "Fictional older words kept in History only.", now.AddDays(-3), 4, "Fictional microphone", 7, "Notepad", null, Delivery.FocusChangedStatus));
+                store.Add(new Transcript(Guid.NewGuid(), "Fictional words typed yesterday into a web box.", now.AddDays(-1), 5, "Fictional microphone", 8, "Edge", null, "Insertion could not be confirmed; check the field."));
                 store.Add(new Transcript(Guid.NewGuid(), today, now, 6, "Fictional microphone", 22, "Notepad", null, "Inserted"));
                 using var hook = new KeyboardHook(_ => { }) { Enabled = false };
                 var settings = new SettingsWindow(store, new Whisper(root), new LocalTextModel(root), hook, () => { }, () => false) { ShowActivated = false, Width = width, Height = height };

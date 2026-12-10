@@ -1,45 +1,5 @@
 namespace PFlow.Core;
 
-/// pFlow's own live words at the end of a take in a browser field: where they start and exactly what they
-/// say. The finished text may go over the field's selection only while that selection is still exactly these
-/// words in this place (a page script or a Shift+click can move it after pFlow selected them).
-public sealed record OwnedWords(int Start, string Text)
-{
-    /// Asked once, right before the first key: true when the person pressed a key or a mouse button since pFlow
-    /// selected these words (PersonInput), or when that cannot be known. A browser's UI Automation can report the
-    /// old selection for about half a second after a click or Shift+click moved it, so the selection read back
-    /// (Mismatch) cannot see such a change in time; this can. Null: nobody watched, which counts as acted.
-    public Func<bool>? PersonActed { get; init; }
-    /// The person did something (or nobody can say they did not) since the selection: nothing goes over it.
-    public bool Interrupted() => PersonActed?.Invoke() ?? true;
-    /// The same words in the same place (the watch is not part of what the words are).
-    public bool Equals(OwnedWords? other) => other is not null && Start == other.Start && Text == other.Text;
-    public override int GetHashCode() => HashCode.Combine(Start, Text);
-
-    /// Null when the field's one selection is exactly pFlow's words in their place; otherwise why not. A
-    /// no-break space counts as a space (browsers show a typed space at a line end as one).
-    public string? Mismatch(string fieldText, int selectionStart, int selectionLength)
-    {
-        if (Text.Length == 0) return "nothing of pFlow's is selected";
-        if (selectionStart != Start || selectionLength != Text.Length) return "the selection moved";
-        if (Start < 0 || Start + Text.Length > fieldText.Length) return "the field is shorter than pFlow's words";
-        return Plain(fieldText.Substring(Start, Text.Length)) == Plain(Text) ? null : "the selected text is not pFlow's words";
-    }
-    /// As above, in a field that began as an empty editor's placeholder (W3): the field and its selection as pFlow
-    /// sees them (EditorPlaceholder.Seen), the coordinates its live words were typed and selected in.
-    public string? Mismatch(string fieldText, int selectionStart, int selectionLength, EditorPlaceholder.Start? emptyEditor)
-    {
-        if (emptyEditor == null) return Mismatch(fieldText, selectionStart, selectionLength);
-        var view = EditorPlaceholder.Seen(fieldText, new TextSpan(selectionStart, selectionLength), emptyEditor.Text);
-        return Mismatch(view.Value, view.Selection!.Value.Start, view.Selection.Value.Length);
-    }
-    static string Plain(string text) => text.Replace(' ', ' ');
-}
-
-/// Places pFlow never types or pastes into, whatever the path: consoles and terminals (a line break runs a
-/// command), and remote desktop and virtual machine viewers (the keys go to another computer pFlow cannot
-/// check). One list for every path: the checked insert, the paste into an app pFlow cannot read, and the
-/// unchecked typing behind a Chromium pane.
 public static class NoTypePlaces
 {
     /// Window classes: the console host, Windows Terminal, the pseudo-console window, mintty (Git Bash, MSYS2,

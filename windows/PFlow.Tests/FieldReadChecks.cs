@@ -12,7 +12,6 @@ internal static class FieldReadChecks
         // The field as it stood: one character, pFlow's space and 205 characters of words, then 107 more.
         string words = string.Concat(Enumerable.Repeat("harbor lights glow softly ", 8))[..205];
         string field = "." + " " + words + "\n" + new string('s', 106);
-        var own = new OwnedWords(2, words);
         var shortRead = new FieldRead(field[..10], 2, 205);
         var wholeRead = new FieldRead(field, 2, 205);
         Check("the owner's field: 314 characters, pFlow's 205 from 2", field.Length == 314 && field.Substring(2, 205) == words);
@@ -21,12 +20,10 @@ internal static class FieldReadChecks
         int asked = 0;
         var (read, again, cut) = FieldRead.Settle(shortRead, () => { asked++; return wholeRead; });
         Check("a read that does not fit is read once more, and that read is used", asked == 1 && again && !cut && read == wholeRead);
-        Check("the selection is then pFlow's own words, never cut to 2+8", read.Start == 2 && read.Length == 205 && own.Mismatch(read.Text, read.Start, read.Length) == null);
+        Check("the selection is preserved, never cut to 2+8", read.Start == 2 && read.Length == 205 && read.Text.Substring(read.Start, read.Length) == words);
 
-        // What 0.1.31 did with the same read, and what a look that stays short gives now.
         (read, again, cut) = FieldRead.Settle(shortRead, () => new FieldRead(field[..10], 2, 205));
         Check("a second read that does not fit either leaves the first, marked cut", cut && !again && read == shortRead && read.Start == 2 && read.Length == 8);
-        Check("on the cut read the old check says the selection moved, which it had not", own.Mismatch(read.Text, read.Start, read.Length) == "the selection moved");
         (read, again, cut) = FieldRead.Settle(shortRead, () => null);
         Check("a second read that fails counts as one that does not fit", cut && !again && read == shortRead);
 

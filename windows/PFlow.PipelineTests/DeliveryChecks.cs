@@ -121,10 +121,6 @@ internal static class DeliveryChecks
     }
 }
 
-namespace System.Windows.Automation {
-    internal sealed class ValuePattern { internal static readonly object Pattern = new(); internal ValuePattern Current => this; internal bool IsReadOnly => false; }
-}
-
 namespace PFlow.Windows {
     internal interface IInsertionTarget {
         bool CanInsert { get; } string ApplicationName { get; } string ApplicationId { get; }
@@ -139,51 +135,20 @@ namespace PFlow.Windows {
         internal FieldState? ReadableState;
         internal EditorPlaceholder.Start? EmptyEditor;
         internal bool BusyApp;
-        internal bool StandIn;
-        bool standIn => StandIn;
-        internal Func<string, IntPtr, bool, CancellationToken, Task<string>>? BlindFinish;
-        readonly string before = initial;
-        readonly int start = 0, length = initial.Length;
-        readonly bool readable = true, cut = false, placeholder = false, Win32 = false;
-        readonly object? weak = null;
-        readonly int[] runtimeId = [1];
-        readonly IntPtr control = IntPtr.Zero, foreground = IntPtr.Zero;
-        readonly FakeElement element = new();
-        OwnedWords? own;
-        EditorPlaceholder.Start? emptyEditor;
-        bool emptyEditorRead;
-        FieldState State => new(0, 0, "1", before, start, length);
         public bool CanInsert => true;
         public string ApplicationName => "Fictional browser";
         public string ApplicationId => "fictional";
         internal static Action<bool>? Landing { get; set; }
         internal static Action<string, uint>? ClipboardStep { get; set; }
-        internal const string SavedToHistory = "Saved to History", Unreachable = "Unreachable", Unconfirmed = "Unconfirmed", PlainOnly = "Inserted as plain text";
-        internal const string Pasted = "Pasted into the app; pFlow could not check it.", BusyNote = " Busy";
-        internal int Validations;
 
         Task<bool> WaitForKeysUp(Func<bool> triggerKeyDown, CancellationToken cancel) => Task.FromResult(NextFacts.KeysStillHeld);
         DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable) => NextFacts with { KeysStillHeld = keysStillHeld || NextFacts.KeysStillHeld, ClipboardUnavailable = clipboardUnavailable || NextFacts.ClipboardUnavailable };
         (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing() => (ReadableState, EmptyEditor);
         IntPtr PasteTargetWindow() => IntPtr.Zero;
         Task WaitAfterPaste(IntPtr app, Action<bool> setBusy) { setBusy(BusyApp); return Task.CompletedTask; }
-        static bool Answers(IntPtr app, uint ms) => !false;
+        static bool Answers(IntPtr app, uint ms) => true;
         void Log(string message) { }
-        void Validate() { Validations++; }
-        void Ready(bool keys) { }
-        void ValidateFocus() { }
-        FieldState ValidatePaste() => State;
-        string Read() => Value;
-        string Unmatched(string a, string b) => "Unmatched";
-        static bool ApplyPlainValue(FakeElement e, System.Windows.Automation.ValuePattern p, string value, int caret, Action validate) => false;
-        bool SameWindow(InsertionTarget other) => true;
-        InsertionTarget Capture() => this;
-        Task<string> TypeUnicode(string text, string expected, CancellationToken cancel) => Task.FromResult("Inserted");
-        Task<(string Status, bool Late)> Confirm(string expected, int ms, bool pasted, string beforeText) => Task.FromResult(("Inserted", false));
-        Task<string> Paste(ClipboardLease lease, string text, string? rtf, bool keep, string log, Func<Task<string>> confirm, Func<bool> busy, Func<bool> answers, CancellationToken cancel, Func<Payload>? refresh = null, Func<string, Task<string>>? fallback = null, Action? dispatched = null) => Task.FromResult("Inserted");
     }
-
-    internal sealed class FakeElement { internal bool TryGetCurrentPattern(object pattern, out object value) { value = null!; return false; } }
 
     internal sealed class ClipboardLease : IDisposable {
         internal static ClipboardLease? NextReady, Used;
@@ -205,11 +170,6 @@ namespace PFlow.Windows {
         internal void Keep() => Kept = true;
         internal void Defer(Func<bool> answers) => Deferred = true;
         internal bool Restore() { Restored = true; return true; }
-        internal uint CopySequence => InstalledSequence;
-        internal void BeginExternalCopy(uint process, IntPtr window) { }
-        internal void FinishExternalCopy(bool sent = true) { }
-        internal string? AcceptExternalCopy(uint before) => null;
-        internal void AfterRestore(Action action) { }
         public void Dispose() { }
     }
 }
