@@ -354,13 +354,6 @@ enum PasteboardSnapshot {
             || pasteboard.string(forType: NSPasteboard.PasteboardType(LegacyIdentity.clipboardType)) == session)
     }
 
-    /// True when the pasteboard currently holds pFlow's own temporary (transient + session) paste.
-    static func isTemporaryOwned(_ pasteboard: NSPasteboard) -> Bool {
-        guard let types = pasteboard.types else { return false }
-        let hasSession = types.contains(sessionType) || types.contains(NSPasteboard.PasteboardType(LegacyIdentity.clipboardType))
-        return hasSession && types.contains(transientType)
-    }
-
     /// Every pFlow write to the pasteboard uses `prepareForNewContents(with: .currentHostOnly)`
     /// so Universal Clipboard never leaves the Mac.
     @discardableResult

@@ -139,7 +139,7 @@ final class AppState {
                 locale: locale,
                 capture: QueuedFileCapture(next: URL(fileURLWithPath: replayPath)),
                 appleEngine: { ReplayTranscriber.forCurrentFile() },
-                appleLiveEngine: { ReplayTranscriber.forCurrentFile(fast: true) }
+                appleLiveEngine: nil
             )
         } else {
             speechSession = DictationSession(locale: locale)

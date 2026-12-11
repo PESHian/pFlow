@@ -161,7 +161,6 @@ final class ClipboardHold {
         let readField: @MainActor () -> String?
         let onDone: (() -> Void)?
         var remaining: TimeInterval
-        var runID: UUID
         var task: Task<Void, Never>?
     }
 
@@ -237,14 +236,13 @@ final class ClipboardHold {
     }
 
     /// Returns an adopted waiting hold if a take exits before pasting (refused, cancelled, or write failed).
-    /// Only re-arms while pFlow still owns the prior take's temporary pasteboard, with a full wait.
+    /// Only re-arms while pFlow still owns the prior take's temporary pasteboard, keeping its original deadline.
     func releaseWithoutPaste(_ lease: Lease) {
-        guard var prior = lease.adoptedFrom else { return }
+        guard let prior = lease.adoptedFrom else { return }
         guard PasteboardSnapshot.isOwned(pasteboard, change: prior.changeCount, session: prior.sessionID) else {
             prior.onDone?()
             return
         }
-        prior.remaining = Self.waitDuration(for: prior.padded, singleLine: singleLineTimeout, multiLine: multiLineTimeout)
         startPending(prior)
     }
 
@@ -282,7 +280,6 @@ final class ClipboardHold {
             readField: readField,
             onDone: onDone,
             remaining: limit,
-            runID: UUID(),
             task: nil
         )
         startPending(entry)
@@ -290,8 +287,6 @@ final class ClipboardHold {
 
     private func startPending(_ initial: Pending) {
         var entry = initial
-        let runID = UUID()
-        entry.runID = runID
         let sessionID = entry.sessionID
         let changeCount = entry.changeCount
         let beforeRead = entry.beforeRead
@@ -301,10 +296,10 @@ final class ClipboardHold {
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            while let current = self.pending, current.runID == runID, current.remaining > 0 {
+            while let current = self.pending, current.sessionID == sessionID, current.remaining > 0 {
                 guard !Task.isCancelled else { return }
                 guard PasteboardSnapshot.isOwned(self.pasteboard, change: changeCount, session: sessionID) else {
-                    self.clearIfCurrent(runID: runID)
+                    self.clearIfCurrent(sessionID: sessionID)
                     onDone?()
                     return
                 }
@@ -314,13 +309,13 @@ final class ClipboardHold {
                 let step = min(self.pollStep, current.remaining)
                 await self.sleep(step)
                 guard !Task.isCancelled else { return }
-                if var updated = self.pending, updated.runID == runID {
+                if var updated = self.pending, updated.sessionID == sessionID {
                     updated.remaining = max(0, updated.remaining - step)
                     self.pending = updated
                 }
             }
             guard !Task.isCancelled else { return }
-            self.finish(runID: runID)
+            self.finish(sessionID: sessionID)
             onDone?()
         }
         entry.task = task
@@ -331,15 +326,15 @@ final class ClipboardHold {
     func flushNow() {
         guard let active = pending else { return }
         active.task?.cancel()
-        finish(runID: active.runID)
+        finish(sessionID: active.sessionID)
     }
 
-    private func clearIfCurrent(runID: UUID) {
-        if pending?.runID == runID { pending = nil }
+    private func clearIfCurrent(sessionID: String) {
+        if pending?.sessionID == sessionID { pending = nil }
     }
 
-    private func finish(runID: UUID) {
-        guard let active = pending, active.runID == runID else { return }
+    private func finish(sessionID: String) {
+        guard let active = pending, active.sessionID == sessionID else { return }
         pending = nil
         guard PasteboardSnapshot.isOwned(pasteboard, change: active.changeCount, session: active.sessionID) else { return }
         if let saved = active.saved {

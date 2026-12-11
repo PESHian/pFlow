@@ -265,7 +265,7 @@ struct ConsistencySlice2aTests {
         hold.schedulePutBack(saved: lease1.saved, keepCopy: false, unpadded: "Take one.", unpaddedFormatted: nil,
                              padded: "Take one.", changeCount: c1, sessionID: s1, beforeRead: nil, readField: { nil })
         #expect(hold.hasPending)
-        #expect(PasteboardSnapshot.isTemporaryOwned(board))
+        #expect(PasteboardSnapshot.isOwned(board, change: c1, session: s1))
 
         // Take 2 starts while take 1 is still waiting -> adopts original user clipboard instead of "Take one.".
         let adopted = try #require(hold.acquire(keepCopy: false))
@@ -338,7 +338,7 @@ struct ConsistencySlice2aTests {
         // later takes and puts the stranded pasteboard contents back, matching Windows.
         let orphan = TextInjector.pasteItem(text: "Stale paste.", formatted: nil, sessionID: UUID().uuidString, keepCopy: false)!
         _ = PasteboardSnapshot.write([orphan], to: board)
-        #expect(PasteboardSnapshot.isTemporaryOwned(board))
+        #expect(board.types?.contains(PasteboardSnapshot.transientType) == true)
         #expect(!hold.hasPending)
         #expect(await injector.deliver("After restart.") == .pasted, "stale temporary pasteboard never causes refusal 5")
         while hold.hasPending { try await Task.sleep(for: .milliseconds(15)) }
@@ -384,41 +384,69 @@ struct ConsistencySlice2aTests {
         }
         #expect(board.string(forType: .string) == "Meet at noon.", "saved copy returns after failed refusal write")
 
-        // 3. Once writes work again, the next take pastes normally and restores "Meet at noon.".
-        injector.writePasteboard = { PasteboardSnapshot.write($0, to: $1) }
+        // 3. Failed sendPaste() followed by failed unpadded write also restores "Meet at noon." with copyOnly card.
+        var writes = 0
         injector.pasteFactsProvider = { keys, clip in
             DeliveryFacts(keyDownApp: 100, frontApp: 100, keysStillHeld: keys, clipboardUnavailable: clip)
         }
+        injector.sendPaste = { false }
+        injector.writePasteboard = { items, pb in
+            writes += 1
+            if writes == 1 { return PasteboardSnapshot.write(items, to: pb) }
+            pb.prepareForNewContents(with: .currentHostOnly)
+            return nil
+        }
+        let sendAndWriteFail = await injector.deliver("Blocked send.")
+        if case .refused(let decision) = sendAndWriteFail {
+            #expect(decision.refusal == .keysBlocked && decision.card == .copyOnly && !decision.putWordsOnClipboard)
+        } else {
+            Issue.record("expected keysBlocked refusal, got \(sendAndWriteFail)")
+        }
+        #expect(board.string(forType: .string) == "Meet at noon.", "saved copy returns after failed sendPaste and failed unpadded write")
+
+        // 4. Once writes and paste work again, the next take pastes normally and restores "Meet at noon.".
+        injector.sendPaste = { true }
+        injector.writePasteboard = { PasteboardSnapshot.write($0, to: $1) }
         #expect(await injector.deliver("Next take works.") == .pasted)
         while hold.hasPending { try await Task.sleep(for: .milliseconds(15)) }
         #expect(board.string(forType: .string) == "Meet at noon.")
     }
 
-    @Test func restartedPutBackWaitIsFullDurationAndCancelledStepCannotShortenIt() async throws {
-        for (label, text, expectedFloor) in [
-            ("single-line", "One line.", 2.0),
-            ("multi-line", "Line one.\nLine two.", 3.0),
+    @Test func restartedPutBackWaitKeepsOriginalDeadlineWithoutShortening() async throws {
+        // Matches Windows: re-arming keeps take 1's remaining time to its original 2.0 s / 3.0 s deadline
+        // (never resetting to +2.0 s / +3.0 s, and a cancelled sleep step never subtracts 50 ms).
+        for (label, text, preElapsedSteps, expectedRestoredAfter, expectedTotal) in [
+            ("single-line at 1.8 s", "One line.", 36, 0.20, 2.0),
+            ("single-line mid first step", "One line.", 0, 2.00, 2.0),
+            ("multi-line at 2.5 s", "Line one.\nLine two.", 50, 0.50, 3.0),
         ] {
-            let board = NSPasteboard(name: .init("pflow.2a.fullwait.\(label).\(UUID())"))
+            let board = NSPasteboard(name: .init("pflow.2a.deadline.\(label).\(UUID())"))
             defer { board.releaseGlobally() }
             _ = PasteboardSnapshot.writeText("Meet at noon.", to: board)
 
-            var firstStepStarted: CheckedContinuation<Void, Never>?
-            var releaseFirstStep: CheckedContinuation<Void, Never>?
-            var inRestartedRun = false
+            var stepsCompleted = 0
+            var beforeSlept: TimeInterval = 0
             var restartedSlept: TimeInterval = 0
+            var readyToInterrupt: CheckedContinuation<Void, Never>?
+            var releaseCancelledStep: CheckedContinuation<Void, Never>?
+            var inRestartedRun = false
 
             let hold = ClipboardHold(pasteboard: board, singleLineTimeout: 2.0, multiLineTimeout: 3.0, pollStep: 0.05) { step in
                 if !inRestartedRun {
-                    firstStepStarted?.resume()
-                    firstStepStarted = nil
+                    if stepsCompleted < preElapsedSteps {
+                        stepsCompleted += 1
+                        beforeSlept += step
+                        return
+                    }
+                    readyToInterrupt?.resume()
+                    readyToInterrupt = nil
                     await withCheckedContinuation { cont in
-                        releaseFirstStep = cont
+                        releaseCancelledStep = cont
                     }
                     return
                 }
-                if let wakeCancelled = releaseFirstStep {
-                    releaseFirstStep = nil
+                if let wakeCancelled = releaseCancelledStep {
+                    releaseCancelledStep = nil
                     wakeCancelled.resume()
                     await Task.yield()
                 }
@@ -436,8 +464,7 @@ struct ConsistencySlice2aTests {
                 doneCont = nil
             }
 
-            // Wait until take 1 is suspended mid-step, then acquire + releaseWithoutPaste (simulating a refused take 2).
-            await withCheckedContinuation { cont in firstStepStarted = cont }
+            await withCheckedContinuation { cont in readyToInterrupt = cont }
             let lease2 = try #require(hold.acquire(keepCopy: false))
             inRestartedRun = true
 
@@ -446,7 +473,11 @@ struct ConsistencySlice2aTests {
                 hold.releaseWithoutPaste(lease2)
             }
 
-            #expect(restartedSlept >= expectedFloor - 0.0001, "\(label): restarted wait must be full \(expectedFloor)s, got \(restartedSlept)s")
+            let total = beforeSlept + restartedSlept
+            #expect(abs(restartedSlept - expectedRestoredAfter) < 0.001,
+                    "\(label): expected remaining \(expectedRestoredAfter)s, got \(restartedSlept)s")
+            #expect(abs(total - expectedTotal) < 0.001,
+                    "\(label): expected original deadline \(expectedTotal)s, got \(total)s")
             #expect(board.string(forType: .string) == "Meet at noon.")
         }
     }
