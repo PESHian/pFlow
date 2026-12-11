@@ -171,7 +171,8 @@ internal static partial class Program
                 var result = await pipeline.Deliver(new DictationPipeline.Prepared(longSpecial, null, TextProcessing.WordCount(longSpecial)), 4.0, target, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: spacing);
                 bool clipboard = DocsRead() == marker;
                 expectedDoc = expectedDoc + " " + longSpecial;
-                string actual = await DocsSnapshot();
+                // Google Docs Ctrl+A/Ctrl+C appends two CRLF terminators on multi-paragraph docs (one on single-paragraph).
+                string actual = DocsMatch.TrimSingleTerminator(await DocsSnapshot());
                 bool exact = DocsMatch.Exact(actual, expectedDoc, allowSingleSentenceSpace: true);
                 Check("Docs >1,200 chars with \", %, $ and two paragraphs lands once with clipboard restored", result.Status == "Inserted" && result.Prompt == null && exact && clipboard);
                 casesPassed++;

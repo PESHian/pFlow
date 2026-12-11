@@ -114,8 +114,11 @@ internal static partial class Program
         return (process, window, name, html);
     }
 
+    [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
     static void Front(IntPtr window)
     {
+        SwitchToThisWindow(window, true);
         uint foregroundThread = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out _), me = GetCurrentThreadId();
         bool attached = foregroundThread != me && AttachThreadInput(me, foregroundThread, true);
         try { SetForegroundWindow(window); } finally { if (attached) AttachThreadInput(me, foregroundThread, false); }

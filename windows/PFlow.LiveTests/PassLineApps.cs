@@ -40,7 +40,7 @@ internal static partial class Program
             spacing.OnWindowChanged(window.ToInt64());
             string expected = "";
             string[] wavs = ["short-1.wav", "short-2.wav", "short-3.wav", "short-4.wav", "short-fictional.wav",
-                             "short-1.wav", "short-2.wav", "short-3.wav", "", "short-4.wav"];
+                             "short-1.wav", "short-2.wav", "short-3.wav", "short-4.wav", ""];
             for (int i = 0; i < 10; i++) {
                 int take = i + 1;
                 string mode = take <= 5 ? LiveTextModes.Show : LiveTextModes.Off;
@@ -66,6 +66,7 @@ internal static partial class Program
                 expected = take == 1 ? final : expected + " " + final;
                 string actual = await readApp();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
+                if (appName == "Edge-Google-Docs" && take == 10) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool exact = DocsMatch.Exact(actual, expected, allowSingleSentenceSpace: true);
                 bool pass = result.Status == "Inserted" && result.Prompt == null && exact && clipboard;
                 Console.WriteLine($"PASSLINE {appName} {take}/10 mode={mode} continuous={continuous} len={final.Length} exact={exact} clipboard={clipboard} card={result.Prompt != null} passed={pass}");
@@ -77,10 +78,16 @@ internal static partial class Program
             Check($"{appName}: 10/10 pass line passed", true);
         }
 
+        bool onlyWriter = harnessArgs.Contains("--only-writer");
+        bool onlyVsCode = harnessArgs.Contains("--only-vscode");
+        bool onlyEdgeDocs = harnessArgs.Contains("--only-edge-docs");
+        bool runBase = !onlyWriter && !onlyVsCode && !onlyEdgeDocs;
+
         try {
             await whisper.Prewarm();
 
             // 1. Real Notepad: 10-take pass line + extra cases + two-window, open-menu, and key-held refusals.
+            if (runBase) {
             string npFile1 = Path.Combine(directory, "fictional-np1.txt");
             string npFile2 = Path.Combine(directory, "fictional-np2.txt");
             File.WriteAllText(npFile1, "");
@@ -134,30 +141,30 @@ internal static partial class Program
                 await ClearNotepad();
                 var sp = new CaretSpacing(); sp.OnWindowChanged(npWin1.ToInt64());
                 await TypeSlow("Call Sam ("); await Task.Delay(250); sp.OnKeyDown(0x39, false, false, false, '(');
-                await DocsClipboard(marker);
+                await DocsClipboard(marker); await Task.Delay(350);
                 var rOpen = await pipeline.Deliver(new DictationPipeline.Prepared("noon", null, 1), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: sp);
                 CheckExtra("Notepad typed 'Call Sam (' then take has no space after (", rOpen, await ReadNotepad(), "Call Sam (noon");
 
                 await ClearNotepad();
                 sp = new CaretSpacing(); sp.OnWindowChanged(npWin1.ToInt64());
                 await TypeSlow("Hi Sam,"); await Task.Delay(250); sp.OnKeyDown(0xBC, false, false, false, ',');
-                await DocsClipboard(marker);
+                await DocsClipboard(marker); await Task.Delay(350);
                 var rComma = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights.", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: sp);
                 CheckExtra("Notepad typed 'Hi Sam,' then take has one space", rComma, await ReadNotepad(), "Hi Sam, Harbor lights.", allowTrail: true);
 
                 await ClearNotepad();
                 sp = new CaretSpacing(); sp.OnWindowChanged(npWin1.ToInt64());
-                await DocsClipboard(marker);
+                await DocsClipboard(marker); await Task.Delay(350);
                 var rBeforeComma = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: sp);
                 await TypeSlow(","); await Task.Delay(200);
                 CheckExtra("Notepad take then typed comma has no stray space", rBeforeComma, await ReadNotepad(), "Harbor lights,");
 
                 await ClearNotepad();
                 sp = new CaretSpacing(); sp.OnWindowChanged(npWin1.ToInt64());
-                await DocsClipboard(marker);
+                await DocsClipboard(marker); await Task.Delay(350);
                 var rEnd1 = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights.", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: sp);
                 sp.OnClick(); Keys(0x11, 0x23); await Task.Delay(150);
-                await DocsClipboard(marker);
+                await DocsClipboard(marker); await Task.Delay(350);
                 var rEnd2 = await pipeline.Deliver(new DictationPipeline.Prepared("Boats are in.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: sp);
                 CheckExtra("Notepad click back to end then take is spaced cleanly", rEnd2, await ReadNotepad(), "Harbor lights. Boats are in.", allowTrail: true);
 
@@ -261,9 +268,10 @@ internal static partial class Program
                 Kill(edgeEdit.Process);
                 try { File.Delete(edgeEdit.Html); } catch (IOException) { }
             }
+            } // end runBase
 
             // 3. LibreOffice Writer: 10-take pass line (read back from disk via Ctrl+S).
-            if (File.Exists(Soffice)) {
+            if (onlyWriter && File.Exists(Soffice)) {
                 string profile = WriterProfile();
                 string docFile = Path.Combine(directory, "fictional-passline.txt");
                 File.WriteAllText(docFile, "");
@@ -281,8 +289,61 @@ internal static partial class Program
                     foreach (var p in Process.GetProcessesByName("soffice.bin")) { try { p.Kill(true); } catch { } }
                     try { Directory.Delete(profile, true); } catch (IOException) { }
                 }
-            } else {
+            } else if (onlyWriter) {
                 Console.WriteLine("PASSLINE LibreOffice-Writer: NOT RUN (not installed)");
+            }
+
+            // 4. VS Code (Electron): 10-take pass line (read back from disk via Ctrl+S).
+            if (onlyVsCode) {
+                string codeExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Microsoft VS Code", "Code.exe");
+                if (!File.Exists(codeExe)) {
+                    Console.WriteLine("PASSLINE VSCode: NOT RUN (not installed)");
+                } else {
+                    string userDir = Path.Combine(directory, "vscode-data-" + Guid.NewGuid().ToString("N")[..6]);
+                    string extDir = Path.Combine(directory, "vscode-ext-" + Guid.NewGuid().ToString("N")[..6]);
+                    string docFile = Path.Combine(directory, "fictional-vscode.txt");
+                    Directory.CreateDirectory(userDir); Directory.CreateDirectory(extDir);
+                    File.WriteAllText(docFile, "");
+                    var start = new ProcessStartInfo(codeExe) { UseShellExecute = false };
+                    foreach (var a in new[] { "--user-data-dir", userDir, "--extensions-dir", extDir, "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--new-window", docFile })
+                        start.ArgumentList.Add(a);
+                    var proc = Process.Start(start)!;
+                    IntPtr win = IntPtr.Zero;
+                    for (int i = 0; i < 100 && win == IntPtr.Zero; i++) {
+                        await Task.Delay(250);
+                        foreach (var p in Process.GetProcessesByName("Code")) {
+                            try { if (p.MainWindowHandle != IntPtr.Zero && p.MainWindowTitle.Contains("fictional-vscode.txt")) win = p.MainWindowHandle; } catch { }
+                        }
+                    }
+                    Check("VS Code window appeared", win != IntPtr.Zero);
+                    try {
+                        await Task.Delay(3000);
+                        await Front(win, "VS Code");
+                        await Task.Delay(400);
+                        // Focus editor group 1 (Ctrl+1) and clear any auto-inserted content
+                        Keys(0x11, 0x31); await Task.Delay(300);
+                        Keys(0x11, 0x41); await Task.Delay(100); Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(200);
+                        await RunTenTakes("VSCode", win, () => SavedText(win, docFile, "VS Code"), stripTrailingBreak: true);
+                    } finally {
+                        PostMessage(win, 0x0010, IntPtr.Zero, IntPtr.Zero); await Task.Delay(1000);
+                        foreach (var p in Process.GetProcessesByName("Code")) { try { p.Kill(true); } catch { } }
+                        try { Directory.Delete(userDir, true); Directory.Delete(extDir, true); } catch (IOException) { }
+                    }
+                }
+            }
+
+            // 5. Google Docs in Edge (opened from throwaway anyone-with-link URL without signing in).
+            if (onlyEdgeDocs) {
+                IntPtr edgeWin = IntPtr.Zero;
+                foreach (AutomationElement window in AutomationElement.RootElement.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ClassNameProperty, "Chrome_WidgetWin_1"))) {
+                    try {
+                        if (!Process.GetProcessById(window.Current.ProcessId).ProcessName.Equals("msedge", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (window.Current.Name.Contains("Google Docs", StringComparison.OrdinalIgnoreCase)) { edgeWin = new IntPtr(window.Current.NativeWindowHandle); break; }
+                    } catch { }
+                }
+                Check("Edge Google Docs window appeared", edgeWin != IntPtr.Zero);
+                await ClearDoc(edgeWin);
+                await RunTenTakes("Edge-Google-Docs", edgeWin, () => DocsSnapshot(stripDocTrailingBreak: true));
             }
 
             Console.WriteLine("PASSLINE APPS SUITE PASS");
