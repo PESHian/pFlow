@@ -11,6 +11,8 @@ internal static class LiveCursorPipelineChecks
         public bool ZeroCharMarkAck { get; set; }
         public bool AutoAckClear { get; set; } = true;
         public bool ClearLeftover { get; set; }
+        public ulong LastToken { get; private set; }
+        public uint LastClearSeq { get; private set; }
         public List<string> Events { get; } = [];
 
         public event Action<long, TextServiceFocusReport>? FocusReceived;
@@ -34,6 +36,8 @@ internal static class LiveCursorPipelineChecks
 
         public bool SendClear(long connId, ulong token, uint sequence)
         {
+            LastToken = token;
+            LastClearSeq = sequence;
             Events.Add($"clear:{connId}:{sequence}");
             if (AutoAckClear) {
                 var flags = TextServiceAckFlags.Ok | TextServiceAckFlags.Cleared | (ClearLeftover ? TextServiceAckFlags.Leftover : 0);
@@ -41,6 +45,8 @@ internal static class LiveCursorPipelineChecks
             }
             return true;
         }
+
+        public void EmitAck(long connId, TextServiceAck ack) => AckReceived?.Invoke(connId, ack);
 
         public void EmitFocus(long connId, TextServiceFocusReport r) => FocusReceived?.Invoke(connId, r);
         public void EmitTerminated(long connId, TextServiceTerminated t) => TerminatedReceived?.Invoke(connId, t);
@@ -379,6 +385,37 @@ internal static class LiveCursorPipelineChecks
             var rel = await cursor.ClearBeforePasteAsync(CancellationToken.None);
             Check("L5 unconfirmed hook-clear followed by HelperDied refuses composing (Refusal 6) without extra Clear",
                 rel.RefuseComposing && chan.Events.Count(e => e.StartsWith("clear:10:")) == 1);
+        }
+
+        // 15. Late clearLeftover after unconfirmed hook clear logs word-free leftover=1 once, never twice at release
+        {
+            var chan = new FakeLiveChannel { AutoAckClear = false };
+            var logs = new List<string>();
+            using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { }, clearTimeoutMs: 50, log: logs.Add);
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Late leftover words");
+            cursor.OnPersonInputInHook(25);
+            chan.EmitAck(10, new TextServiceAck(chan.LastToken, chan.LastClearSeq, TextServiceAckFlags.Ok | TextServiceAckFlags.Cleared | TextServiceAckFlags.Leftover, 0));
+            Check("late clearLeftover after unconfirmed hook clear immediately logs leftover=1 once",
+                logs.Count(l => l.Contains("live: leftover=1")) == 1);
+
+            var lease = new ClipboardLease();
+            ClipboardLease.NextReady = lease;
+            var target = new InsertionTarget("") {
+                Probes = CleanProbes(),
+                ReadableState = new FieldState(500, 100, "f", "", 0, 0),
+                LogHook = logs.Add
+            };
+            var store = new StateStore(Path.Combine(root, "lc-late-leftover"));
+            var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+            var result = await pipeline.Deliver(new DictationPipeline.Prepared("Final words.", null, 2, TemplateTakeOutcome.None), 2.0, target, IntPtr.Zero, (_, _) => { },
+                CancellationToken.None, spacing: new CaretSpacing(), liveClear: ct => cursor.ClearBeforePasteAsync(ct));
+            Check("release after late clearLeftover delivers once and never logs leftover=1 a second time",
+                result.Status == "Inserted"
+                && lease.Dispatches == 1
+                && chan.Events.Count(e => e.StartsWith("clear:10:")) == 1
+                && logs.Count(l => l.Contains("live: leftover=1")) == 1
+                && !logs.Any(l => l.Contains("Late leftover") || l.Contains("Final")));
         }
 
         Console.WriteLine($"pipeline: {passed} live-cursor pipeline checks PASS");

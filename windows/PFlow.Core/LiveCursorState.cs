@@ -242,9 +242,10 @@ public sealed class LiveCursorState
 
             case LiveCursorEventKind.ClearLeftover:
                 if (!AwaitingReleaseClear) {
+                    bool wasUnconfirmed = UnconfirmedClear;
                     UnconfirmedClear = false;
                     StrandedComposition = false;
-                    return [];
+                    return wasUnconfirmed ? [LiveCursorAction.RecordLeftover] : [];
                 }
                 AwaitingReleaseClear = false;
                 UnconfirmedClear = false;

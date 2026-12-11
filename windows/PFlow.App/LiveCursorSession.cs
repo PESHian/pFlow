@@ -31,6 +31,7 @@ internal sealed class LiveCursorSession : IDisposable
     uint maxConfirmedChars;
     bool usingCursor;
     bool anyClearConfirmed;
+    bool leftoverLogged;
     bool hookClearInProgress;
     HookClearOutcome hookClearResult;
     bool disposed;
@@ -86,6 +87,7 @@ internal sealed class LiveCursorSession : IDisposable
             confirmedShownUpdates = 0;
             maxConfirmedChars = 0;
             anyClearConfirmed = false;
+            leftoverLogged = false;
             hookClearInProgress = false;
             hookClearResult = HookClearOutcome.None;
             markEmptyBySeq.Clear();
@@ -197,7 +199,8 @@ internal sealed class LiveCursorSession : IDisposable
                             HookClearOutcome.Leftover => LiveCursorEvent.UserKeyOrClickLeftover(),
                             _ => LiveCursorEvent.UserKeyOrClickUnconfirmed()
                         };
-                        state.Handle(ev);
+                        var actions = state.Handle(ev);
+                        if (actions.Contains(LiveCursorAction.RecordLeftover)) RecordLeftoverLocked();
                     }
                 }
                 waiter.Dispose();
@@ -220,7 +223,7 @@ internal sealed class LiveCursorSession : IDisposable
             var actions = state.Handle(LiveCursorEvent.ReleaseReady());
             StopAckTimerLocked();
             if (!actions.Contains(LiveCursorAction.ClearAndWait))
-                return new LiveReleaseClear(actions.Contains(LiveCursorAction.RefuseComposing), tracker.LeftoverReported, anyClearConfirmed, updatesSent, confirmedShownUpdates);
+                return new LiveReleaseClear(actions.Contains(LiveCursorAction.RefuseComposing), TakeReleaseLeftoverLocked(), anyClearConfirmed, updatesSent, confirmedShownUpdates);
 
             connId = targetConnectionId;
             token = takeToken;
@@ -247,11 +250,11 @@ internal sealed class LiveCursorSession : IDisposable
                 anyClearConfirmed = true;
                 if (tracker.LeftoverReported) state.Handle(LiveCursorEvent.ClearLeftover());
                 else state.Handle(LiveCursorEvent.ClearConfirmed());
-                return new LiveReleaseClear(false, tracker.LeftoverReported, true, updatesSent, confirmedShownUpdates);
+                return new LiveReleaseClear(false, TakeReleaseLeftoverLocked(), true, updatesSent, confirmedShownUpdates);
             }
             var actions = state.Handle(LiveCursorEvent.ClearTimeout());
             bool refuse = actions.Contains(LiveCursorAction.RefuseComposing);
-            return new LiveReleaseClear(refuse, tracker.LeftoverReported, anyClearConfirmed && !refuse, updatesSent, confirmedShownUpdates);
+            return new LiveReleaseClear(refuse, TakeReleaseLeftoverLocked(), anyClearConfirmed && !refuse, updatesSent, confirmedShownUpdates);
         }
     }
 
@@ -364,8 +367,8 @@ internal sealed class LiveCursorSession : IDisposable
                     return;
                 }
                 if (!state.AwaitingReleaseClear) {
-                    if (ack.Leftover) state.Handle(LiveCursorEvent.LeftoverReported());
-                    else state.Handle(LiveCursorEvent.ClearConfirmed());
+                    var clearActions = ack.Leftover ? state.Handle(LiveCursorEvent.ClearLeftover()) : state.Handle(LiveCursorEvent.ClearConfirmed());
+                    if (clearActions.Contains(LiveCursorAction.RecordLeftover)) RecordLeftoverLocked();
                 }
                 hookClearWait?.Set();
                 releaseClearWait?.TrySetResult(true);
@@ -416,14 +419,15 @@ internal sealed class LiveCursorSession : IDisposable
                 return;
             }
             if (hookClearWait != null) {
-                if (term.Leftover) state.Handle(LiveCursorEvent.LeftoverReported());
-                else state.Handle(LiveCursorEvent.ClearConfirmed());
+                var waitActions = term.Leftover ? state.Handle(LiveCursorEvent.ClearLeftover()) : state.Handle(LiveCursorEvent.ClearConfirmed());
+                if (waitActions.Contains(LiveCursorAction.RecordLeftover)) RecordLeftoverLocked();
                 hookClearWait.Set();
                 return;
             }
             var actions = term.Leftover
-                ? state.Handle(LiveCursorEvent.LeftoverReported())
+                ? state.Handle(state.Phase == LiveCursorPhase.Stopped ? LiveCursorEvent.ClearLeftover() : LiveCursorEvent.LeftoverReported())
                 : state.Handle(LiveCursorEvent.AppEndedComposition(clearConfirmed: true));
+            if (actions.Contains(LiveCursorAction.RecordLeftover)) RecordLeftoverLocked();
             StopAckTimerLocked();
             showBackup = actions.Contains(LiveCursorAction.ShowPreview);
             snapshot = lastText;
@@ -475,6 +479,20 @@ internal sealed class LiveCursorSession : IDisposable
             onShowPreview();
             if (!string.IsNullOrEmpty(snapshot)) onUpdatePreview(snapshot);
         }
+    }
+
+    void RecordLeftoverLocked()
+    {
+        if (leftoverLogged || log == null) return;
+        leftoverLogged = true;
+        log("live: leftover=1");
+    }
+
+    bool TakeReleaseLeftoverLocked()
+    {
+        if (!tracker.LeftoverReported || leftoverLogged) return false;
+        leftoverLogged = true;
+        return true;
     }
 
     bool TakeMarkEmptyLocked(uint seq)
