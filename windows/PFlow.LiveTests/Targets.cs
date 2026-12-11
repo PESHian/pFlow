@@ -235,13 +235,13 @@ internal static partial class Program
     sealed class RefusedTarget(string status, DeliveryCard card) : IInsertionTarget
     {
         public bool CanInsert => true; public string ApplicationName => "Fictional"; public string ApplicationId => "fictional";
-        public Task<DeliveryResult> DeliverTake(string text, IntPtr owner, bool keep, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null) =>
+        public Task<DeliveryResult> DeliverTake(string text, IntPtr owner, bool keep, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null, Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = null) =>
             Task.FromResult(new DeliveryResult(false, status, card));
     }
     sealed class InsertingTarget : IInsertionTarget
     {
         public bool CanInsert => true; public string ApplicationName => "Fictional"; public string ApplicationId => "fictional";
-        public Task<DeliveryResult> DeliverTake(string text, IntPtr owner, bool keep, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null) =>
+        public Task<DeliveryResult> DeliverTake(string text, IntPtr owner, bool keep, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null, Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = null) =>
             Task.FromResult(new DeliveryResult(true, "Inserted"));
     }
 }

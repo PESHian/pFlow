@@ -9,7 +9,7 @@ internal interface IInsertionTarget
     bool CanInsert { get; }
     string ApplicationName { get; }
     string ApplicationId { get; }
-    Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null);
+    Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null, Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = null);
 }
 
 internal sealed partial class InsertionTarget : IInsertionTarget
@@ -28,9 +28,26 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     public bool CanInsert => true;
     public string ApplicationName { get; }
     public string ApplicationId { get; }
+    internal IntPtr Foreground => foreground;
+    internal uint ProcessId => processId;
     internal string TypingNote { get; }
     internal string Kind { get; }
     internal string LogName => PrivateLog.AppLabel(ApplicationName);
+
+    /// Key-down eligibility check for live words at the cursor (rule L2):
+    /// refuses terminals/remote, elevated windows, and active IME compositions.
+    internal (bool StartChecksPassed, bool ImeComposing) CheckLiveCursorStart()
+    {
+        IntPtr ctrl = SafeRead(() => WindowCheck.FocusedControl(foreground), IntPtr.Zero);
+        string? noType = SafeRead(() => NoTypePlaces.Refusal(
+            WindowCheck.ClassName(foreground),
+            WindowCheck.ClassName(ctrl),
+            ApplicationName,
+            null), null);
+        bool elevated = SafeRead(() => WindowCheck.TargetAboveUs(processId), false);
+        bool imeComposing = SafeRead(() => InputComposition.InProgress(ctrl) != null, false);
+        return (string.IsNullOrEmpty(noType) && !elevated, imeComposing);
+    }
 
     InsertionTarget(IntPtr front, uint pid, AutomationElement? focused)
     {

@@ -420,7 +420,7 @@ internal static class DeliveryChecks
 namespace PFlow.Windows {
     internal interface IInsertionTarget {
         bool CanInsert { get; } string ApplicationName { get; } string ApplicationId { get; }
-        Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null);
+        Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null, Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = null);
     }
 
     internal sealed partial class InsertionTarget(string initial) : IInsertionTarget {
@@ -445,7 +445,8 @@ namespace PFlow.Windows {
         IntPtr PasteTargetWindow() => IntPtr.Zero;
         Task WaitAfterPaste(IntPtr app, Action<bool> setBusy) { setBusy(BusyApp); return Task.CompletedTask; }
         static bool Answers(IntPtr app, uint ms) => true;
-        void Log(string message) { }
+        internal Action<string>? LogHook;
+        void Log(string message) { LogHook?.Invoke(message); }
     }
 
     internal sealed class ClipboardLease : IDisposable {

@@ -21,7 +21,7 @@ internal sealed record PasteProbes(
 // Kept separate so portable fixtures run the production delivery decision and paste path.
 internal sealed partial class InsertionTarget
 {
-    internal DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable)
+    internal DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable, bool forceComposing = false)
     {
         var p = Probes;
         IntPtr front = p.GetForegroundWindow();
@@ -37,7 +37,7 @@ internal sealed partial class InsertionTarget
             p.ProcessName(frontPid),
             SafeRead<string?>(() => p.FocusedClassName(focused), null)), null);
         bool elevated = p.TargetAboveUs(frontPid);
-        bool composing = SafeRead(() => p.IsComposing(ctrl), false);
+        bool composing = forceComposing || SafeRead(() => p.IsComposing(ctrl), false);
         bool menuOpen = SafeRead(() => p.MenuOpen(front), false);
         bool? editable = SafeRead(() => p.ReadEditable(ctrl, focused), null);
         return new DeliveryFacts(
@@ -62,12 +62,18 @@ internal sealed partial class InsertionTarget
         catch (Exception error) when (error is not OperationCanceledException) { return fallback; }
     }
 
-    public async Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null)
+    public async Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null, Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = null)
     {
         cancel.ThrowIfCancellationRequested();
         bool keysStillHeld = await WaitForKeysUp(triggerKeyDown, cancel);
+        bool forceComposing = false;
+        if (liveClear != null) {
+            var cleared = await liveClear(cancel);
+            if (cleared.Leftover) Log("live: leftover=1");
+            forceComposing = cleared.RefuseComposing;
+        }
         var lease = TryTakeLease(clipboardOwner, keepClipboard);
-        var facts = ReadPasteFacts(keysStillHeld, clipboardUnavailable: lease == null);
+        var facts = ReadPasteFacts(keysStillHeld, clipboardUnavailable: lease == null, forceComposing: forceComposing);
         var decision = Delivery.Decide(facts);
         if (!decision.ShouldSend) {
             lease?.Dispose();

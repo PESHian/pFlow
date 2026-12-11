@@ -12,7 +12,7 @@ internal static partial class Program
         public string ApplicationName => "FictionalEditor";
         public string ApplicationId => "FictionalEditor";
         public DeliveryResult Outcome = new(true, "Inserted");
-        public Task<DeliveryResult> DeliverTake(string text, IntPtr owner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null)
+        public Task<DeliveryResult> DeliverTake(string text, IntPtr owner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null, Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = null)
         {
             Inserted.Add(text);
             return Task.FromResult(Outcome);

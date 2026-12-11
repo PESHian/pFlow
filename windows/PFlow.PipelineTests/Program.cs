@@ -4,7 +4,7 @@ using PFlow.Windows;
 
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());
 try {
-    if (args.Contains("--delivery-only")) { await DeliveryChecks.Run(root); return; }
+    if (args.Contains("--delivery-only")) { await DeliveryChecks.Run(root); await LiveCursorPipelineChecks.Run(root); return; }
     foreach (bool primary in new[] { true, false }) {
         var store = new StateStore(Path.Combine(root, primary.ToString()));
         store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
@@ -44,6 +44,7 @@ try {
         catch (OperationCanceledException) { }
     }
     await DeliveryChecks.Run(root);
+    await LiveCursorPipelineChecks.Run(root);
     int routingChecks = 0;
     foreach (bool updated in new[] { false, true }) {
         var store = new StateStore(Path.Combine(root, "ordinary-" + updated));

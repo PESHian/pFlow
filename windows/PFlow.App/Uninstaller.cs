@@ -56,6 +56,7 @@ internal static class Uninstaller
                 if (!quiet) MessageBox.Show(why, Title, MessageBoxButton.OK, MessageBoxImage.Warning); else Console.Error.WriteLine(why);
                 return 1;
             }
+            TextServiceRegistration.UnregisterElevated();
             foreach (string link in new[] { Path.Combine(Roaming, "Microsoft", "Windows", "Start Menu", "Programs", Identity.Shortcut), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), Identity.Shortcut) })
                 if (File.Exists(link)) File.Delete(link);
             using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true)) run?.DeleteValue(Identity.RunValue, false);

@@ -17,7 +17,7 @@ public static class LiveTextModes
     public static bool ShowsPreview(string? value) => Resolve(value) != Off;
 
     public static string Note(string? value) => Resolve(value) switch {
-        Show => "Shows your words in pFlow's preview while you talk, and pastes the finished text when you stop.",
+        Show => "Shows your words at the cursor while you talk, or in pFlow's preview when an app does not allow it, and pastes the finished text when you stop.",
         _ => "Words appear in your app after you stop talking."
     };
 }

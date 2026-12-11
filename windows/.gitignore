@@ -2,6 +2,7 @@
 **/obj/
 engine/
 text-engine/
+text-service/
 dist/
 *.zip
 *.wav

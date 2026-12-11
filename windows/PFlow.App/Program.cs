@@ -14,6 +14,9 @@ internal sealed partial class Program : Application
     // The "couldn't type this" card and the start notice share one card.
     PromptCard prompt = null!;
     LiveRecognizer? live;
+    TextServiceHost textService = null!;
+    LiveCursorSession? liveCursor;
+    bool previewBackupActive;
     readonly LiveTranscriptReconciler transcript = new();
     readonly CaretSpacing caretSpacing = new();
     readonly TemplateNoticeGate templateNotice = new();
@@ -46,6 +49,9 @@ internal sealed partial class Program : Application
         // Children inherit this mode: a missing optional GPU DLL must never open a Windows error box.
         NativeErrorDialogs.Suppress();
         if (InstalledCopies.RunsFromPackage(Environment.ProcessPath ?? "")) { MessageBox.Show("Install pFlow first: double-click pFlow Setup.", "pFlow by Pesh"); return 0; }
+        int regIndex = Array.IndexOf(args, TextServiceRegistration.RegisterSwitch);
+        if (regIndex >= 0) return TextServiceRegistration.RunRegisterInProcess(regIndex + 1 < args.Length ? args[regIndex + 1] : TextServiceRegistration.PayloadDllPath());
+        if (args.Contains(TextServiceRegistration.UnregisterSwitch)) return TextServiceRegistration.RunUnregisterInProcess();
         if (args.Contains(UninstallEntry.UninstallSwitch)) return Uninstaller.Run(args.Contains("--quiet"));
         var app = new Program();
         // An older copy left by an install elsewhere gives way; a copy of this version or newer stays,
@@ -89,7 +95,13 @@ internal sealed partial class Program : Application
             if (store.Preferences.FitActivationKey(KeyboardLayouts.HasAltGr()))
                 try { store.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             keyboard = new KeyboardHook(OnTrigger, store.Preferences.ActivationKey) { Enabled = store.Preferences.Enabled };
-            spacingWatch = new SpacingWatch((vk, ctrl, alt, win, typed) => caretSpacing.OnKeyDown(vk, ctrl, alt, win, typed), () => caretSpacing.OnClick(), keyboard.IsActivationKey);
+            textService = new TextServiceHost();
+            textService.Start();
+            spacingWatch = new SpacingWatch(
+                (vk, ctrl, alt, win, typed) => caretSpacing.OnKeyDown(vk, ctrl, alt, win, typed),
+                () => caretSpacing.OnClick(),
+                keyboard.IsActivationKey,
+                () => Volatile.Read(ref liveCursor)?.OnPersonInputInHook(150));
             foreach (var floating in new Window[] { capsule, preview, prompt }) floating.SourceInitialized += (sender, _) => {
                 var w = (Window)sender!;
                 IntPtr h = new WindowInteropHelper(w).Handle;
@@ -177,7 +189,7 @@ internal sealed partial class Program : Application
     void UpdatePreview()
     {
         if (preview == null) return;
-        if (live == null || !LiveTextModes.ShowsPreview(takeMode) || phase is not (Phase.Recording or Phase.Continuous or Phase.Processing or Phase.Inserting)) {
+        if (live == null || !previewBackupActive || !LiveTextModes.ShowsPreview(takeMode) || phase is not (Phase.Recording or Phase.Continuous or Phase.Processing or Phase.Inserting)) {
             preview.Clear();
             return;
         }
@@ -192,18 +204,23 @@ internal sealed partial class Program : Application
         bool changed = transcript.Apply(update);
         if (transcript.LastSequence == accepted) return;
         if (firstLiveAt == 0 && update.Text.Length > 0) firstLiveAt = Environment.TickCount64;
-        if (changed) preview.ShowText(transcript.Text);
+        if (changed) {
+            if (Volatile.Read(ref liveCursor) is { } cursor) cursor.ApplyUpdate(transcript.Text);
+            else if (previewBackupActive) preview.ShowText(transcript.Text);
+        }
         Diagnostics.Recorder.Detail("live.update", new DiagField("seq", update.Sequence), new DiagField("changed", changed), new DiagField("words", DiagnosticRecorder.Words(transcript.Text)));
     }
     void LiveStopped(LiveRecognizer owner)
     {
         if (!ReferenceEquals(live, owner)) return;
-        preview.SetNote("Live words stopped");
+        if (previewBackupActive) preview.SetNote("Live words stopped");
         InsertionLog.Record("live: Live words stopped");
     }
     void EndLive()
     {
-        var ending = live; live = null; transcript.Cancel(); preview.Clear();
+        var ending = live; live = null; transcript.Cancel(); previewBackupActive = false; preview.Clear();
+        var endingCursor = Interlocked.Exchange(ref liveCursor, null);
+        if (endingCursor != null) { endingCursor.CancelTake(); endingCursor.Dispose(); }
         if (ending != null) _ = ending.Stop();
     }
     void Cue(bool start)
@@ -264,10 +281,50 @@ internal sealed partial class Program : Application
                     update => Dispatcher.InvokeAsync(() => ShowLive(recognizer, update)), () => Dispatcher.InvokeAsync(() => LiveStopped(recognizer)),
                     vocabulary: store.Preferences.RecognitionTerms, liveEnabled: LiveTextModes.ShowsPreview(mode), takeCancel: session.Token);
                 live = recognizer; transcript.Begin(recognizer.SessionName);
-                if (LiveTextModes.ShowsPreview(mode)) {
-                    preview.Begin();
-                    preview.SetNote(target.TypingNote);
-                }
+                bool liveOn = LiveTextModes.ShowsPreview(mode);
+                var (startOk, imeComp) = target.CheckLiveCursorStart();
+                bool serviceReg = textService.IsRegistered;
+                TextServiceFocusReport? focusReport = liveOn && serviceReg
+                    ? textService.QueryFocus(target.ProcessId, target.Foreground.ToInt64(), waitMs: 60)
+                    : null;
+                var cursorFacts = new LiveCursorStartFacts(
+                    LiveEnabled: liveOn,
+                    ServiceRegistered: serviceReg,
+                    HasFocusReport: focusReport != null,
+                    FrontWindow: target.Foreground.ToInt64(),
+                    FrontPid: target.ProcessId,
+                    FocusWindow: focusReport?.WindowHandle ?? 0,
+                    FocusPid: focusReport?.ProcessId ?? 0,
+                    CanCompose: focusReport?.CanCompose ?? false,
+                    IsPassword: focusReport?.IsPassword ?? false,
+                    HasSelection: focusReport?.HasSelection ?? false,
+                    OtherComposing: focusReport?.OtherComposing ?? false,
+                    ReadOnly: focusReport?.ReadOnly ?? false,
+                    StartChecksPassed: startOk,
+                    ImeComposing: imeComp);
+                previewBackupActive = false;
+                var takeTarget = target;
+                var cursorSession = new LiveCursorSession(
+                    textService,
+                    onShowPreview: () => Dispatcher.InvokeAsync(() => {
+                        if (!ReferenceEquals(live, recognizer)) return;
+                        if (!previewBackupActive) {
+                            previewBackupActive = true;
+                            preview.Begin();
+                            preview.SetNote(takeTarget.TypingNote);
+                        }
+                        UpdatePreview();
+                    }),
+                    onUpdatePreview: words => Dispatcher.InvokeAsync(() => {
+                        if (ReferenceEquals(live, recognizer) && previewBackupActive) preview.ShowText(words);
+                    }),
+                    onHidePreview: () => Dispatcher.InvokeAsync(() => {
+                        if (ReferenceEquals(live, recognizer)) { previewBackupActive = false; preview.Clear(); }
+                    }));
+                var oldCursor = Interlocked.Exchange(ref liveCursor, cursorSession);
+                oldCursor?.Dispose();
+                bool atCursor = cursorSession.BeginTake(cursorFacts);
+                if (liveOn) InsertionLog.Record("live: start=" + (atCursor ? "cursor" : "preview") + " reg=" + (serviceReg ? 1 : 0) + " focus=" + (focusReport != null ? 1 : 0));
                 listening.Keep(Path.Combine(sessionDirectory, "audio.wav"), live.Append);
                 recorder = listening; listening = null;
                 live.Start();
@@ -328,7 +385,7 @@ internal sealed partial class Program : Application
     {
         if (recorder == null || target == null || session == null) return;
         var active = recorder; recorder = null; var originalTarget = target; var cancellation = session; string folder = sessionDirectory!; long owner = sessionId;
-        var takeLive = live; string? liveWords = null;
+        var takeLive = live; var takeCursor = Volatile.Read(ref liveCursor); string? liveWords = null;
         double seconds = 0; bool processing = false, tooShort = false; long pressed = takePressed;
         var timing = new Dictionary<string, double> { ["releaseDelayMs"] = elapsed.Elapsed.TotalMilliseconds,
             ["microphoneOpenMs"] = microphoneOpenMs, ["captureMs"] = captureMs, ["holdMs"] = stopped - pressed };
@@ -352,7 +409,10 @@ internal sealed partial class Program : Application
             processing = true; var pipeline = new DictationPipeline(store, whisper, textModel, templateNotice) { Timing = (name, ms) => timing[name] = ms };
             var result = await pipeline.Run(path, seconds, originalTarget, folder, capsule.Handle, Set, cancellation.Token, liveWords,
                 caretSpacing, () => keyboard.IsActivationKeyDown,
-                takeLive == null ? null : token => takeLive.FinishedText((long)Math.Round(seconds * 16000), token));
+                takeLive == null ? null : token => takeLive.FinishedText((long)Math.Round(seconds * 16000), token),
+                takeCursor == null ? null : token => takeCursor.ClearBeforePasteAsync(token));
+            if (takeCursor != null && LiveTextModes.ShowsPreview(takeMode))
+                InsertionLog.Record("live: end=" + (takeCursor.UsingCursor ? "cursor" : "preview") + " updates=" + takeCursor.UpdatesSent + " leftover=" + (takeCursor.LeftoverReported ? 1 : 0));
             InsertionLog.Record("take done: " + seconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, status=" + result.Status);
             outcome = result.Status;
             if (result.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, capsule.Handle, offer.Card);
@@ -424,7 +484,7 @@ internal sealed partial class Program : Application
         if (phase == Phase.Inserting || ClipboardLease.Waiting) { Notify("pFlow is restoring your clipboard. Quit when insertion ends."); return; }
         quitting = true; Cancel();
         while (operations.Busy) await Task.Delay(25);
-        await whisper.DisposeAsync(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close(); Shutdown();
+        await whisper.DisposeAsync(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close(); Shutdown();
     }
-    protected override void OnExit(ExitEventArgs e) { whisper?.Abort(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
+    protected override void OnExit(ExitEventArgs e) { whisper?.Abort(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
 }

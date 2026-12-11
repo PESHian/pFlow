@@ -94,7 +94,7 @@ for architecture, machine in machines.items():
     source = args.artifacts / 'payloads' / ('win-' + architecture)
     dest = stage / 'payloads' / source.name
     shutil.copytree(source, dest)
-    required = ['pFlow.exe', 'engine/whisper-cli.exe', 'engine/pflow-whisper.exe']
+    required = ['pFlow.exe', 'engine/whisper-cli.exe', 'engine/pflow-whisper.exe', 'text-service/pFlowTextService.dll']
     if architecture == 'x64':
         required.extend(['engine/pflow-whisper-avx.exe', 'engine/pflow-whisper-avx2.exe', 'engine/pflow-whisper-vulkan.exe'])  # chosen at run time on processors with AVX2 (SpeechEngine.Choose)
     for name in required:
@@ -131,7 +131,7 @@ for architecture, machine in machines.items():
         companion.unlink()
     if architecture == 'x86':
         assert not (dest / 'text-engine').exists()
-    for directory in ('engine', 'text-engine', 'parakeet-engine'):
+    for directory in ('engine', 'text-engine', 'parakeet-engine', 'text-service'):
         folder = dest / directory
         if not folder.exists():
             continue

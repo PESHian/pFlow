@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Security.Cryptography;
+using Microsoft.Win32;
 using PFlow.Core;
 
 namespace PFlow.Setup;
@@ -33,6 +35,8 @@ internal static class Program
             RunInstall(temp, desktop);
             string installed = Path.Combine(AppIdentity.Release.InstallRoot(local)!, AppIdentity.Release.Executable);
             if (!File.Exists(installed)) throw new InvalidOperationException("The install finished without pFlow.exe in place.");
+            window.Say("Setting up live words at the cursor…");
+            TryRegisterTextService(installed);
             // The first start after Setup opens Settings, so the person sees pFlow is there and how it works.
             if (launch) Process.Start(new ProcessStartInfo(installed, "--settings") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(installed) });
             window.Hide();
@@ -98,6 +102,43 @@ internal static class Program
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             entry.ExtractToFile(target, true);
             done += entry.Length; window.Fraction(total == 0 ? 1 : (double)done / total);
+        }
+    }
+
+    /// Registers pFlow's speech-category TSF DLL machine-wide with one admin prompt when needed.
+    /// Declining or failing leaves pFlow working cleanly with its backup preview.
+    static void TryRegisterTextService(string installedExe)
+    {
+        try {
+            string dll = Path.Combine(Path.GetDirectoryName(installedExe)!, "text-service", "pFlowTextService.dll");
+            if (!File.Exists(dll)) return;
+            using var stream = File.OpenRead(dll);
+            string sha = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+            bool needs = true;
+            try {
+                using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,
+                    Environment.Is64BitOperatingSystem ? RegistryView.Registry64 : RegistryView.Registry32);
+                using var clsid = hklm.OpenSubKey(TextServiceInstallPolicy.ClsidSubKey);
+                using var inproc = hklm.OpenSubKey(TextServiceInstallPolicy.InprocSubKey);
+                using var tip = hklm.OpenSubKey(TextServiceInstallPolicy.CtfTipSubKey);
+                string? regPath = inproc?.GetValue(null) as string;
+                string? regSha = clsid?.GetValue("Sha256") as string;
+                needs = TextServiceInstallPolicy.NeedsRegistration(
+                    tip != null && !string.IsNullOrWhiteSpace(regPath),
+                    regPath,
+                    !string.IsNullOrWhiteSpace(regPath) && File.Exists(regPath),
+                    regSha,
+                    sha);
+            } catch { needs = true; }
+            if (!needs) return;
+            using var proc = Process.Start(new ProcessStartInfo(installedExe, $"--register-text-service \"{dll}\"") {
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+            proc?.WaitForExit(30000);
+        } catch {
+            // UAC declined or failed: pFlow still runs with backup preview and Settings shows the setup button.
         }
     }
 

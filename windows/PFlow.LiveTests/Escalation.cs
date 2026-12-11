@@ -22,7 +22,7 @@ internal static partial class Program
         public bool CanInsert => true;
         public string ApplicationName => "Fictional target";
         public string ApplicationId => "fictional-target";
-        public Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null) { Inserted.Add(text); return Task.FromResult(new DeliveryResult(true, "Inserted")); }
+        public Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null, Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = null) { Inserted.Add(text); return Task.FromResult(new DeliveryResult(true, "Inserted")); }
     }
 
     /// --final-priority: live windows that outlive their limit are canceled and

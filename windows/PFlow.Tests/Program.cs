@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 
 KeepMoveChecks.Run();
 DeliverySpacingChecks.Run();
+LiveCursorChecks.Run();
 SettingsChecks.Run();
 ListenerDefaultChecks.Run();
 if (args.Contains("--w043-only")) { Windows043Checks.Run(); await ParakeetDownloadChecks.Run(); return; }

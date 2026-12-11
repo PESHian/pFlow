@@ -6,6 +6,7 @@ internal sealed class SpacingWatch : IDisposable
     const uint ToUnicodeDoNotChangeState = 0x4u;
     readonly Action<uint, bool, bool, bool, char?> onKey;
     readonly Action onClick;
+    readonly Action? onBeforePersonInput;
     readonly Func<Native.HookKey, bool>? activationKey;
     readonly Native.HookProc keyboardCallback, mouseCallback;
     readonly ManualResetEventSlim ready = new();
@@ -14,11 +15,12 @@ internal sealed class SpacingWatch : IDisposable
     uint threadId;
     volatile bool ended;
 
-    internal SpacingWatch(Action<uint, bool, bool, bool, char?> onKey, Action onClick, Func<Native.HookKey, bool>? activationKey = null)
+    internal SpacingWatch(Action<uint, bool, bool, bool, char?> onKey, Action onClick, Func<Native.HookKey, bool>? activationKey = null, Action? onBeforePersonInput = null)
     {
         this.onKey = onKey;
         this.onClick = onClick;
         this.activationKey = activationKey;
+        this.onBeforePersonInput = onBeforePersonInput;
         keyboardCallback = OnKey;
         mouseCallback = OnMouse;
     }
@@ -66,6 +68,7 @@ internal sealed class SpacingWatch : IDisposable
             bool own = key.Extra == Native.OwnInputTag;
             bool activation = activationKey?.Invoke(key) == true;
             if (PersonInput.Counts((int)wp.ToInt64(), own, activation)) {
+                onBeforePersonInput?.Invoke();
                 bool ctrl = Down(0xA2) || Down(0xA3) || Down(0x11);
                 bool alt = Down(0xA4) || Down(0xA5) || Down(0x12);
                 bool win = Down(0x5B) || Down(0x5C);
@@ -95,7 +98,10 @@ internal sealed class SpacingWatch : IDisposable
     {
         if (code >= 0 && PersonInput.Counts((int)wp.ToInt64(), false, false)) {
             var info = Marshal.PtrToStructure<HookMouse>(lp);
-            if (!InOwnWindow(info.X, info.Y)) onClick();
+            if (!InOwnWindow(info.X, info.Y)) {
+                onBeforePersonInput?.Invoke();
+                onClick();
+            }
         }
         return Native.CallNextHookEx(mouse, code, wp, lp);
     }
