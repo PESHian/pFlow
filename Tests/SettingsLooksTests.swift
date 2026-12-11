@@ -45,7 +45,7 @@ struct SettingsLooksTests {
     @Test func switchesShowOnAndOffApartInAWindowThatIsNotInFront() throws {
         for (look, name) in Self.looks {
             func row(_ on: Bool) -> some View {
-                SettingsToggleRow(title: "Sound feedback", subtitle: "Play a cue.", isOn: .constant(on))
+                SettingsToggleRow(title: "Start and stop sounds", subtitle: "Play a cue.", isOn: .constant(on))
             }
             let on = greenPixels(try render(row(true), width: 420, look: name))
             let off = greenPixels(try render(row(false), width: 420, look: name))
@@ -182,7 +182,7 @@ struct SettingsLooksTests {
         for (look, name) in Self.looks {
             for width in [CGFloat(420), 760] {
                 for mode in LiveTextMode.allCases {
-                    let model = SettingsLayoutTests.fixture(mode: mode, engine: mode == .typeInApp ? .whisper : .apple)
+                    let model = SettingsLayoutTests.fixture(mode: mode, engine: mode == .showWords ? .whisper : .apple)
                     let content = SettingsContent(model: model).padding(Theme.pageInset).background(PeshBackdrop())
                     let rep = try render(content, width: width, look: name)
                     try rep.representation(using: .png, properties: [:])?

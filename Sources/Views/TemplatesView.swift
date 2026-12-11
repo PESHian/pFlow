@@ -4,13 +4,16 @@ struct TemplatesView: View {
     @Environment(AppState.self) private var app
     var onBack: () -> Void
 
-    var body: some View { TemplatesPage(store: app.templates, aboutYou: app.aboutYou, onBack: onBack) }
+    var body: some View {
+        TemplatesPage(store: app.templates, aboutYou: app.aboutYou, model: app.textModelAvailability, onBack: onBack)
+    }
 }
 
 /// The Templates screen for a store (the app's, or a scratch one when its pictures are drawn).
 struct TemplatesPage: View {
     let store: TemplateStore
     let aboutYou: AboutYouStore
+    var model: TextModelAvailability = TextModelAvailability(supported: true, filesPresent: true, enabled: true)
     var onBack: () -> Void
     @State private var editing: DictationTemplate?
     @State private var editingAboutYou = false
@@ -28,6 +31,8 @@ struct TemplatesPage: View {
                 PageHeader(title: "Templates", onBack: onBack)
                 ScrollView {
                     VStack(alignment: .leading, spacing: Theme.cardInset) {
+                        Text("In use: \(store.active?.name ?? "Plain dictation")")
+                            .font(.system(size: 12, weight: .semibold))
                         Text("Choose how your next dictations are formatted. The selected template stays active until you change it.")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
                         VoiceTip(example: store.templates.lazy
@@ -37,12 +42,20 @@ struct TemplatesPage: View {
                             Label("Plain dictation", systemImage: store.active == nil ? "checkmark.circle.fill" : "circle")
                         }.buttonStyle(.plain)
                         ForEach(store.templates) { template in
+                            let choosable = TemplateAvailability.canChoose(template, model: model)
+                            let reason = TemplateAvailability.unavailableReason(template, model: model)
                             Card {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack {
-                                        Button { store.activeID = template.id } label: {
+                                        Button {
+                                            guard choosable else { return }
+                                            store.activeID = template.id
+                                        } label: {
                                             Label(template.name, systemImage: store.activeID == template.id ? "checkmark.circle.fill" : "circle")
-                                        }.buttonStyle(.plain)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(!choosable)
+                                        .opacity(choosable ? 1 : 0.45)
                                         // Two templates a take cannot tell apart: saying it picks neither.
                                         let said = SpokenTemplateCommand.phrase(for: template, among: store.templates)
                                         Text(said.map(TemplateEditor.say) ?? TemplateEditor.sameWords)
@@ -52,6 +65,11 @@ struct TemplatesPage: View {
                                         Button("Edit") { editing = template }
                                         Button { store.remove(template.id) } label: { Image(systemName: "trash") }
                                             .help("Delete template")
+                                    }
+                                    if let reason {
+                                        Text(reason)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
                                     }
                                     Text(template.sections.map(\.title).joined(separator: " · "))
                                         .font(.caption).foregroundStyle(.secondary)
@@ -65,6 +83,9 @@ struct TemplatesPage: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }.padding(Theme.pageInset)
                 }
+            }
+            .onAppear {
+                _ = TemplateAvailability.clearUnavailableSaved(store: store, model: model)
             }
         }
     }

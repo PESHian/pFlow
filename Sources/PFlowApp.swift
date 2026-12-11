@@ -18,13 +18,8 @@ enum PFlowMain {
             return
         }
         #if DEBUG
-        // Debug builds only: the live typing self-test. Runs before any app setup.
-        if CommandLine.arguments.contains(InlineSelfTest.flag) {
-            InlineSelfTest.start(arguments: CommandLine.arguments)
-            return
-        }
-        if CommandLine.arguments.contains(TrustedTakes.flag) {
-            TrustedTakes.start(arguments: CommandLine.arguments)
+        if CommandLine.arguments.contains(ConsistencyVMRunner.flag) {
+            ConsistencyVMRunner.start(arguments: CommandLine.arguments)
             return
         }
         #endif
@@ -68,9 +63,13 @@ struct PFlowApp: App {
                 Button("Plain dictation") { app.templates.activeID = nil }
                 ForEach(app.templates.templates) { template in
                     Button(template.name) { app.templates.activeID = template.id }
+                        .disabled(!TemplateAvailability.canChoose(template, model: app.textModelAvailability))
                 }
                 Divider()
                 Button(MenuBarMenu.editTemplates) { app.openMain(page: .templates) }
+            }
+            if isRecording {
+                Button("Cancel") { Task { await app.coordinator.cancel() } }
             }
             Divider()
             Button(MenuBarMenu.updates) { MacUpdates.shared.show() }
@@ -136,8 +135,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        // Login Items can change the service while our Settings stays open.
+        // Login Items, Apple Intelligence, or Keyboard Settings can change while pFlow runs.
         AppState.shared.launchAtLogin.refresh()
+        AppState.shared.refreshTemplateAvailability()
+        if AppState.shared.inputMethodNeedsManualRemoval {
+            AppState.shared.runInputMethodCleanup()
+        }
     }
 
     /// Finder and Dock reopen requests show the appropriate pFlow window.
@@ -146,9 +149,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    /// Quitting mid-take: the person's own input source comes back.
+    /// Quitting during a put-back wait: restore the person's saved clipboard immediately if still owned.
     func applicationWillTerminate(_ notification: Notification) {
-        InputMethodLink.shared.end()
+        AppState.shared.flushPendingClipboardRestore()
     }
 
     // Settings may close while the shortcut listener stays available.

@@ -24,25 +24,24 @@ final class ActivationKeyMonitorTests: XCTestCase {
         monitor.modifierChanged(try event(false, at: start + 0.10))
         monitor.modifierChanged(try event(true, at: start + 0.25))
         monitor.modifierChanged(try event(false, at: start + 0.30))
-        XCTAssertEqual(effects, [.start, .pause, .resume])
+        XCTAssertEqual(effects, [.start, .waitToStop, .continueTake])
         monitor.modifierChanged(try event(true, at: start + 1))
         monitor.modifierChanged(try event(false, at: start + 1.10))
-        XCTAssertEqual(effects, [.start, .pause, .resume, .finish])
+        XCTAssertEqual(effects, [.start, .waitToStop, .continueTake, .waitToStop])
     }
 
-    func testQueuedLongHoldIsNotMistakenForDoubleTap() throws {
+    func testRePressAfterLongHoldInsideStopWaitContinuesSameTake() throws {
         let monitor = ActivationKeyMonitor()
         defer { monitor.stop() }
         var effects: [RightCommandActivation.Effect] = []
         monitor.recordingIsBusy = { !effects.isEmpty }
         monitor.onActivation = { effects.append($0) }
         let start = ProcessInfo.processInfo.systemUptime - 2
-        // These arrive together after a busy main thread, but the key was held.
         monitor.modifierChanged(try event(true, at: start))
         monitor.modifierChanged(try event(false, at: start + 1))
         monitor.modifierChanged(try event(true, at: start + 1.1))
         monitor.modifierChanged(try event(false, at: start + 1.2))
-        XCTAssertEqual(effects, [.start, .finish])
+        XCTAssertEqual(effects, [.start, .waitToStop, .continueTake, .waitToStop])
     }
 
     func testLeftCommandDoesNotRecord() throws {
@@ -74,14 +73,15 @@ final class ActivationKeyMonitorTests: XCTestCase {
         XCTAssertEqual(effects, [])
         monitor.modifierChanged(try event(true, at: start + 1, key: 62, flags: 0x42000))
         monitor.modifierChanged(try event(false, at: start + 2, key: 62))
-        XCTAssertEqual(effects, [.start, .finish])
+        XCTAssertEqual(effects, [.start, .waitToStop])
+        monitor.resetState()
         effects.removeAll()
         monitor.recordingIsBusy = { !effects.isEmpty && effects.last != .finish }
         monitor.modifierChanged(try event(true, at: start + 5, key: 62, flags: 0x42000))
         monitor.modifierChanged(try event(false, at: start + 5.1, key: 62))
         monitor.modifierChanged(try event(true, at: start + 5.2, key: 62, flags: 0x42000))
         monitor.modifierChanged(try event(false, at: start + 5.3, key: 62))
-        XCTAssertEqual(effects, [.start, .pause, .resume])
+        XCTAssertEqual(effects, [.start, .waitToStop, .continueTake])
     }
 
     private func key(_ code: CGKeyCode, down: Bool, repeating: Bool = false, flags: CGEventFlags = []) throws -> CGEvent {
@@ -108,10 +108,14 @@ final class ActivationKeyMonitorTests: XCTestCase {
         XCTAssertTrue(monitor.keyEvent(try key(0x64, down: true), down: true))
         XCTAssertTrue(monitor.keyEvent(try key(0x64, down: true, repeating: true), down: true))
         XCTAssertFalse(monitor.keyEvent(try key(0x65, down: true), down: true), "another key is never taken")
-        Thread.sleep(forTimeInterval: 0.7)
+        Thread.sleep(forTimeInterval: 0.4)
         XCTAssertTrue(monitor.keyEvent(try key(0x64, down: false), down: false))
         drain()
-        XCTAssertEqual(effects, [.start, .finish])
+        XCTAssertEqual(effects, [.start, .waitToStop])
+        let finished = expectation(description: "stop wait expires")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { finished.fulfill() }
+        wait(for: [finished], timeout: 2)
+        XCTAssertEqual(effects, [.start, .waitToStop, .finish])
         effects.removeAll()
         XCTAssertFalse(monitor.keyEvent(try key(0x64, down: true, flags: .maskCommand), down: true), "⌘F8 is the app's")
         XCTAssertFalse(monitor.keyEvent(try key(0x64, down: true, repeating: true), down: true), "its repeats too")
@@ -135,10 +139,10 @@ final class ActivationKeyMonitorTests: XCTestCase {
         XCTAssertEqual(effects, [.start])
         XCTAssertTrue(monitor.keyEvent(try key(0x64, down: false), down: false))
         drain()
-        XCTAssertEqual(effects, [.start, .finish])
+        XCTAssertEqual(effects, [.start, .waitToStop])
     }
 
-    /// pFlow's own keys (the paste, live words) are never the person's: not taken, no effect.
+    /// pFlow's own keys (the paste) are never the person's: not taken, no effect.
     func testPFlowsOwnKeysAreIgnored() throws {
         let posted = try key(0x64, down: true)
         XCTAssertFalse(ActivationKeyMonitor.isPFlows(posted))
@@ -154,8 +158,6 @@ final class ActivationKeyMonitorTests: XCTestCase {
         XCTAssertEqual(effects, [])
     }
 
-    /// The system turned the tap off while the key was held: its up may have
-    /// gone to the app, so the press counts as let go, and the next is a new press.
     func testATapTurnedOffLetsGoOfATakenPress() throws {
         final class Box: @unchecked Sendable { var effects: [ActivationKeyTap.Effect] = [] }
         let box = Box()
@@ -166,7 +168,6 @@ final class ActivationKeyMonitorTests: XCTestCase {
         XCTAssertEqual(box.effects, [.press, .release, .press])
     }
 
-    /// While a new key is being learned the key passes through and starts nothing.
     func testPausedKeyStartsNothing() throws {
         let monitor = ActivationKeyMonitor()
         defer { monitor.stop() }

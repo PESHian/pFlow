@@ -136,7 +136,7 @@ struct LiveSpeechHarnessTests {
         let coordinator = RecordingCoordinator(
             session: session, injector: injector, history: history, hud: hud, sounds: FakeSounds(),
             cleaner: FakeCleaner(), cleanupEnabled: { false }, vocabulary: { [] }, deviceName: { nil },
-            liveTextMode: { .typeInApp })
+            liveTextMode: { .showWords })
         var keys = RightCommandActivation()
         var effects: [RightCommandActivation.Effect] = []
         func send(_ produced: [RightCommandActivation.Effect]) {
@@ -182,7 +182,7 @@ struct LiveSpeechHarnessTests {
             "historyEntries": history.saved.count,
             "hudPreviewAfterStop": hud.real.model.partial,
         ])
-        #expect(effects == (style == "hold" ? [.start, .finish] : [.start, .pause, .resume, .finish]))
+        #expect(effects == (style == "hold" ? [.start, .waitToStop, .finish] : [.start, .waitToStop, .continueTake, .waitToStop, .finish]))
         #expect(hud.previewShown == [true])
         #expect(partialsBeforeEnd.count >= 3)
         #expect(!previewAtAudioEnd.isEmpty)

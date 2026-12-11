@@ -12,10 +12,9 @@ final class HUDController: HUDControlling {
     /// Whether the panel is on the desktop the person is looking at (a test fakes "not").
     var isOnActiveSpace: (NSWindow) -> Bool = { $0.isOnActiveSpace }
     private var watchers: [(NotificationCenter, NSObjectProtocol)] = []
-    /// Puts the card's words on the clipboard; true when it took them (a test fakes a refusal).
+    /// Puts the card's words on the clipboard with .currentHostOnly; true when it took them.
     lazy var writeClipboard: (String) -> Bool = { [unowned self] words in
-        pasteboard.clearContents()
-        return pasteboard.setString(words, forType: .string)
+        PasteboardSnapshot.writeText(words, to: pasteboard)
     }
 
     init(pasteboard: NSPasteboard = .general, defaults: UserDefaults = .standard) {
@@ -54,9 +53,17 @@ final class HUDController: HUDControlling {
         model.copied = false
         model.onCopy = { [weak self] in
             guard let self, let words = model.copyOffer else { return }
-            // "Copied" only when the clipboard took the words; otherwise Copy stays, to press again.
-            model.copied = writeClipboard(words)
-            if !model.copied { ReasonLog.note("the card's Copy could not write the clipboard") }
+            // Closes on Copy once the clipboard took the words; otherwise Copy stays to retry.
+            let ok = writeClipboard(words)
+            if ok {
+                self.hideTimer?.invalidate()
+                self.hideTimer = nil
+                self.panel?.orderOut(nil)
+                self.model.copied = true
+            } else {
+                self.model.copied = false
+                ReasonLog.note("the card's Copy could not write the clipboard")
+            }
         }
         model.onClose = { [weak self] in self?.hide(after: 0) }
         remeasure()
@@ -66,7 +73,7 @@ final class HUDController: HUDControlling {
     /// it again so the panel fits its content and stays on the screen.
     private func remeasure() {
         guard model.livePreview, let panel, panel.isVisible else { return }
-        panel.reposition(avoidingCaret: true)
+        panel.reposition(avoidingCaret: false)
     }
 
     private func makePanel() -> HUDPanel {
@@ -92,7 +99,7 @@ final class HUDController: HUDControlling {
 
         panel.alphaValue = 0
         panel.showsCardShadow(livePreview)
-        panel.reposition(avoidingCaret: livePreview)
+        panel.reposition(avoidingCaret: false)
         panel.orderFrontRegardless()
         keepOnActiveSpace()
         if let activePanel = self.panel { reveal(activePanel) }
@@ -120,7 +127,7 @@ final class HUDController: HUDControlling {
         prepare()
         guard let fresh = panel else { return }
         fresh.showsCardShadow(model.livePreview)
-        fresh.reposition(avoidingCaret: model.livePreview)
+        fresh.reposition(avoidingCaret: false)
         fresh.alphaValue = alpha
         fresh.orderFrontRegardless()
     }
@@ -183,7 +190,7 @@ final class HUDController: HUDControlling {
         model.livePreview = on
         if !on { model.partial = ""; model.liveNote = nil }
         panel?.showsCardShadow(on)
-        panel?.reposition(avoidingCaret: on)
+        panel?.reposition(avoidingCaret: false)
     }
 
     func hide(after seconds: Double) {

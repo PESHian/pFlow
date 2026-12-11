@@ -13,7 +13,12 @@ struct SettingsView: View {
         ScrollView {
             SettingsContent(model: model)
         }
-        .onAppear { app.permissions.refresh(); app.launchAtLogin.refresh() }
+        .onAppear {
+            app.permissions.refresh()
+            app.launchAtLogin.refresh()
+            app.refreshTemplateAvailability()
+            if app.inputMethodNeedsManualRemoval { app.runInputMethodCleanup() }
+        }
         // A take started while a key was being learned: stop listening, the key stays.
         .onChange(of: app.coordinator.state == .idle) { _, idle in
             if !idle { app.keyLearning.stop() }
@@ -61,6 +66,7 @@ struct SettingsView: View {
             inputName: app.currentInputName,
             permissionsMissing: !app.permissions.allGranted,
             reviewPermissions: { app.openOnboarding() },
+            inputMethodNeedsManualRemoval: app.inputMethodNeedsManualRemoval,
             troubleshootingLog: $app.troubleshootingLog,
             saveLog: { app.saveTroubleshootingLog() },
             checkForUpdates: { MacUpdates.shared.show() }
@@ -107,6 +113,7 @@ struct SettingsPageModel {
     var inputName: String?
     var permissionsMissing = false
     var reviewPermissions: () -> Void = {}
+    var inputMethodNeedsManualRemoval = false
     var troubleshootingLog: Binding<Bool> = .constant(false)
     var saveLog: () -> Void = {}
     var checkForUpdates: () -> Void = {}
@@ -178,7 +185,7 @@ struct SettingsContent: View {
             ("Make it yours", AnyView(AppearanceView())),
             ("Templates", AnyView(SettingsLinkRow(
                 icon: "doc.text", title: "Templates",
-                subtitle: model.activeTemplate.map { "Active: " + $0 } ?? "Plain dictation · choose a report format",
+                subtitle: "In use: " + (model.activeTemplate ?? "Plain dictation"),
                 action: model.openTemplates))),
             ("Usage statistics", AnyView(SettingsLinkRow(
                 icon: "chart.bar.fill", title: "Usage statistics",
@@ -246,8 +253,22 @@ struct SettingsContent: View {
             Card {
                 LiveTextPicker(mode: model.liveTextMode, engine: model.engine.wrappedValue)
             }
-            if model.liveTextMode.wrappedValue == .typeInApp {
-                InputMethodSetupRow()
+            if model.inputMethodNeedsManualRemoval {
+                Card {
+                    HStack(spacing: Theme.rowInset) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Remove old pFlow Dictation keyboard").peshText(13, .medium)
+                            Text("pFlow no longer uses a separate keyboard. Remove pFlow Dictation in Keyboard settings.")
+                                .peshText(12).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: Theme.rowInset)
+                        Button("Open Keyboard Settings") {
+                            NSWorkspace.shared.open(InputMethodCleanup.keyboardSettings)
+                        }
+                    }
+                    .padding(Theme.rowInset)
+                }
             }
         }
     }
@@ -305,7 +326,7 @@ struct SettingsContent: View {
                     )
                     Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                     SettingsToggleRow(
-                        title: "Sound feedback",
+                        title: "Start and stop sounds",
                         subtitle: "Hear a sound at the start and end of a recording.",
                         isOn: model.sounds
                     )
@@ -558,17 +579,7 @@ struct LiveTextPicker: View {
     }
 
     private var note: String {
-        var note: String
-        switch mode {
-        case .off:
-            return "Words appear in your app after you stop talking."
-        case .typeInApp:
-            note = "Types your words into the app as you talk, a little behind, and puts in the finished text when you stop. If you move the cursor, type, or switch apps, typing stops and the finished text is saved in History. If the words cannot go in, a card with Copy shows them when you stop. Template styles such as bold arrive as plain text."
-        }
-        if engine == .whisper {
-            note += " With Whisper, words show about a second behind, and the finished text can differ a little from the words typed as you talk."
-        }
-        return note
+        LiveTextMode.note(for: mode, engine: engine)
     }
 }
 

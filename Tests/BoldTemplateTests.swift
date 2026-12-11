@@ -104,8 +104,10 @@ struct BoldTemplateTests {
         #expect(board.writeObjects([original]))
         let injector = TextInjector(pasteboard: board)
         injector.copyToClipboard = { false }
+        injector.keysHeld = { false }
+        injector.pasteFactsProvider = { _, _ in DeliveryFacts(keyDownApp: 1, frontApp: 1, password: true) }
         let styled = report()
-        #expect(await injector.deliver(styled.string, formatted: styled).savedToHistory)
+        #expect(await injector.deliver(styled.string, formatted: styled).isRefused(.password))
         #expect(board.data(forType: .png) == image)
         #expect(board.data(forType: .rtf) == nil)
     }

@@ -295,7 +295,7 @@ struct SpeedHarnessTests {
                                                    appleLiveEngine: run == "apple-dual" ? { TranscriptionService(fastResults: true) } : nil)
                     session.selectedEngine = { .apple }
                     takes.append(try await take(url, session: session, capture: capture,
-                                                live: run == "apple-off" ? .off : .typeInApp, index: index))
+                                                live: run == "apple-off" ? .off : .showWords, index: index))
                 }
             }
             report["takes"] = takes
@@ -314,7 +314,7 @@ struct SpeedHarnessTests {
                                                appleEngine: { recorder.wrap(TranscriptionService(fastResults: fast)) },
                                                appleLiveEngine: nil)
                 session.selectedEngine = { .apple }
-                _ = try await take(url, session: session, capture: capture, live: .typeInApp, index: 1)
+                _ = try await take(url, session: session, capture: capture, live: .showWords, index: 1)
                 var stream = recorder.json(relativeTo: capture.startedAt ?? 0)
                 let onset = try speechOnsetMs(url)
                 stream["onsetMs"] = onset
@@ -336,7 +336,7 @@ struct SpeedHarnessTests {
                                                    capture: capture, whisperModel: model)
                     session.selectedEngine = { .whisper }
                     takes.append(try await take(url, session: session, capture: capture,
-                                                live: run == "whisper-on" ? .typeInApp : .off, index: index))
+                                                live: run == "whisper-on" ? .showWords : .off, index: index))
                 }
             }
             report["takes"] = takes
@@ -432,7 +432,7 @@ struct SpeedHarnessTests {
         for (label, locale) in [("first", english), ("again", english), ("changed", other), ("back", english)] {
             guard let locale else { continue }
             if label == "changed" || label == "back" { session.setLocale(locale) }
-            var row = try await take(url, session: session, capture: capture, live: .typeInApp, index: takes.count + 1)
+            var row = try await take(url, session: session, capture: capture, live: .showWords, index: takes.count + 1)
             row["step"] = label
             row["locale"] = locale.identifier(.bcp47)
             takes.append(row)

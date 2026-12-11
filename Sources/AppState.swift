@@ -52,13 +52,16 @@ final class AppState {
         didSet {
             UserDefaults.standard.set(troubleshootingLog, forKey: TroubleshootingLog.defaultsKey)
             TroubleshootingLog.settingChanged()
-            guard !troubleshootingLog else { return }
-            TroubleshootingLog.clear()
-            // pFlow Dictation reads the setting every few seconds: a line it wrote meanwhile goes too.
-            DispatchQueue.main.asyncAfter(deadline: .now() + TroubleshootingLog.refreshSeconds + 1) { [weak self] in
-                if self?.troubleshootingLog == false { TroubleshootingLog.clear() }
-            }
+            if !troubleshootingLog { TroubleshootingLog.clear() }
         }
+    }
+
+    /// True when the retired "pFlow Dictation" input method could not be disabled automatically
+    /// and needs the user to remove it in Keyboard settings.
+    private(set) var inputMethodNeedsManualRemoval = false
+
+    var textModelAvailability: TextModelAvailability {
+        TextModelAvailability.current()
     }
 
     /// Hold it to dictate (Settings → Shortcut). Takes effect at once.
@@ -107,7 +110,6 @@ final class AppState {
 
     // Input subscriptions stay alive between takes.
     private let holdKeyEvents = ActivationKeyMonitor()
-    private let cancelKeyEvents = EscapeMonitor()
     private let shortcutEvents = HotkeyManager()
     private var closedWindowSubscription: NSObjectProtocol?
     private var didOfferAccessSetup = false
@@ -127,6 +129,7 @@ final class AppState {
         currentInputName = AudioDevices.defaultInputName()
         speechSession = DictationSession(locale: Self.locale(for: saved.language))
         savedTakes = HistoryStore(context: modelContainer.mainContext)
+        refreshTemplateAvailability()
         connectRecording()
         if !saved.log { TroubleshootingLog.clear() }
         if transcriptionEngine == .parakeet { ParakeetModelStore.shared.download() }
@@ -201,8 +204,30 @@ final class AppState {
             launchAtLogin.set(true)
         }
         permissions.startObserving()
-        InputMethodInstall.ensure()
-        InputMethodLink.shared.start()
+        runInputMethodCleanup()
+    }
+
+    func runInputMethodCleanup() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome = await InputMethodCleanup.run(duringTake: { self.coordinator.state != .idle })
+            switch outcome {
+            case .needsManualRemoval:
+                self.inputMethodNeedsManualRemoval = true
+            case .cleaned, .alreadyClean:
+                self.inputMethodNeedsManualRemoval = false
+            case .deferred, .retryNextLaunch:
+                break
+            }
+        }
+    }
+
+    func refreshTemplateAvailability() {
+        _ = TemplateAvailability.clearUnavailableSaved(store: templates, model: textModelAvailability)
+    }
+
+    func flushPendingClipboardRestore() {
+        textDelivery.flushPendingClipboardRestore()
     }
 
     private func configureControls() {
@@ -213,10 +238,7 @@ final class AppState {
         keys.key = activationKey
         keys.recordingIsBusy = { [weak self] in self?.coordinator.state != .idle }
         keys.onActivation = { [weak self] in self?.activate($0) }
-        coordinator.onIdle = { [weak keys] in keys?.lastTakeDone(startHeld: $0) }
         keys.start()
-        cancelKeyEvents.onEscape = { [weak self] in self?.coordinator.handleEscape() }
-        cancelKeyEvents.start()
     }
 
     private func showMissingAccessibilityOnce() {

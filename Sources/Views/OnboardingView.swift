@@ -10,7 +10,6 @@ struct OnboardingView: View {
                 ForEach(permissions, id: \.title) { permission in
                     PermissionRow(permission: permission)
                 }
-                InputMethodSetupRow()
                 if let hint = app.permissions.accessibilityHint {
                     Text(hint).font(.system(size: 11)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -29,7 +28,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: Theme.rowGap, content: {
             Text("💬").font(.system(size: 40))
             Text("Welcome to pFlow").font(.system(size: 22, weight: .bold))
-            Text("Turn speech into text on this Mac. Hold your activation key and talk to type in the app you're using. Audio stays on your Mac. Cleanup is local unless you choose Apple cloud processing.")
+            Text("Turn speech into text on this Mac. Hold your activation key and talk; release to paste into the app you're using. Audio stays on your Mac. Cleanup is local unless you choose Apple cloud processing.")
                 .font(.system(size: 13)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         })

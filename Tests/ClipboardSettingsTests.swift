@@ -7,7 +7,6 @@ struct ClipboardSettingsTests {
     @Test func defaultsOffAndBothChoicesSurviveReload() {
         let scratch = ScratchDefaults("pflow.clipboard.tests")
         defer { withExtendedLifetime(scratch) {} }
-        let name = scratch.name
         let defaults = scratch.defaults
         let settings = ClipboardSettings(defaults: defaults)
         #expect(!settings.copyDictation)
@@ -17,7 +16,7 @@ struct ClipboardSettingsTests {
         #expect(!ClipboardSettings(defaults: defaults).copyDictation)
     }
 
-    @Test func copyOffLeavesImageAndOtherRepresentationsUntouched() async {
+    @Test func copyOffLeavesImageAndOtherRepresentationsUntouchedOnPasswordAndTerminalRefusals() async {
         let board = NSPasteboard(name: .init("pflow.clipboard.tests.\(UUID())"))
         defer { board.releaseGlobally() }
         let item = NSPasteboardItem()
@@ -28,75 +27,51 @@ struct ClipboardSettingsTests {
         let png = image.representation(using: .png, properties: [:])!
         item.setData(png, forType: .png)
         item.setString("copied screenshot", forType: .string)
-        board.writeObjects([item])
+        _ = PasteboardSnapshot.write([item], to: board)
         let change = board.changeCount
+
         let injector = TextInjector(pasteboard: board)
         injector.copyToClipboard = { false }
-        #expect(await injector.deliver("dictated fix").savedToHistory)
+        injector.keysHeld = { false }
+        injector.pasteFactsProvider = { _, _ in
+            DeliveryFacts(keyDownApp: 100, frontApp: 100, password: true)
+        }
+        let r1 = await injector.deliver("dictated fix")
+        #expect(r1.isRefused(.password))
         #expect(board.changeCount == change)
         #expect(board.data(forType: .png) == png)
         #expect(board.string(forType: .string) == "copied screenshot")
-        board.clearContents(); board.setString("newer copy", forType: .string)
-        let newerChange = board.changeCount
-        #expect(await injector.deliver("another fix").savedToHistory)
-        #expect(board.changeCount == newerChange)
-        #expect(board.string(forType: .string) == "newer copy")
-    }
 
-    @Test func copyOnLeavesDictationAvailableWhenInsertionIsBlocked() async {
-        let board = NSPasteboard(name: .init("pflow.clipboard.tests.\(UUID())"))
-        defer { board.releaseGlobally() }
-        board.clearContents(); board.setString("previous", forType: .string)
-        let injector = TextInjector(pasteboard: board)
-        injector.copyToClipboard = { true }
-        let result = await injector.deliver("dictated fix")
-        #expect(result == .leftOnClipboard || { if case .blockedBySecureInput = result { return true }; return false }())
-        #expect(board.string(forType: .string) == "dictated fix")
-    }
-
-    /// Live typing put the finished text in: with "Copy dictation to clipboard"
-    /// on it goes on the clipboard once; live words never do; off, nothing changes.
-    @Test func liveTypedFinalIsCopiedOnceOnlyWhenCopyIsOn() throws {
-        for copy in [true, false] {
-            let board = NSPasteboard(name: .init("pflow.clipboard.tests.\(UUID())"))
-            defer { board.releaseGlobally() }
-            board.clearContents(); board.setString("older fictional copy", forType: .string)
-            let injector = TextInjector(pasteboard: board)
-            injector.copyToClipboard = { copy }
-            let field = SimulatedTextField("Log: ")
-            #expect(injector.beginLive(session: "take", field: field) == .typing)
-            let before = board.changeCount
-            #expect(injector.reconcileLive(session: "take", transcript: "harbor lights") == nil)
-            #expect(injector.reconcileLive(session: "take", transcript: "harbor lights glow") == nil)
-            #expect(field.value == "Log: harbor lights")
-            #expect(board.changeCount == before, "copy \(copy): live words touched the clipboard")
-            #expect(injector.finalizeLive(session: "take", text: "Harbor lights glow.") == .applied)
-            #expect(field.value == "Log: Harbor lights glow.")
-            if copy {
-                #expect(board.changeCount == before + 1, "the finished text is copied exactly once")
-                #expect(board.string(forType: .string) == "Harbor lights glow.")
-            } else {
-                #expect(board.changeCount == before)
-                #expect(board.string(forType: .string) == "older fictional copy")
-            }
+        injector.pasteFactsProvider = { _, _ in
+            DeliveryFacts(keyDownApp: 100, frontApp: 100, terminalOrRemote: .terminal)
         }
+        let r2 = await injector.deliver("another fix")
+        #expect(r2.isRefused(.terminalOrRemote))
+        #expect(board.changeCount == change)
+        #expect(board.string(forType: .string) == "copied screenshot")
     }
 
-    @Test func liveFinalKeptForHistoryIsNotCopied() {
+    @Test func copyOnPutsWordsOnClipboardEvenOnPasswordAndTerminalRefusals() async {
         let board = NSPasteboard(name: .init("pflow.clipboard.tests.\(UUID())"))
         defer { board.releaseGlobally() }
-        board.clearContents(); board.setString("older fictional copy", forType: .string)
+        _ = PasteboardSnapshot.writeText("previous", to: board)
         let injector = TextInjector(pasteboard: board)
         injector.copyToClipboard = { true }
-        let field = SimulatedTextField("Log: ")
-        #expect(injector.beginLive(session: "take", field: field) == .typing)
-        _ = injector.reconcileLive(session: "take", transcript: "harbor lights")
-        _ = injector.reconcileLive(session: "take", transcript: "harbor lights glow")
-        field.current.selection = NSRange(location: 0, length: 0)
-        let before = board.changeCount
-        #expect(injector.finalizeLive(session: "take", text: "Harbor lights glow.") == .kept(.caret))
-        #expect(board.changeCount == before)
-        #expect(board.string(forType: .string) == "older fictional copy")
+        injector.keysHeld = { false }
+
+        injector.pasteFactsProvider = { _, _ in
+            DeliveryFacts(keyDownApp: 100, frontApp: 100, password: true)
+        }
+        let r1 = await injector.deliver("dictated password note")
+        #expect(r1.isRefused(.password))
+        #expect(board.string(forType: .string) == "dictated password note")
+
+        injector.pasteFactsProvider = { _, _ in
+            DeliveryFacts(keyDownApp: 100, frontApp: 100, terminalOrRemote: .terminal)
+        }
+        let r2 = await injector.deliver("dictated terminal note")
+        #expect(r2.isRefused(.terminalOrRemote))
+        #expect(board.string(forType: .string) == "dictated terminal note")
     }
 
     @Test func clipboardRouteCarriesFullLongUnicodeReport() async {
@@ -104,16 +79,20 @@ struct ClipboardSettingsTests {
         defer { board.releaseGlobally() }
         let injector = TextInjector(pasteboard: board)
         injector.copyToClipboard = { true }
+        injector.keysHeld = { false }
+        injector.pasteFactsProvider = { _, _ in
+            DeliveryFacts(keyDownApp: 100, frontApp: 200)
+        }
         let text = String(repeating: "Officer Lee: café, VPN, 👩🏽‍💻.\nEvidence: 1404.\n", count: 2000)
-        _ = await injector.deliver(text)
+        let result = await injector.deliver(text)
+        #expect(result.isRefused(.focusChanged))
         #expect(board.string(forType: .string) == text)
     }
 }
 
 extension InjectionOutcome {
-    /// The words stayed in History only, whatever the reason named on the card.
-    var savedToHistory: Bool {
-        if case .savedToHistory = self { return true }
+    func isRefused(_ refusal: DeliveryRefusal) -> Bool {
+        if case .refused(let decision) = self { return decision.refusal == refusal }
         return false
     }
 }

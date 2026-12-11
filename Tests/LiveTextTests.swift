@@ -86,17 +86,15 @@ struct LiveTextTests {
         #expect(TranscriptionEngine.saved(in: defaults) == .whisper)
         #expect(defaults.object(forKey: "soundsEnabled") as? Bool == false)
         #expect(defaults.string(forKey: "dictationLanguage") == "de-DE")
-        #expect(LiveTextMode.allCases.map(\.title) == ["Off", "Type in the current app"])
+        #expect(LiveTextMode.allCases.map(\.title) == ["Off", "Show words while I talk"])
         #expect(LiveTextMode.allCases.map(\.showsPreview) == [false, true])
-        // Type mode keeps the small capsule while pFlow types in the app; the
-        // card appears only when typing could not start or has stopped.
-        #expect(LiveTextMode.allCases.map { $0.showsCard(typingLive: true) } == [false, false])
-        #expect(LiveTextMode.allCases.map { $0.showsCard(typingLive: false) } == [false, false], "the capsule stays for the whole take")
         let retiredScratch = ScratchDefaults("pflow-live-text-retired-preview")
         defer { withExtendedLifetime(retiredScratch) {} }
         let retired = retiredScratch.defaults
         retired.set("preview", forKey: LiveTextMode.defaultsKey)
-        #expect(LiveTextMode.saved(in: retired) == .typeInApp, "the retired Preview choice loads as Type")
+        #expect(LiveTextMode.saved(in: retired) == .showWords, "saved preview loads as Show")
+        retired.set("type", forKey: LiveTextMode.defaultsKey)
+        #expect(LiveTextMode.saved(in: retired) == .showWords, "saved type loads as Show")
         retired.set("sideways", forKey: LiveTextMode.defaultsKey)
         #expect(LiveTextMode.saved(in: retired) == .off)
     }
@@ -110,7 +108,7 @@ struct LiveTextTests {
         let history = FakeHistory()
         let hud = FakeHUD()
         let coordinator = makeCoordinator(session: session, injector: injector, history: history, hud: hud,
-                                          liveTextMode: { .typeInApp })
+                                          liveTextMode: { .showWords })
         await coordinator.toggle()
         session.emit("The light")
         session.emit("The lighthouse keeper")
@@ -127,7 +125,7 @@ struct LiveTextTests {
         let injector = FakeInjector()
         let history = FakeHistory()
         let coordinator = makeCoordinator(session: session, injector: injector, history: history, hud: hud,
-                                          liveTextMode: { .typeInApp })
+                                          liveTextMode: { .showWords })
         await coordinator.toggle()
         session.emit("hello")
         // A partial still on its way when the take ended: older than the final one.
@@ -152,7 +150,7 @@ struct LiveTextTests {
     @Test func earlierTakeCannotReachTheNextTake() async {
         let session = FakeSession()
         let hud = FakeHUD()
-        let coordinator = makeCoordinator(session: session, hud: hud, liveTextMode: { .typeInApp })
+        let coordinator = makeCoordinator(session: session, hud: hud, liveTextMode: { .showWords })
         await coordinator.toggle()
         let old = TranscriptUpdate(session: session.take!, sequence: 99, text: "old take", isFinal: false)
         await coordinator.finish()
@@ -168,7 +166,7 @@ struct LiveTextTests {
         let hud = FakeHUD()
         let coordinator = makeCoordinator(session: session, hud: hud, liveTextMode: { mode })
         await coordinator.toggle()
-        mode = .typeInApp
+        mode = .showWords
         session.emit("not shown")
         await coordinator.finish()
         #expect(hud.partials.isEmpty)
@@ -183,7 +181,7 @@ struct LiveTextTests {
     }
 
     @Test func previewAndTypeInAppTypeOnceAfterStopping() async {
-        for mode in [LiveTextMode.typeInApp] {
+        for mode in [LiveTextMode.showWords] {
             let session = FakeSession()
             let injector = FakeInjector()
             let history = FakeHistory()
@@ -249,12 +247,12 @@ struct LiveTextTests {
     }
 
     @Test func holdAndContinuousEffectsDriveTheSameTake() async {
-        for presses in [[RightCommandActivation.Effect.start, .finish],
-                        [.start, .pause, .resume, .finish]] {
+        for presses in [[RightCommandActivation.Effect.start, .waitToStop, .finish],
+                        [.start, .waitToStop, .continueTake, .waitToStop, .finish]] {
             let session = FakeSession()
             let injector = FakeInjector()
             let hud = FakeHUD()
-            let coordinator = makeCoordinator(session: session, injector: injector, hud: hud, liveTextMode: { .typeInApp })
+            let coordinator = makeCoordinator(session: session, injector: injector, hud: hud, liveTextMode: { .showWords })
             for effect in presses.dropLast() { coordinator.handle(effect) }
             await Task.yield()
             while session.startCalled == 0 { await Task.yield() }
@@ -398,7 +396,7 @@ struct LiveTextTests {
     /// History is in memory only this launch (its file could not be opened): no card says "Saved in
     /// History"; each says the words are kept until pFlow quits (review S3).
     @Test func theCardNeverSaysSavedInHistoryWhenHistoryIsNotSaved() {
-        let phases: [HUDPhase] = [.savedToHistory, .typingStopped, .liveTextKept, .liveTextKeptTyped]
+        let phases: [HUDPhase] = [.savedToHistory, .liveTextKept]
         for phase in phases {
             #expect(RecordingHUDView.title(phase, historySaved: true).contains("History"))
             let unsaved = RecordingHUDView.title(phase, historySaved: false)
@@ -426,7 +424,7 @@ struct LiveTextTests {
     /// a status after the take is an icon, its words on the card.
     @Test func capsuleIsThePillSizeWhileRecordingAndFinishing() throws {
         #expect(RecordingHUDView.capsuleSize == CGSize(width: 70, height: 22))
-        for phase in [HUDPhase.listening, .confirmCancel, .transcribing, .cleaning] {
+        for phase in [HUDPhase.listening, .transcribing, .cleaning] {
             for style in WaveformStyle.allCases {
                 let model = HUDModel()
                 model.phase = phase
@@ -436,8 +434,7 @@ struct LiveTextTests {
                 #expect(host.fittingSize == NSSize(width: 70, height: 22), "\(phase) \(style): \(host.fittingSize)")
             }
         }
-        for phase in [HUDPhase.copied, .pasteUnconfirmed, .savedToHistory, .failed, .liveTextKept, .liveTextKeptTyped,
-                      .passwordField, .typingStopped, .typedTextLeft] {
+        for phase in [HUDPhase.copied, .savedToHistory, .failed, .liveTextKept, .passwordField, .templateNotice] {
             let model = HUDModel()
             model.phase = phase
             let host = NSHostingView(rootView: RecordingHUDView(model: model))
@@ -616,9 +613,9 @@ struct LiveTextTests {
     /// never an icon alone (the owner's screenshot: a tiny logo and a lone icon
     /// read as broken).
     @Test func everyAfterTakeCardHeaderHasWords() {
-        let all: [HUDPhase] = [.failed, .pasteUnconfirmed, .copied, .savedToHistory, .listening, .confirmCancel, .transcribing,
-                               .cleaning, .restarting, .liveTextKept, .liveTextKeptTyped, .passwordField, .typingStopped, .typedTextLeft]
-        let working: Set<String> = ["listening", "confirmCancel", "transcribing", "cleaning", "restarting"]
+        let all: [HUDPhase] = [.failed, .copied, .savedToHistory, .listening, .transcribing,
+                               .cleaning, .restarting, .liveTextKept, .passwordField, .templateOn, .templateNotice]
+        let working: Set<String> = ["listening", "transcribing", "cleaning", "restarting"]
         for phase in all {
             let shown = RecordingHUDView.afterTake(phase)
             guard !working.contains("\(phase)") else {
@@ -676,7 +673,7 @@ struct LiveTextTests {
         hud.setLivePreview(true)
         hud.setPhase(.savedToHistory)
         let card = panel.frame.height
-        hud.setReason(InsertionBlock.accessibilityOff.reason)
+        hud.setReason(Delivery.accessibilityOffStatus)
         hud.setNeedsAccessibility(true)
         let withGrant = panel.frame.height
         #expect(withGrant > card + 20, "the reason line and the Grant row add height: \(card) → \(withGrant)")
@@ -763,8 +760,8 @@ struct LiveTextTests {
                             .write(to: shots.appending(path: "card-\(name)-\(look).png"))
                     }
                 }
-                for (mode, engine) in [(LiveTextMode.off, TranscriptionEngine.apple), (.typeInApp, .apple),
-                                       (.typeInApp, .whisper)] {
+                for (mode, engine) in [(LiveTextMode.off, TranscriptionEngine.apple), (.showWords, .apple),
+                                       (.showWords, .whisper)] {
                     let view = NSHostingView(rootView: Card {
                         LiveTextPicker(mode: .constant(mode), engine: engine)
                     }.frame(width: 460).padding(Theme.cardInset).background(Color(nsColor: .windowBackgroundColor)))

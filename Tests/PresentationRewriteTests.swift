@@ -54,13 +54,11 @@ struct PresentationRewriteTests {
     }
 
     @Test func onlyWorkingPhasesProduceMeterOrProgress() {
-        for phase in [HUDPhase.listening, .confirmCancel] {
-            #expect(phase.recordsSpeech && !phase.processesSpeech)
-        }
-        for phase in [HUDPhase.transcribing, .cleaning, .confirmStop] {
+        #expect(HUDPhase.listening.recordsSpeech && !HUDPhase.listening.processesSpeech)
+        for phase in [HUDPhase.transcribing, .cleaning] {
             #expect(phase.processesSpeech && !phase.recordsSpeech)
         }
-        for phase in [HUDPhase.failed, .copied, .savedToHistory, .restarting, .templateOn, .passwordField] {
+        for phase in [HUDPhase.failed, .copied, .savedToHistory, .restarting, .templateOn, .templateNotice, .passwordField, .liveTextKept] {
             #expect(!phase.recordsSpeech && !phase.processesSpeech)
         }
     }

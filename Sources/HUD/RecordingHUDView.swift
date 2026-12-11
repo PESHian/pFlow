@@ -114,15 +114,14 @@ struct RecordingHUDView: View {
     /// tooltip and VoiceOver label. Nil while pFlow listens or works.
     static func afterTake(_ phase: HUDPhase) -> (words: String, icon: String)? {
         switch phase {
-        case .listening, .confirmCancel, .confirmStop, .transcribing, .cleaning, .restarting: return nil
+        case .listening, .transcribing, .cleaning, .restarting: return nil
         case .templateOn: return ("Template on", "checkmark.circle")
-        case .pasteUnconfirmed: return ("Check your text", "info.circle")
+        case .templateNotice: return ("Plain dictation used", "info.circle")
         case .copied: return ("On the clipboard", "doc.on.clipboard")
-        case .savedToHistory, .typingStopped: return ("Not put in", "exclamationmark.circle")
+        case .savedToHistory: return ("Not put in", "exclamationmark.circle")
         case .failed: return ("Dictation stopped", "exclamationmark.triangle")
-        case .liveTextKept, .liveTextKeptTyped: return ("Stopped early", "clock.arrow.circlepath")
+        case .liveTextKept: return ("Stopped early", "clock.arrow.circlepath")
         case .passwordField: return ("Password field", "lock")
-        case .typedTextLeft: return ("Cancelled", "info.circle")
         }
     }
 
@@ -132,7 +131,7 @@ struct RecordingHUDView: View {
             if let shown = afterTake(phase) {
                 Image(systemName: shown.icon)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(phase == .failed || phase == .typingStopped || phase == .savedToHistory
+                    .foregroundStyle(phase == .failed || phase == .savedToHistory
                                      ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                 Text(shown.words)
                     .font(.system(size: 13, weight: .semibold))
@@ -183,23 +182,16 @@ struct RecordingHUDView: View {
         let history = historySaved ? "saved in History" : "kept until pFlow quits"
         switch phase {
         case .listening: return "Listening"
-        case .confirmCancel: return "Press esc again to cancel"
-        case .confirmStop: return "Press esc again to stop waiting"
         case .transcribing: return "Transcribing…"
         case .cleaning: return "Cleaning up…"
         case .failed: return "Dictation could not finish."
-        case .pasteUnconfirmed: return "Paste could not be verified. Check your text before pasting again."
         case .copied: return "Text copied. Press Command V to paste."
         case .savedToHistory: return "Text \(history). Clipboard unchanged."
         case .restarting: return "Restarting pFlow"
         case .liveTextKept: return "pFlow stopped listening early. The words so far are \(history)."
-        case .liveTextKeptTyped:
-            return "pFlow stopped listening early. The words already typed stay in your app, and the words so far are \(history)."
         case .passwordField: return "Dictation is off in password fields."
-        case .typingStopped:
-            return "Typing stopped, so the finished text was not put in. Copy it here; it is also \(historySaved ? "in History" : "kept until pFlow quits")."
-        case .typedTextLeft: return "Cancelled. Words pFlow already typed are still in the app."
         case .templateOn: return "Template on for your next dictations"
+        case .templateNotice: return TemplateAvailability.didNotRunNotice
         }
     }
 }
@@ -383,8 +375,7 @@ private struct LivePreviewCard<Status: View>: View {
     }
 
     private var caption: String {
-        if model.phase == .confirmCancel { return title }
-        return model.liveNote ?? "Listening"
+        model.liveNote ?? "Listening"
     }
 
     private var isProcessingPhase: Bool {

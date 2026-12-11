@@ -79,7 +79,7 @@ struct PasteboardSnapshotTests {
         let count = board.changeCount
         withExtendedLifetime(provider) { #expect(PasteboardSnapshot.capture(board) == nil, "never a partial copy") }
         #expect(board.changeCount == count && board.string(forType: .string) == "Fictional cell A1")
-        #expect(InsertionBlock.clipboardUnsaved.reason.contains("left it alone"))
+        #expect(Delivery.clipboardStatus.contains("History"))
     }
 }
 

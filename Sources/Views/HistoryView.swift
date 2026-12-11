@@ -124,8 +124,6 @@ private struct HistoryEntry: View {
     }
 
     private func copy() {
-        let clipboard = NSPasteboard.general
-        clipboard.clearContents()
-        copyAcknowledged = clipboard.setString(transcript.text, forType: .string)
+        copyAcknowledged = PasteboardSnapshot.writeText(transcript.text, to: .general)
     }
 }

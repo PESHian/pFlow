@@ -126,7 +126,7 @@ struct WhisperLiveHarnessTests {
         let coordinator = RecordingCoordinator(
             session: session, injector: injector, history: history, hud: hud, sounds: FakeSounds(),
             cleaner: FakeCleaner(), cleanupEnabled: { false }, vocabulary: { [] }, deviceName: { nil },
-            liveTextMode: { live ? .typeInApp : .off })
+            liveTextMode: { live ? .showWords : .off })
         var keys = RightCommandActivation()
         var effects: [RightCommandActivation.Effect] = []
         func send(_ produced: [RightCommandActivation.Effect]) {
@@ -181,7 +181,7 @@ struct WhisperLiveHarnessTests {
             "appCPUSeconds": appCPU, "helperCPUSeconds": helperCPU,
             "averageCPUPercent": (appCPU + helperCPU) / wall * 100,
         ])
-        #expect(effects == (style == "hold" ? [.start, .finish] : [.start, .pause, .resume, .finish]))
+        #expect(effects == (style == "hold" ? [.start, .waitToStop, .finish] : [.start, .waitToStop, .continueTake, .waitToStop, .finish]))
         if live {
             #expect(partialsBeforeEnd.count >= 3)
             #expect(!previewAtAudioEnd.isEmpty)
