@@ -68,6 +68,7 @@ final class AppState {
         didSet {
             activationKey.save()
             holdKeyEvents.key = activationKey
+            InputMethodLink.shared.setActivationKey(activationKey)
         }
     }
 
@@ -287,6 +288,8 @@ final class AppState {
                     "imClearConfirmed": im.clearConfirmed as Any,
                     "imKeyboardRestoredMs": im.keyboardRestoredMs as Any,
                     "imInterruptedReason": im.interruptedReason ?? "",
+                    "imLeftoverCount": im.leftoverCount,
+                    "imAttachBounces": im.attachBounces,
                     "currentInputSource": InputMethodInstall.currentSourceID() ?? "",
                 ]
                 if let data = try? JSONSerialization.data(withJSONObject: payload) {
@@ -320,6 +323,13 @@ final class AppState {
     }
 
     func setupInputMethod() {
+        InputMethodLink.shared.setActivationKey(activationKey)
+        if let front = NSWorkspace.shared.frontmostApplication {
+            WebAppAccessibility.enable(front)
+        }
+        PersonInput.shared.beforeUserInput = { kind, keyCode in
+            InputMethodLink.shared.clearBeforeUserInputSync(kind: kind, keyCode: keyCode)
+        }
         PersonInput.shared.onUserInput = { [weak self] kind, keyCode in
             Task { @MainActor in
                 guard let self else { return }

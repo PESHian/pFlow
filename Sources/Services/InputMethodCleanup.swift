@@ -10,7 +10,7 @@ enum InputMethodCleanup {
     static let sourceID = InputMethodWire.debugSourceID
     static let bundleName = InputMethodWire.debugBundleName
     static let restoreKey = InputMethodWire.restoreKey
-    static let abcSourceID = InputMethodInstall.abcSourceID
+    static let abcSourceID = KeyboardRestore.abcSourceID
     static let keyboardSettings = InputMethodInstall.keyboardSettings
 
     static var installedBundleURL: URL {
@@ -43,6 +43,7 @@ enum InputMethodCleanup {
         var currentSourceID: () -> String?
         var isEnabled: (String) -> Bool
         var underlyingLayoutID: () -> String?
+        var enabledASCIISourceIDs: () -> [String] = { [] }
         var enableSource: (String) -> Bool
         var selectSource: (String) -> Bool
         var disableSource: (String) -> Bool
@@ -65,15 +66,16 @@ enum InputMethodCleanup {
                 sourceID: targetSourceID,
                 restoreKey: InputMethodCleanup.restoreKey,
                 abcSourceID: InputMethodCleanup.abcSourceID,
-                currentSourceID: { InputMethodInstall.currentSourceID() },
-                isEnabled: { InputMethodInstall.source(id: $0, enabledOnly: true) != nil },
-                underlyingLayoutID: { InputMethodInstall.underlyingLayoutID(excluding: targetSourceID) },
+                currentSourceID: { KeyboardRestore.currentSourceID() },
+                isEnabled: { KeyboardRestore.source(id: $0, enabledOnly: true) != nil },
+                underlyingLayoutID: { KeyboardRestore.underlyingLayoutID() },
+                enabledASCIISourceIDs: { KeyboardRestore.enabledASCIISourceIDs() },
                 enableSource: { id in
-                    guard let src = InputMethodInstall.source(id: id, enabledOnly: false) else { return false }
+                    guard let src = KeyboardRestore.source(id: id, enabledOnly: false) else { return false }
                     return TISEnableInputSource(src) == noErr
                 },
                 selectSource: { id in
-                    InputMethodInstall.select(id)
+                    KeyboardRestore.select(id)
                 },
                 disableSource: { id in
                     guard id != InputMethodWire.releaseSourceID else { return false }
@@ -200,9 +202,12 @@ enum InputMethodCleanup {
 
     @MainActor
     private static func restoreKeyboardSelection(environment: Environment) async -> Bool {
-        let saved = environment.defaults.string(forKey: environment.restoreKey)
-        let underlying = environment.underlyingLayoutID()
-        let directCandidates = [saved, underlying].compactMap { $0 }.filter { !$0.isEmpty && $0 != environment.sourceID }
+        let directCandidates = KeyboardRestore.candidates(
+            preferred: nil,
+            saved: environment.defaults.string(forKey: environment.restoreKey),
+            underlying: environment.underlyingLayoutID(),
+            asciiSources: environment.enabledASCIISourceIDs()
+        ).filter { $0 != environment.sourceID }
         for candidate in directCandidates {
             if await selectAndConfirm(candidate, environment: environment) {
                 return true

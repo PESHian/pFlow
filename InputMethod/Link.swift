@@ -12,6 +12,7 @@ final class Link {
     private var activatedAt: TimeInterval = 0
     private var takeSource: String?
     private let core = InputMethodHelperCore()
+    private let serverRequirement: SecRequirement? = InputMethodWire.pinnedServerRequirement()
 
     func start() {
         connectSoon(after: 0)
@@ -51,16 +52,11 @@ final class Link {
         thread.start()
     }
 
-    /// The server must be pFlow, the app whose embedded copy matches this helper's code signature.
+    /// Authenticate the connecting server by kernel audit token against the helper's own pinned requirement.
     private func verifyServer(_ socket: Int32) -> Bool {
-        guard let peer = InputMethodWire.peerCode(socket),
-              InputMethodWire.identifier(peer) == InputMethodWire.appIdentifier,
-              SecCodeCheckValidity(peer, [], nil) == errSecSuccess,
-              let app = InputMethodWire.path(peer),
-              let requirement = InputMethodWire.requirement(ofBundle: InputMethodWire.embedded(in: app)) else { return false }
-        var me: SecCode?
-        guard SecCodeCopySelf([], &me) == errSecSuccess, let me else { return false }
-        return InputMethodWire.satisfies(me, requirement)
+        guard let requirement = serverRequirement,
+              let peer = InputMethodWire.peerCode(socket) else { return false }
+        return InputMethodWire.satisfies(peer, requirement)
     }
 
     private func readLoop(_ socket: Int32) {
@@ -90,8 +86,8 @@ final class Link {
             fd = -1
         }
         let hadTake = core.lostServer()
-        if hadTake || Self.selectedSourceID() == InputMethodWire.sourceID {
-            restoreSource(preferred: takeSource)
+        if hadTake || KeyboardRestore.currentSourceID() == InputMethodWire.sourceID {
+            _ = KeyboardRestore.restore(preferred: takeSource)
             note("server disconnected: keyboard restored")
         }
         takeSource = nil
@@ -107,6 +103,11 @@ final class Link {
             takeSource = message.source
             let event = core.begin(takeID: id, bundle: bundle, after: message.at ?? ProcessInfo.processInfo.systemUptime)
             note("begin received event=\(event == .none ? "pending" : "immediate")")
+            apply(event)
+
+        case .rebind:
+            guard let id = message.take else { return }
+            let event = core.rebind(takeID: id, after: message.at ?? ProcessInfo.processInfo.systemUptime)
             apply(event)
 
         case .mark:
@@ -162,8 +163,8 @@ final class Link {
         switch event {
         case .none:
             break
-        case let .attached(takeID, bundle):
-            send(.init(.attached, take: takeID, bundle: bundle))
+        case let .attached(takeID, bundle, at):
+            send(.init(.attached, take: takeID, bundle: bundle, at: at))
         case let .interrupted(takeID, reason):
             note("take interrupted: \(reason)")
             send(.init(.interrupted, take: takeID, reason: reason))
@@ -175,49 +176,11 @@ final class Link {
     private func checkOrphan() {
         guard InputMethodHelperCore.orphanRestoreDue(
             hasTake: core.hasActiveTake,
-            selectedIsOurs: Self.selectedSourceID() == InputMethodWire.sourceID,
+            selectedIsOurs: KeyboardRestore.currentSourceID() == InputMethodWire.sourceID,
             sinceActivation: ProcessInfo.processInfo.systemUptime - activatedAt
         ) else { return }
-        restoreSource(preferred: takeSource)
+        _ = KeyboardRestore.restore(preferred: takeSource)
         note("orphaned selection: keyboard restored")
-    }
-
-    private func restoreSource(preferred: String?) {
-        if let preferred, preferred != InputMethodWire.sourceID, Self.select(preferred) {
-            return
-        }
-        let app = InputMethodWire.appIdentifier as CFString
-        CFPreferencesAppSynchronize(app)
-        if let saved = CFPreferencesCopyAppValue(InputMethodWire.restoreKey as CFString, app) as? String,
-           saved != InputMethodWire.sourceID,
-           Self.select(saved) {
-            return
-        }
-        if let fallback = Self.firstOtherKeyboardSource() {
-            _ = Self.select(fallback)
-        }
-    }
-
-    static func select(_ id: String) -> Bool {
-        guard let list = TISCreateInputSourceList([kTISPropertyInputSourceID: id] as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
-              let source = list.first else { return false }
-        return TISSelectInputSource(source) == noErr
-    }
-
-    static func firstOtherKeyboardSource() -> String? {
-        let list = (TISCreateASCIICapableInputSourceList()?.takeRetainedValue() as? [TISInputSource]) ?? []
-        for source in list {
-            guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { continue }
-            let id = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
-            if id != InputMethodWire.sourceID { return id }
-        }
-        return nil
-    }
-
-    static func selectedSourceID() -> String? {
-        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-              let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
-        return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
     }
 
     private func note(_ line: String) {

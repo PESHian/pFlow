@@ -30,6 +30,10 @@ final class PersonInput: @unchecked Sendable {
 
     var launcherForTesting: ((PersonInput) -> Void)?
     var healthForTesting: (() -> Bool)?
+    /// Fired synchronously on the event-tap thread BEFORE a real user key-down or click
+    /// (outside pFlow's own windows) is passed through untouched to the target app (L5).
+    /// Must never block the main thread and must return within 150 ms.
+    var beforeUserInput: ((String, Int64?) -> Void)?
     /// Fired on main queue on real user key-down or click outside pFlow's own windows (L5).
     var onUserInput: ((String, Int64?) -> Void)?
     private(set) var stops = 0
@@ -114,6 +118,7 @@ final class PersonInput: @unchecked Sendable {
     func record(keyCode: Int64?, flags: CGEventFlags = [], typedChar: Character? = nil,
                 clickCommits: Bool = true, clickPoint: CGPoint? = nil, at time: UInt64 = PersonInput.now()) {
         if let keyCode {
+            beforeUserInput?("key", keyCode)
             let shortcut = !flags.intersection([.maskCommand, .maskControl]).isEmpty
             lock.withLock { tracker.key(keyCode, shortcut: shortcut, at: time) }
             spacing.onKeyDown(keyCode: keyCode,
@@ -130,9 +135,11 @@ final class PersonInput: @unchecked Sendable {
                 let ownRects = ownVisibleWindowRects()
                 outsideOwnWindow = !CaretSpacing.clickInOwnWindow(clickPoint, ownVisibleWindows: ownRects)
                 if outsideOwnWindow {
+                    beforeUserInput?("click", nil)
                     spacing.onClick()
                 }
             } else {
+                beforeUserInput?("click", nil)
                 spacing.onClick()
             }
             if outsideOwnWindow, let notify = onUserInput {
@@ -173,16 +180,25 @@ final class PersonInput: @unchecked Sendable {
     private func run() {
         let types: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
-        let options: CGEventTapOptions = CGPreflightListenEventAccess() ? .listenOnly : .defaultTap
         let callback: CGEventTapCallBack = { _, type, event, info in
             guard let info else { return Unmanaged.passUnretained(event) }
             let monitor = Unmanaged<PersonInput>.fromOpaque(info).takeUnretainedValue()
             monitor.handle(type, event)
             return Unmanaged.passUnretained(event)
         }
-        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: options,
-                                          eventsOfInterest: mask, callback: callback,
-                                          userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+        // Prefer a head pass-through tap (.defaultTap) so L5 clears marked text before
+        // the focused app sees the first click or key-down. Never alters or swallows events.
+        var usedPassThrough = true
+        var created = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                        eventsOfInterest: mask, callback: callback,
+                                        userInfo: Unmanaged.passUnretained(self).toOpaque())
+        if created == nil {
+            usedPassThrough = false
+            created = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+                                        eventsOfInterest: mask, callback: callback,
+                                        userInfo: Unmanaged.passUnretained(self).toOpaque())
+        }
+        guard let tap = created else {
             ReasonLog.note("key presses and clicks cannot be watched (no event tap)")
             lock.withLock { state = .off }
             return
@@ -195,8 +211,8 @@ final class PersonInput: @unchecked Sendable {
             runLoop = CFRunLoopGetCurrent()
             state = .on
         }
-        if options == .listenOnly { ReasonLog.note("watching key presses and clicks (listen-only tap)") }
-        else { ReasonLog.note("watching key presses and clicks (pass-through tap)") }
+        if usedPassThrough { ReasonLog.note("watching key presses and clicks (pass-through tap)") }
+        else { ReasonLog.note("watching key presses and clicks (listen-only tap)") }
         CFRunLoopRun()
     }
 

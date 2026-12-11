@@ -2,7 +2,7 @@
   "schema": 1,
   "description": "Portable L3-L6 live-cursor state machine test table (Swift and C#). States are Off -> Showing -> Stopped (forward-only per take).",
   "constants": {
-    "attachTimeoutMs": 350,
+    "attachTimeoutMs": 1800,
     "ackTimeoutMs": 1000,
     "clearTimeoutMs": 500,
     "maxBytes": 3500
@@ -49,7 +49,7 @@
       ]
     },
     {
-      "name": "attach_timeout_350ms_restores_and_falls_back_to_preview",
+      "name": "attach_timeout_1800ms_restores_and_falls_back_to_preview",
       "steps": [
         { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
         { "event": "attachTimeout", "expectState": "stopped", "expectActions": ["restoreSource", "showPreview"] },
@@ -95,14 +95,37 @@
       ]
     },
     {
-      "name": "ack_timeout_1000ms_stops_and_switches_to_preview",
+      "name": "ack_timeout_unconfirmed_waits_for_clear_and_refuses_if_clear_times_out",
       "steps": [
         { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
         { "event": "attached", "expectState": "showing", "expectActions": [] },
         { "event": "update", "bytes": 15, "seq": 1, "expectState": "showing", "expectActions": ["mark"] },
         { "event": "ackTimeout", "expectState": "stopped", "expectActions": ["clear", "restoreSource", "showPreview"] },
         { "event": "update", "bytes": 25, "seq": 2, "expectState": "stopped", "expectActions": ["updatePreview"] },
+        { "event": "releaseReady", "expectState": "stopped", "expectActions": ["clearAndWait"] },
+        { "event": "clearTimeout", "expectState": "stopped", "expectActions": ["restoreSource", "refuseComposing"] }
+      ]
+    },
+    {
+      "name": "ack_timeout_confirmed_clear_before_release_delivers",
+      "steps": [
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "attached", "expectState": "showing", "expectActions": [] },
+        { "event": "update", "bytes": 15, "seq": 1, "expectState": "showing", "expectActions": ["mark"] },
+        { "event": "ackTimeout", "expectState": "stopped", "expectActions": ["clear", "restoreSource", "showPreview"] },
+        { "event": "clearConfirmed", "expectState": "stopped", "expectActions": [] },
         { "event": "releaseReady", "expectState": "stopped", "expectActions": ["deliver"] }
+      ]
+    },
+    {
+      "name": "ack_timeout_confirmed_during_release_clear_wait_delivers",
+      "steps": [
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "attached", "expectState": "showing", "expectActions": [] },
+        { "event": "update", "bytes": 15, "seq": 1, "expectState": "showing", "expectActions": ["mark"] },
+        { "event": "ackTimeout", "expectState": "stopped", "expectActions": ["clear", "restoreSource", "showPreview"] },
+        { "event": "releaseReady", "expectState": "stopped", "expectActions": ["clearAndWait"] },
+        { "event": "clearConfirmed", "expectState": "stopped", "expectActions": ["restoreSource", "deliver"] }
       ]
     },
     {
@@ -147,13 +170,31 @@
       ]
     },
     {
-      "name": "helper_died_mid_take_restores_and_switches_to_preview",
+      "name": "helper_died_after_mark_switches_to_preview_and_refuses_composing_on_release",
       "steps": [
         { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
         { "event": "attached", "expectState": "showing", "expectActions": [] },
         { "event": "update", "bytes": 18, "seq": 1, "expectState": "showing", "expectActions": ["mark"] },
         { "event": "helperDied", "expectState": "stopped", "expectActions": ["restoreSource", "showPreview"] },
         { "event": "update", "bytes": 30, "seq": 2, "expectState": "stopped", "expectActions": ["updatePreview"] },
+        { "event": "releaseReady", "expectState": "stopped", "expectActions": ["refuseComposing"] }
+      ]
+    },
+    {
+      "name": "helper_died_while_armed_before_mark_delivers_on_release",
+      "steps": [
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "helperDied", "expectState": "stopped", "expectActions": ["restoreSource", "showPreview"] },
+        { "event": "update", "bytes": 20, "seq": 1, "expectState": "stopped", "expectActions": ["updatePreview"] },
+        { "event": "releaseReady", "expectState": "stopped", "expectActions": ["deliver"] }
+      ]
+    },
+    {
+      "name": "helper_died_attached_before_any_mark_delivers_on_release",
+      "steps": [
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "attached", "expectState": "showing", "expectActions": [] },
+        { "event": "helperDied", "expectState": "stopped", "expectActions": ["restoreSource", "showPreview"] },
         { "event": "releaseReady", "expectState": "stopped", "expectActions": ["deliver"] }
       ]
     },
@@ -199,6 +240,49 @@
         { "event": "attached", "expectState": "stopped", "expectActions": [] },
         { "event": "ack", "seq": 1, "expectState": "stopped", "expectActions": [] },
         { "event": "attachTimeout", "expectState": "stopped", "expectActions": [] }
+      ]
+    },
+    {
+      "name": "events_during_release_clear_wait_are_ignored_until_clear_confirmed",
+      "steps": [
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "attached", "expectState": "showing", "expectActions": [] },
+        { "event": "update", "bytes": 18, "seq": 1, "expectState": "showing", "expectActions": ["mark"] },
+        { "event": "releaseReady", "expectState": "showing", "expectActions": ["clearAndWait"] },
+        { "event": "userKeyOrClick", "expectState": "showing", "expectActions": [] },
+        { "event": "focusChanged", "expectState": "showing", "expectActions": [] },
+        { "event": "appEndedComposition", "expectState": "showing", "expectActions": [] },
+        { "event": "clearConfirmed", "expectState": "stopped", "expectActions": ["restoreSource", "deliver"] }
+      ]
+    },
+    {
+      "name": "cancel_during_release_clear_wait_clears_restores_cancels",
+      "steps": [
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "attached", "expectState": "showing", "expectActions": [] },
+        { "event": "update", "bytes": 18, "seq": 1, "expectState": "showing", "expectActions": ["mark"] },
+        { "event": "releaseReady", "expectState": "showing", "expectActions": ["clearAndWait"] },
+        { "event": "cancel", "expectState": "stopped", "expectActions": ["clear", "restoreSource", "cancelTake"] }
+      ]
+    },
+    {
+      "name": "oversize_update_before_attach_stops_on_attach",
+      "steps": [
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "update", "bytes": 3501, "seq": 1, "expectState": "off", "expectActions": [] },
+        { "event": "attached", "expectState": "stopped", "expectActions": ["restoreSource", "showPreview"] },
+        { "event": "releaseReady", "expectState": "stopped", "expectActions": ["deliver"] }
+      ]
+    },
+    {
+      "name": "second_key_down_resets_previous_take_state",
+      "steps": [
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "attached", "expectState": "showing", "expectActions": [] },
+        { "event": "update", "bytes": 18, "seq": 1, "expectState": "showing", "expectActions": ["mark"] },
+        { "event": "helperDied", "expectState": "stopped", "expectActions": ["restoreSource", "showPreview"] },
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "releaseReady", "expectState": "stopped", "expectActions": ["restoreSource", "deliver"] }
       ]
     }
   ]

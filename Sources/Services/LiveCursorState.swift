@@ -4,7 +4,7 @@ import Foundation
 /// Forward-only: `off` -> `showing` -> `stopped`. Mirrors `shared/live-cursor/state-table.json`
 /// so Windows C# can port the exact same transitions and test rows.
 struct LiveCursorState: Equatable {
-    static let attachTimeoutMs = 350
+    static let attachTimeoutMs = 1800
     static let ackTimeoutMs = 1000
     static let clearTimeoutMs = 500
     static let maxBytes = 3500
@@ -55,6 +55,10 @@ struct LiveCursorState: Equatable {
     private(set) var armed = false
     /// True once non-empty marked text has been sent in `.showing` and not yet cleared.
     private(set) var hasMarked = false
+    /// True when live stopped after a mark without a confirmed clear (dead or stalled helper).
+    private(set) var unconfirmedComposition = false
+    /// True once the helper disconnected during this take.
+    private(set) var helperDead = false
     /// Pending update received while still armed waiting for attach.
     private(set) var pendingBeforeAttach: PendingUpdate?
     /// Sequence number of the newest mark waiting for an ack.
@@ -115,6 +119,7 @@ struct LiveCursorState: Equatable {
                 pendingAckSeq = seq
                 return [.mark]
             case .stopped:
+                guard !awaitingReleaseClear else { return [] }
                 return [.updatePreview]
             }
 
@@ -127,6 +132,7 @@ struct LiveCursorState: Equatable {
         case .ackTimeout:
             guard phase == .showing, !awaitingReleaseClear, pendingAckSeq != nil else { return [] }
             phase = .stopped
+            unconfirmedComposition = hasMarked
             hasMarked = false
             pendingAckSeq = nil
             return [.clear, .restoreSource, .showPreview]
@@ -147,15 +153,18 @@ struct LiveCursorState: Equatable {
             return []
 
         case .helperDied:
+            helperDead = true
             if awaitingReleaseClear {
                 awaitingReleaseClear = false
                 hasMarked = false
+                unconfirmedComposition = false
                 pendingAckSeq = nil
                 phase = .stopped
                 return [.restoreSource, .refuseComposing]
             }
             if phase == .showing {
                 phase = .stopped
+                unconfirmedComposition = hasMarked
                 hasMarked = false
                 pendingAckSeq = nil
                 return [.restoreSource, .showPreview]
@@ -182,29 +191,45 @@ struct LiveCursorState: Equatable {
                 phase = .stopped
                 return [.restoreSource, .deliver]
             }
+            if phase == .stopped, unconfirmedComposition {
+                if helperDead {
+                    unconfirmedComposition = false
+                    return [.refuseComposing]
+                }
+                awaitingReleaseClear = true
+                return [.clearAndWait]
+            }
             return [.deliver]
 
         case .clearConfirmed:
-            guard awaitingReleaseClear else { return [] }
-            awaitingReleaseClear = false
-            hasMarked = false
-            pendingAckSeq = nil
-            phase = .stopped
-            return [.restoreSource, .deliver]
+            if awaitingReleaseClear {
+                awaitingReleaseClear = false
+                hasMarked = false
+                unconfirmedComposition = false
+                pendingAckSeq = nil
+                phase = .stopped
+                return [.restoreSource, .deliver]
+            }
+            if unconfirmedComposition {
+                unconfirmedComposition = false
+            }
+            return []
 
         case .clearTimeout:
             guard awaitingReleaseClear else { return [] }
             awaitingReleaseClear = false
             hasMarked = false
+            unconfirmedComposition = false
             pendingAckSeq = nil
             phase = .stopped
             return [.restoreSource, .refuseComposing]
 
         case .cancel:
-            if phase == .showing {
-                let needsClear = hasMarked || awaitingReleaseClear
+            if phase == .showing || awaitingReleaseClear {
+                let needsClear = hasMarked || awaitingReleaseClear || unconfirmedComposition
                 phase = .stopped
                 hasMarked = false
+                unconfirmedComposition = false
                 awaitingReleaseClear = false
                 pendingAckSeq = nil
                 return needsClear ? [.clear, .restoreSource, .cancelTake] : [.restoreSource, .cancelTake]
@@ -214,6 +239,7 @@ struct LiveCursorState: Equatable {
                 phase = .stopped
                 return [.restoreSource, .cancelTake]
             }
+            unconfirmedComposition = false
             awaitingReleaseClear = false
             return [.cancelTake]
         }

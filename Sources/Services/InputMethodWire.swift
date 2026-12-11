@@ -1,3 +1,5 @@
+import Carbon
+import CryptoKit
 import Foundation
 import Security
 
@@ -43,6 +45,7 @@ enum InputMethodWire {
     struct Message: Codable, Equatable {
         enum Kind: String, Codable {
             case begin
+            case rebind
             case attached
             case mark
             case marked
@@ -158,16 +161,189 @@ enum InputMethodWire {
         return dict[kSecCodeInfoIdentifier as String] as? String
     }
 
-    static func path(_ code: SecCode) -> URL? {
+    static func selfLeafCertificateSHA1() -> String? {
+        var me: SecCode?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me else { return nil }
         var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
-        var url: CFURL?
-        guard SecCodeCopyPath(staticCode, [], &url) == errSecSuccess else { return nil }
-        return url as URL?
+        guard SecCodeCopyStaticCode(me, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let dict = info as? [String: Any],
+              let certs = dict[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = certs.first else { return nil }
+        let der = SecCertificateCopyData(leaf) as Data
+        return Insecure.SHA1.hash(data: der).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Builds the fixed `SecRequirement` string held by the helper to authenticate pFlow.
+    /// Never reads anything from the connecting peer's bundle.
+    static func serverRequirementString(
+        isRelease: Bool = InputMethodWire.isReleaseBuild,
+        appIdentifier: String = InputMethodWire.appIdentifier,
+        developerTeam: String? = Bundle.main.object(forInfoDictionaryKey: "PFLOWUpdateTeamID") as? String,
+        selfLeafCertSHA1: String? = InputMethodWire.selfLeafCertificateSHA1()
+    ) -> String? {
+        let team = developerTeam?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let validTeam = team.count == 10 && team.allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber) }
+        let leaf = selfLeafCertSHA1?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let validLeaf = leaf.count == 40 && leaf.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+
+        if isRelease {
+            if validTeam {
+                return "identifier \"\(appIdentifier)\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"\(team)\""
+            }
+            if validLeaf {
+                return "identifier \"\(appIdentifier)\" and certificate leaf = H\"\(leaf)\""
+            }
+            // Release builds must never accept an unsigned or ad-hoc peer.
+            return nil
+        }
+
+        if validLeaf {
+            return "identifier \"\(appIdentifier)\" and certificate leaf = H\"\(leaf)\""
+        }
+        return "identifier \"\(appIdentifier)\""
+    }
+
+    static func pinnedServerRequirement(
+        isRelease: Bool = InputMethodWire.isReleaseBuild,
+        appIdentifier: String = InputMethodWire.appIdentifier,
+        developerTeam: String? = Bundle.main.object(forInfoDictionaryKey: "PFLOWUpdateTeamID") as? String,
+        selfLeafCertSHA1: String? = InputMethodWire.selfLeafCertificateSHA1()
+    ) -> SecRequirement? {
+        guard let text = serverRequirementString(
+            isRelease: isRelease,
+            appIdentifier: appIdentifier,
+            developerTeam: developerTeam,
+            selfLeafCertSHA1: selfLeafCertSHA1
+        ) else { return nil }
+        var req: SecRequirement?
+        guard SecRequirementCreateWithString(text as CFString, [], &req) == errSecSuccess else { return nil }
+        return req
     }
 
     static func embedded(in app: URL) -> URL {
         app.appendingPathComponent("Contents/Library/Input Methods").appendingPathComponent(bundleName)
+    }
+}
+
+/// Single keyboard-restore rule shared by every layer (active take exit, post-take watchdog,
+/// helper disconnect/orphan watchdog, and launch-time restore/cleanup).
+/// Order: preferred -> saved `inputMethodRestoreSource` -> underlying keyboard layout ->
+/// enabled ASCII-capable sources -> enable + select ABC. Always excludes `allOwnSourceIDs`.
+enum KeyboardRestore {
+    static let abcSourceID = "com.apple.keylayout.ABC"
+
+    struct Environment {
+        var currentSourceID: () -> String?
+        var readSaved: () -> String?
+        var clearSaved: () -> Void
+        var underlyingLayoutID: () -> String?
+        var enabledASCIISourceIDs: () -> [String]
+        var isEnabled: (String) -> Bool
+        var enableSource: (String) -> Bool
+        var selectSource: (String) -> Bool
+
+        static func live(appID: String = InputMethodWire.appIdentifier) -> Environment {
+            let cfApp = appID as CFString
+            let cfKey = InputMethodWire.restoreKey as CFString
+            return Environment(
+                currentSourceID: { KeyboardRestore.currentSourceID() },
+                readSaved: {
+                    CFPreferencesAppSynchronize(cfApp)
+                    return CFPreferencesCopyAppValue(cfKey, cfApp) as? String
+                },
+                clearSaved: {
+                    CFPreferencesSetAppValue(cfKey, nil, cfApp)
+                    CFPreferencesAppSynchronize(cfApp)
+                },
+                underlyingLayoutID: { KeyboardRestore.underlyingLayoutID() },
+                enabledASCIISourceIDs: { KeyboardRestore.enabledASCIISourceIDs() },
+                isEnabled: { KeyboardRestore.source(id: $0, enabledOnly: true) != nil },
+                enableSource: { id in
+                    guard let src = KeyboardRestore.source(id: id, enabledOnly: false) else { return false }
+                    return TISEnableInputSource(src) == noErr
+                },
+                selectSource: { KeyboardRestore.select($0) }
+            )
+        }
+    }
+
+    static func candidates(
+        preferred: String?,
+        saved: String?,
+        underlying: String?,
+        asciiSources: [String]
+    ) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for id in [preferred, saved, underlying].compactMap({ $0 }) + asciiSources {
+            guard !id.isEmpty, !InputMethodWire.allOwnSourceIDs.contains(id), seen.insert(id).inserted else { continue }
+            out.append(id)
+        }
+        return out
+    }
+
+    @discardableResult
+    static func restore(preferred: String? = nil, environment: Environment = .live()) -> String? {
+        let list = candidates(
+            preferred: preferred,
+            saved: environment.readSaved(),
+            underlying: environment.underlyingLayoutID(),
+            asciiSources: environment.enabledASCIISourceIDs()
+        )
+        for id in list {
+            if environment.selectSource(id) {
+                environment.clearSaved()
+                return id
+            }
+        }
+        if !environment.isEnabled(abcSourceID) {
+            _ = environment.enableSource(abcSourceID)
+        }
+        if environment.selectSource(abcSourceID) {
+            environment.clearSaved()
+            return abcSourceID
+        }
+        return nil
+    }
+
+    static func currentSourceID() -> String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+        return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+    }
+
+    static func sources(id: String, enabledOnly: Bool) -> [TISInputSource] {
+        (TISCreateInputSourceList([kTISPropertyInputSourceID: id] as CFDictionary, !enabledOnly)?.takeRetainedValue() as? [TISInputSource]) ?? []
+    }
+
+    static func source(id: String, enabledOnly: Bool) -> TISInputSource? {
+        sources(id: id, enabledOnly: enabledOnly).first
+    }
+
+    @discardableResult
+    static func select(_ id: String) -> Bool {
+        guard let src = source(id: id, enabledOnly: true) else { return false }
+        return TISSelectInputSource(src) == noErr
+    }
+
+    static func underlyingLayoutID() -> String? {
+        guard let layout = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(layout, kTISPropertyInputSourceID) else { return nil }
+        let id = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+        return InputMethodWire.allOwnSourceIDs.contains(id) ? nil : id
+    }
+
+    static func enabledASCIISourceIDs() -> [String] {
+        let list = (TISCreateASCIICapableInputSourceList()?.takeRetainedValue() as? [TISInputSource]) ?? []
+        var out: [String] = []
+        for source in list {
+            guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { continue }
+            let id = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+            if !InputMethodWire.allOwnSourceIDs.contains(id) { out.append(id) }
+        }
+        return out
     }
 }
 
@@ -185,7 +361,7 @@ protocol LiveMarkedClient: AnyObject {
 final class InputMethodHelperCore {
     enum Event: Equatable {
         case none
-        case attached(takeID: String, bundle: String?)
+        case attached(takeID: String, bundle: String?, at: TimeInterval)
         case interrupted(takeID: String, reason: String)
     }
 
@@ -218,7 +394,19 @@ final class InputMethodHelperCore {
         if let last = lastActivation, last.at >= after, last.client.bundle == bundle {
             boundController = last.controller
             boundClient = last.client
-            return .attached(takeID: takeID, bundle: last.client.bundle)
+            return .attached(takeID: takeID, bundle: last.client.bundle, at: last.at)
+        }
+        return .none
+    }
+
+    /// Updates the activation freshness threshold when pFlow performs a re-select bounce.
+    func rebind(takeID: String, after: TimeInterval) -> Event {
+        guard self.takeID == takeID, !interrupted, boundController == nil, let targetBundle else { return .none }
+        self.after = after
+        if let last = lastActivation, last.at >= after, last.client.bundle == targetBundle {
+            boundController = last.controller
+            boundClient = last.client
+            return .attached(takeID: takeID, bundle: last.client.bundle, at: last.at)
         }
         return .none
     }
@@ -232,7 +420,7 @@ final class InputMethodHelperCore {
             guard fresh else { return .none }
             boundController = controller
             boundClient = client
-            return .attached(takeID: takeID, bundle: client.bundle)
+            return .attached(takeID: takeID, bundle: client.bundle, at: time)
         }
         if boundController == controller {
             boundClient = client
@@ -270,8 +458,9 @@ final class InputMethodHelperCore {
     func clear(takeID: String) -> (ok: Bool, markedLength: Int) {
         guard self.takeID == takeID else { return (false, 0) }
         guard let client = boundClient else {
+            let wasMarked = hasMarked
             hasMarked = false
-            return (true, 0)
+            return (!wasMarked, 0)
         }
         client.setMarked("")
         hasMarked = false

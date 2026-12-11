@@ -107,7 +107,7 @@ struct LiveCursorM1Tests {
             let cid = ObjectIdentifier(controller)
             let client = FakeMarkedClient(bundle: "com.apple.TextEdit")
             #expect(core.begin(takeID: "t1", bundle: "com.apple.TextEdit", after: 10) == .none)
-            #expect(core.activated(controller: cid, client: client, at: 10.02) == .attached(takeID: "t1", bundle: "com.apple.TextEdit"))
+            #expect(core.activated(controller: cid, client: client, at: 10.02) == .attached(takeID: "t1", bundle: "com.apple.TextEdit", at: 10.02))
             let m = core.mark(takeID: "t1", text: "Harbor lights")
             #expect(m.ok && m.markedLength == 13 && core.hasMarked)
 
@@ -161,7 +161,40 @@ struct LiveCursorM1Tests {
             let client = FakeMarkedClient(bundle: "com.apple.Notes")
             _ = core.activated(controller: ObjectIdentifier(stale), client: client, at: 5.0)
             #expect(core.begin(takeID: "t4", bundle: "com.apple.Notes", after: 10.0) == .none)
-            #expect(core.activated(controller: ObjectIdentifier(fresh), client: client, at: 10.05) == .attached(takeID: "t4", bundle: "com.apple.Notes"))
+            #expect(core.activated(controller: ObjectIdentifier(fresh), client: client, at: 10.05) == .attached(takeID: "t4", bundle: "com.apple.Notes", at: 10.05))
+        }
+
+        // Rebind pause during bounce deselect gap ignores flushed stale activation, then binds fresh activation.
+        do {
+            let core = InputMethodHelperCore()
+            let controller = DummyController()
+            let cid = ObjectIdentifier(controller)
+            let client = FakeMarkedClient(bundle: "com.apple.Safari")
+            #expect(core.begin(takeID: "t5", bundle: "com.apple.Safari", after: 40.0) == .none)
+            // Pause during deselect gap: flushed activation at 40.35 is ignored.
+            #expect(core.rebind(takeID: "t5", after: 1e15) == .none)
+            #expect(core.activated(controller: cid, client: client, at: 40.35) == .none)
+            // Re-select at 40.40: fresh activation at 40.41 binds.
+            #expect(core.rebind(takeID: "t5", after: 40.40) == .none)
+            #expect(core.activated(controller: cid, client: client, at: 40.41) == .attached(takeID: "t5", bundle: "com.apple.Safari", at: 40.41))
+        }
+
+        // Clear with nil client after mark never falsely reports ok (Notes/orphan safety).
+        do {
+            let core = InputMethodHelperCore()
+            _ = core.begin(takeID: "t6", bundle: "com.apple.Notes", after: 60.0)
+            // Never attached (no boundClient), never marked -> clear ok.
+            #expect(core.clear(takeID: "t6").ok)
+            // Unknown take -> clear not ok.
+            #expect(!core.clear(takeID: "wrong-take").ok)
+            // Marked on sticky client -> clear reports ok=false with remaining markedLength.
+            let sticky = FakeMarkedClient(bundle: "com.apple.Notes")
+            sticky.stickMarkedOnClear = true
+            let cid = ObjectIdentifier(DummyController())
+            _ = core.activated(controller: cid, client: sticky, at: 60.02)
+            _ = core.mark(takeID: "t6", text: "Sticky words")
+            let res = core.clear(takeID: "t6")
+            #expect(!res.ok && res.markedLength == 12)
         }
     }
 
@@ -212,48 +245,106 @@ struct LiveCursorM1Tests {
         #endif
     }
 
-    // MARK: 5. 350 ms attach fallback restores keyboard and opens backup preview
+    // MARK: 5. 1.8 s attach loop with up to 3 re-select bounces and fallback to backup preview
 
-    @Test func attachTimeoutFallsBackToPreviewAndRestoresKeyboard() async throws {
-        let link = InputMethodLink()
-        var currentSource = "com.apple.keylayout.US"
-        var restoredTo: [String?] = []
-        var fallbackTexts: [String] = []
-        var sent: [InputMethodWire.Message] = []
+    @Test func attachBouncesRescueHeldBackActivationAndFallBackAtTimeout() async throws {
+        // Case A: bounce rescues a held-back activation (preview stays hidden).
+        do {
+            let link = InputMethodLink()
+            var currentSource = "com.apple.keylayout.US"
+            var fallbackTexts: [String] = []
+            var sent: [InputMethodWire.Message] = []
+            var selectOurCount = 0
 
-        link.hooks.isEnabled = { true }
-        link.hooks.currentSourceID = { currentSource }
-        link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
-        link.hooks.restoreKeyboard = { pref in
-            restoredTo.append(pref)
-            currentSource = pref ?? "com.apple.keylayout.ABC"
-            return true
+            link.hooks.isEnabled = { true }
+            link.hooks.currentSourceID = { currentSource }
+            link.hooks.selectSource = { id in currentSource = id; return true }
+            link.hooks.selectOurSource = {
+                selectOurCount += 1
+                currentSource = InputMethodWire.sourceID
+                if selectOurCount == 3 {
+                    let now = link.hooks.uptime()
+                    DispatchQueue.main.async {
+                        link.receive(.init(.attached, take: "t-bounce", bundle: "com.apple.Safari", at: now))
+                    }
+                }
+                return true
+            }
+            link.hooks.restoreKeyboard = { pref in currentSource = pref ?? "com.apple.keylayout.ABC"; return true }
+            link.hooks.saveRestoreSource = { _ in }
+            link.hooks.clearRestoreSource = {}
+            link.hooks.launchHelper = {}
+            link.hooks.attachTimeout = .milliseconds(500)
+            link.hooks.maxAttachBounces = 3
+            link.hooks.firstBounceDelay = .milliseconds(40)
+            link.hooks.bounceInterval = .milliseconds(40)
+            link.hooks.bounceGap = .milliseconds(15)
+            link.hooks.watchdogDelay = .seconds(60)
+            link.sendOverride = { msg in sent.append(msg); return true }
+            link.onFallbackToPreview = { fallbackTexts.append($0) }
+
+            #expect(LiveCursorState.attachTimeoutMs == 1800)
+            let showNow = link.beginTake(takeID: "t-bounce", liveEnabled: true, allowed: true, targetBundleID: "com.apple.Safari")
+            #expect(!showNow)
+            link.updateText("Rescued phrase")
+
+            try await Task.sleep(for: .milliseconds(250))
+            #expect(link.currentPhaseForTesting == .showing)
+            #expect(link.metrics.attached)
+            #expect(link.metrics.attachBounces == 2)
+            #expect(fallbackTexts.isEmpty, "preview must stay hidden when bounce rescues attach")
+            #expect(sent.contains { $0.kind == .rebind && ($0.at ?? 0) >= 1e14 })
+            #expect(sent.contains { $0.kind == .mark && $0.text == "Rescued phrase" })
+            link.endTake(clearMarked: false)
         }
-        link.hooks.saveRestoreSource = { _ in }
-        link.hooks.clearRestoreSource = {}
-        link.hooks.launchHelper = {}
-        link.hooks.attachTimeout = .milliseconds(80)
-        link.hooks.watchdogDelay = .seconds(60)
-        link.sendOverride = { msg in sent.append(msg); return true }
-        link.onFallbackToPreview = { fallbackTexts.append($0) }
 
-        #expect(LiveCursorState.attachTimeoutMs == 350)
-        let showNow = link.beginTake(takeID: "t-timeout", liveEnabled: true, allowed: true, targetBundleID: "com.apple.TextEdit")
-        #expect(!showNow, "preview stays hidden during 350 ms attach window")
-        #expect(currentSource == InputMethodWire.sourceID)
-        link.updateText("Early phrase")
-        #expect(fallbackTexts.isEmpty)
+        // Case B: all 3 bounces fail -> timeout restores keyboard and opens backup preview.
+        do {
+            let link = InputMethodLink()
+            var currentSource = "com.apple.keylayout.US"
+            var restoredTo: [String?] = []
+            var fallbackTexts: [String] = []
+            var sent: [InputMethodWire.Message] = []
 
-        try await Task.sleep(for: .milliseconds(160))
-        #expect(link.currentPhaseForTesting == .stopped)
-        #expect(currentSource == "com.apple.keylayout.US", "keyboard restored on attach timeout")
-        #expect(restoredTo == ["com.apple.keylayout.US"])
-        #expect(fallbackTexts == ["Early phrase"])
+            link.hooks.isEnabled = { true }
+            link.hooks.currentSourceID = { currentSource }
+            link.hooks.selectSource = { id in currentSource = id; return true }
+            link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
+            link.hooks.restoreKeyboard = { pref in
+                restoredTo.append(pref)
+                currentSource = pref ?? "com.apple.keylayout.ABC"
+                return true
+            }
+            link.hooks.saveRestoreSource = { _ in }
+            link.hooks.clearRestoreSource = {}
+            link.hooks.launchHelper = {}
+            link.hooks.attachTimeout = .milliseconds(220)
+            link.hooks.maxAttachBounces = 3
+            link.hooks.firstBounceDelay = .milliseconds(30)
+            link.hooks.bounceInterval = .milliseconds(35)
+            link.hooks.bounceGap = .milliseconds(10)
+            link.hooks.watchdogDelay = .seconds(60)
+            link.sendOverride = { msg in sent.append(msg); return true }
+            link.onFallbackToPreview = { fallbackTexts.append($0) }
 
-        // Late attach is ignored (forward-only).
-        link.receive(.init(.attached, take: "t-timeout", bundle: "com.apple.TextEdit"))
-        #expect(link.currentPhaseForTesting == .stopped)
-        link.endTake(clearMarked: false)
+            let showNow = link.beginTake(takeID: "t-timeout", liveEnabled: true, allowed: true, targetBundleID: "com.apple.TextEdit")
+            #expect(!showNow, "preview stays hidden during attach window")
+            #expect(currentSource == InputMethodWire.sourceID)
+            link.updateText("Early phrase")
+            #expect(fallbackTexts.isEmpty)
+
+            try await Task.sleep(for: .milliseconds(320))
+            #expect(link.currentPhaseForTesting == .stopped)
+            #expect(link.metrics.attachBounces == 3)
+            #expect(currentSource == "com.apple.keylayout.US", "keyboard restored on attach timeout")
+            #expect(restoredTo == ["com.apple.keylayout.US"])
+            #expect(fallbackTexts == ["Early phrase"])
+
+            // Late attach is ignored (forward-only).
+            link.receive(.init(.attached, take: "t-timeout", bundle: "com.apple.TextEdit"))
+            #expect(link.currentPhaseForTesting == .stopped)
+            link.endTake(clearMarked: false)
+        }
     }
 
     // MARK: 6. Release clear confirmation -> paste vs missing confirmation -> Refusal 6
@@ -437,6 +528,7 @@ struct LiveCursorM1Tests {
         #expect(!TextInjector.allowsLiveAtCursor(ownWindow: false, password: false, secureInput: false, terminalOrRemote: nil, menuOpen: false, fieldEditable: false, foreignComposing: false, hasSelection: false))
         #expect(!TextInjector.allowsLiveAtCursor(ownWindow: false, password: false, secureInput: false, terminalOrRemote: nil, menuOpen: false, fieldEditable: true, foreignComposing: true, hasSelection: false))
         #expect(!TextInjector.allowsLiveAtCursor(ownWindow: false, password: false, secureInput: false, terminalOrRemote: nil, menuOpen: false, fieldEditable: true, foreignComposing: false, hasSelection: true))
+        #expect(!TextInjector.allowsLiveAtCursor(ownWindow: false, password: false, secureInput: false, terminalOrRemote: nil, menuOpen: false, fieldEditable: true, foreignComposing: false, hasSelection: false, electronAXJustWoke: true))
 
         // Cleanup NEVER disables, stops, or deletes the Release helper, but DOES restore keyboard if left selected at launch.
         let scratch = ScratchDefaults("pflow.m1.cleanup")
@@ -471,5 +563,317 @@ struct LiveCursorM1Tests {
         let note = LiveTextMode.note(for: .showWords)
         #expect(note.contains("at the cursor"))
         #expect(note.contains("backup"))
+    }
+
+    // MARK: 9. Dead or stalled helper after mark refuses with Refusal 6 (.composing)
+
+    @Test func deadOrStalledHelperAfterMarkRefusesWithComposing() async throws {
+        // Helper dies mid-take after showing marked text -> Refusal 6, 0 pastes.
+        do {
+            let link = InputMethodLink()
+            var currentSource = "com.apple.keylayout.US"
+            var pasteCount = 0
+            link.hooks.isEnabled = { true }
+            link.hooks.currentSourceID = { currentSource }
+            link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
+            link.hooks.restoreKeyboard = { pref in currentSource = pref ?? "com.apple.keylayout.ABC"; return true }
+            link.hooks.saveRestoreSource = { _ in }
+            link.hooks.clearRestoreSource = {}
+            link.hooks.launchHelper = {}
+            link.hooks.watchdogDelay = .seconds(60)
+            link.sendOverride = { _ in true }
+
+            let board = NSPasteboard(name: .init("pflow.m1.dead.\(UUID())"))
+            defer { board.releaseGlobally() }
+            _ = PasteboardSnapshot.writeText("prior copy", to: board)
+            let injector = TextInjector(pasteboard: board, spacing: CaretSpacing())
+            injector.keysHeld = { false }
+            injector.sendPaste = { pasteCount += 1; return true }
+            injector.pasteFactsProvider = { keys, clip in
+                DeliveryFacts(keyDownApp: 1, frontApp: 1, keysStillHeld: keys, clipboardUnavailable: clip)
+            }
+
+            _ = link.beginTake(takeID: "t-dead", liveEnabled: true, allowed: true, targetBundleID: "com.apple.Notes")
+            link.receive(.init(.attached, take: "t-dead", bundle: "com.apple.Notes"))
+            link.updateText("Orphaned draft")
+            link.helperDisconnected()
+            #expect(currentSource == "com.apple.keylayout.US")
+
+            let outcome = await injector.deliver("Orphaned draft.", formatted: nil) {
+                await link.prepareForDelivery()
+            }
+            guard case .refused(let decision) = outcome else {
+                Issue.record("Expected Refusal 6 when helper died after mark, got \(outcome)")
+                return
+            }
+            #expect(decision.refusal == .composing)
+            #expect(pasteCount == 0)
+        }
+
+        // Ack timeout (stalled helper) without clearConfirmed -> release waits for clear -> timeout -> Refusal 6.
+        do {
+            let link = InputMethodLink()
+            var currentSource = "com.apple.keylayout.US"
+            var pasteCount = 0
+            link.hooks.isEnabled = { true }
+            link.hooks.currentSourceID = { currentSource }
+            link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
+            link.hooks.restoreKeyboard = { pref in currentSource = pref ?? "com.apple.keylayout.ABC"; return true }
+            link.hooks.saveRestoreSource = { _ in }
+            link.hooks.clearRestoreSource = {}
+            link.hooks.launchHelper = {}
+            link.hooks.ackTimeout = .milliseconds(50)
+            link.hooks.clearTimeout = .milliseconds(60)
+            link.hooks.watchdogDelay = .seconds(60)
+            link.sendOverride = { _ in true }
+
+            let board = NSPasteboard(name: .init("pflow.m1.stall.\(UUID())"))
+            defer { board.releaseGlobally() }
+            _ = PasteboardSnapshot.writeText("prior copy", to: board)
+            let injector = TextInjector(pasteboard: board, spacing: CaretSpacing())
+            injector.keysHeld = { false }
+            injector.sendPaste = { pasteCount += 1; return true }
+            injector.pasteFactsProvider = { keys, clip in
+                DeliveryFacts(keyDownApp: 1, frontApp: 1, keysStillHeld: keys, clipboardUnavailable: clip)
+            }
+
+            _ = link.beginTake(takeID: "t-stall", liveEnabled: true, allowed: true, targetBundleID: "com.apple.Notes")
+            link.receive(.init(.attached, take: "t-stall", bundle: "com.apple.Notes"))
+            link.updateText("Stalled draft")
+            try await Task.sleep(for: .milliseconds(90))
+            #expect(link.currentPhaseForTesting == .stopped)
+
+            let outcome = await injector.deliver("Stalled draft.", formatted: nil) {
+                await link.prepareForDelivery()
+            }
+            guard case .refused(let decision) = outcome else {
+                Issue.record("Expected Refusal 6 when stalled helper never confirmed clear, got \(outcome)")
+                return
+            }
+            #expect(decision.refusal == .composing)
+            #expect(pasteCount == 0)
+        }
+    }
+
+    // MARK: 10. L5 synchronous pre-event tap clear (confirmed vs leftover)
+
+    @Test func tapPreEventClearConfirmsSynchronouslyAndLogsLeftoverOnFailure() async throws {
+        // Case A: helper confirms clear within 150 ms -> returns true, 0 leftovers, stops live cursor.
+        do {
+            let link = InputMethodLink()
+            var currentSource = "com.apple.keylayout.US"
+            var fallbackTexts: [String] = []
+            link.hooks.isEnabled = { true }
+            link.hooks.currentSourceID = { currentSource }
+            link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
+            link.hooks.restoreKeyboard = { pref in currentSource = pref ?? "com.apple.keylayout.ABC"; return true }
+            link.hooks.saveRestoreSource = { _ in }
+            link.hooks.clearRestoreSource = {}
+            link.hooks.launchHelper = {}
+            link.hooks.tapClearTimeoutMs = 150
+            link.hooks.watchdogDelay = .seconds(60)
+            link.onFallbackToPreview = { fallbackTexts.append($0) }
+            link.sendOverride = { [weak link] msg in
+                if msg.kind == .clear {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(10)) {
+                        link?.signalTapClearIfWaiting(takeID: msg.take, ok: true, markedLength: 0)
+                    }
+                }
+                return true
+            }
+
+            _ = link.beginTake(takeID: "t-tap-ok", liveEnabled: true, allowed: true, targetBundleID: "com.google.Chrome")
+            link.receive(.init(.attached, take: "t-tap-ok", bundle: "com.google.Chrome"))
+            link.updateText("Click draft")
+
+            let confirmed = await withCheckedContinuation { cont in
+                DispatchQueue.global().async {
+                    cont.resume(returning: link.clearBeforeUserInputSync(kind: "click", keyCode: nil))
+                }
+            }
+            try await Task.sleep(for: .milliseconds(40))
+            #expect(confirmed)
+            #expect(link.metrics.leftoverCount == 0)
+            #expect(link.currentPhaseForTesting == .stopped)
+            #expect(currentSource == "com.apple.keylayout.US")
+            #expect(fallbackTexts == ["Click draft"])
+            link.endTake(clearMarked: false)
+        }
+
+        // Case B: app keeps marked text (ok=false) -> returns false, leftoverCount=1, logs leftover=1.
+        do {
+            let link = InputMethodLink()
+            var currentSource = "com.apple.keylayout.US"
+            link.hooks.isEnabled = { true }
+            link.hooks.currentSourceID = { currentSource }
+            link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
+            link.hooks.restoreKeyboard = { pref in currentSource = pref ?? "com.apple.keylayout.ABC"; return true }
+            link.hooks.saveRestoreSource = { _ in }
+            link.hooks.clearRestoreSource = {}
+            link.hooks.launchHelper = {}
+            link.hooks.tapClearTimeoutMs = 80
+            link.hooks.watchdogDelay = .seconds(60)
+            link.sendOverride = { [weak link] msg in
+                if msg.kind == .clear {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(10)) {
+                        link?.signalTapClearIfWaiting(takeID: msg.take, ok: false, markedLength: 5)
+                    }
+                }
+                return true
+            }
+
+            _ = link.beginTake(takeID: "t-tap-left", liveEnabled: true, allowed: true, targetBundleID: "com.google.Chrome")
+            link.receive(.init(.attached, take: "t-tap-left", bundle: "com.google.Chrome"))
+            link.updateText("Sticky draft")
+
+            let confirmed = await withCheckedContinuation { cont in
+                DispatchQueue.global().async {
+                    cont.resume(returning: link.clearBeforeUserInputSync(kind: "click", keyCode: nil))
+                }
+            }
+            try await Task.sleep(for: .milliseconds(40))
+            #expect(!confirmed)
+            #expect(link.metrics.leftoverCount == 1)
+            #expect(ReasonLog.recent.contains { $0.contains("leftover=1") })
+            #expect(link.currentPhaseForTesting == .stopped)
+            link.endTake(clearMarked: false)
+        }
+    }
+
+    // MARK: 11. Pinned helper peer requirement refuses unsigned and differently signed callers
+
+    @Test func pinnedServerRequirementRefusesUnsignedAndDifferentlySignedCallers() throws {
+        // Requirement string rules
+        let relTeamStr = InputMethodWire.serverRequirementString(
+            isRelease: true, appIdentifier: "com.pesh.pflow", developerTeam: "6RUPRL4PGP", selfLeafCertSHA1: nil
+        )
+        #expect(relTeamStr?.contains("identifier \"com.pesh.pflow\"") == true)
+        #expect(relTeamStr?.contains("subject.OU] = \"6RUPRL4PGP\"") == true)
+
+        let relLeafStr = InputMethodWire.serverRequirementString(
+            isRelease: true, appIdentifier: "com.pesh.pflow", developerTeam: "", selfLeafCertSHA1: String(repeating: "a", count: 40)
+        )
+        #expect(relLeafStr == "identifier \"com.pesh.pflow\" and certificate leaf = H\"\(String(repeating: "a", count: 40))\"")
+
+        // Release with no team and no leaf cert MUST fail closed (nil).
+        #expect(InputMethodWire.serverRequirementString(
+            isRelease: true, appIdentifier: "com.pesh.pflow", developerTeam: "", selfLeafCertSHA1: nil
+        ) == nil)
+
+        let debugReq = try #require(InputMethodWire.pinnedServerRequirement(
+            isRelease: false, appIdentifier: InputMethodWire.debugAppIdentifier, developerTeam: "", selfLeafCertSHA1: nil
+        ))
+        let releaseReq = try #require(InputMethodWire.pinnedServerRequirement(
+            isRelease: true, appIdentifier: InputMethodWire.releaseAppIdentifier, developerTeam: "6RUPRL4PGP", selfLeafCertSHA1: nil
+        ))
+
+        // Running Debug test host passes Debug requirement and FAILS Release requirement.
+        var me: SecCode?
+        #expect(SecCodeCopySelf([], &me) == errSecSuccess)
+        let selfCode = try #require(me)
+        #expect(InputMethodWire.satisfies(selfCode, debugReq))
+        #expect(!InputMethodWire.satisfies(selfCode, releaseReq))
+
+        // Real temporary binaries: unsigned, wrong identifier, and ad-hoc claiming Release ID.
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("pflow-peer-check-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        func makeBinary(name: String, codesignArgs: [String]) throws -> SecStaticCode {
+            let dst = dir.appendingPathComponent(name)
+            try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: dst)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            p.arguments = codesignArgs + [dst.path]
+            try p.run()
+            p.waitUntilExit()
+            #expect(p.terminationStatus == 0)
+            var sc: SecStaticCode?
+            #expect(SecStaticCodeCreateWithPath(dst as CFURL, [], &sc) == errSecSuccess)
+            return try #require(sc)
+        }
+
+        let unsignedBin = try makeBinary(name: "unsigned", codesignArgs: ["--remove-signature"])
+        let wrongIDBin = try makeBinary(name: "wrong-id", codesignArgs: ["--force", "-s", "-", "-i", "com.example.spoof"])
+        let spoofReleaseBin = try makeBinary(name: "spoof-rel", codesignArgs: ["--force", "-s", "-", "-i", InputMethodWire.releaseAppIdentifier])
+
+        #expect(SecStaticCodeCheckValidity(unsignedBin, [], debugReq) != errSecSuccess)
+        #expect(SecStaticCodeCheckValidity(unsignedBin, [], releaseReq) != errSecSuccess)
+        #expect(SecStaticCodeCheckValidity(wrongIDBin, [], debugReq) != errSecSuccess)
+        #expect(SecStaticCodeCheckValidity(wrongIDBin, [], releaseReq) != errSecSuccess)
+        #expect(SecStaticCodeCheckValidity(spoofReleaseBin, [], debugReq) != errSecSuccess)
+        #expect(SecStaticCodeCheckValidity(spoofReleaseBin, [], releaseReq) != errSecSuccess)
+    }
+
+    // MARK: 12. Single keyboard restore rule across all layers (never picks own IDs)
+
+    @Test func singleKeyboardRestoreRuleConsistentAcrossAllLayers() async {
+        // Excludes BOTH Release and Debug own source IDs regardless of which build runs.
+        let order = KeyboardRestore.candidates(
+            preferred: InputMethodWire.releaseSourceID,
+            saved: InputMethodWire.debugSourceID,
+            underlying: "com.apple.keylayout.British",
+            asciiSources: [InputMethodWire.releaseSourceID, InputMethodWire.debugSourceID, "com.apple.keylayout.US", "com.apple.keylayout.British"]
+        )
+        #expect(order == ["com.apple.keylayout.British", "com.apple.keylayout.US"])
+
+        // When saved is missing, helper layer (KeyboardRestore.restore) and launch-cleanup layer
+        // must land on the exact same keyboard (underlying layout before ASCII fallback).
+        var helperSelected: String?
+        let helperEnv = KeyboardRestore.Environment(
+            currentSourceID: { InputMethodWire.sourceID },
+            readSaved: { nil },
+            clearSaved: {},
+            underlyingLayoutID: { "com.apple.keylayout.British" },
+            enabledASCIISourceIDs: { ["com.apple.keylayout.US", "com.apple.keylayout.British"] },
+            isEnabled: { $0 != InputMethodWire.sourceID },
+            enableSource: { _ in true },
+            selectSource: { id in helperSelected = id; return true }
+        )
+        let helperResult = KeyboardRestore.restore(preferred: nil, environment: helperEnv)
+        #expect(helperResult == "com.apple.keylayout.British")
+        #expect(helperSelected == "com.apple.keylayout.British")
+
+        let scratch = ScratchDefaults("pflow.m1.restore.agree")
+        defer { withExtendedLifetime(scratch) {} }
+        var cleanupSelected: String? = InputMethodWire.sourceID
+        let cleanupEnv = InputMethodCleanup.Environment(
+            sourceID: InputMethodWire.sourceID,
+            restoreKey: InputMethodCleanup.restoreKey,
+            abcSourceID: KeyboardRestore.abcSourceID,
+            currentSourceID: { cleanupSelected },
+            isEnabled: { _ in true },
+            underlyingLayoutID: { "com.apple.keylayout.British" },
+            enabledASCIISourceIDs: { ["com.apple.keylayout.US", "com.apple.keylayout.British"] },
+            enableSource: { _ in true },
+            selectSource: { id in cleanupSelected = id; return true },
+            disableSource: { _ in true },
+            runningProcessCount: { 0 },
+            terminateProcesses: { _ in },
+            bundleExists: { false },
+            deleteBundle: {},
+            sleep: { _ in },
+            defaults: scratch.defaults
+        )
+        let launchRestored = await InputMethodCleanup.restoreIfSelectedAtLaunch(duringTake: { false }, environment: cleanupEnv)
+        #expect(launchRestored)
+        #expect(cleanupSelected == helperSelected, "helper and launch-cleanup layers must agree on the restored keyboard")
+
+        // Fallback to enabling + selecting ABC when all other candidates fail.
+        var enabledABC = false
+        var abcPicked: String?
+        let abcEnv = KeyboardRestore.Environment(
+            currentSourceID: { InputMethodWire.sourceID },
+            readSaved: { nil },
+            clearSaved: {},
+            underlyingLayoutID: { nil },
+            enabledASCIISourceIDs: { [] },
+            isEnabled: { _ in false },
+            enableSource: { id in enabledABC = (id == KeyboardRestore.abcSourceID); return true },
+            selectSource: { id in abcPicked = id; return id == KeyboardRestore.abcSourceID }
+        )
+        #expect(KeyboardRestore.restore(preferred: nil, environment: abcEnv) == KeyboardRestore.abcSourceID)
+        #expect(enabledABC && abcPicked == KeyboardRestore.abcSourceID)
     }
 }

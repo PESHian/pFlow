@@ -98,10 +98,20 @@ final class TextInjector: TextInjecting {
         composition = PersonInput.shared.compositionSnapshot(sourceID: foreignSourceID)
         if let app = targetApp {
             targetIsOwnWindow = app.processIdentifier == ownPID
-            WebAppAccessibility.enable(app)
+            var focused = FocusedElement.of(pid: app.processIdentifier, bundleID: app.bundleIdentifier)
+            var electronAXJustWoke = false
+            // Only poke WebAppAccessibility at key-down when no focused element is readable yet.
+            // Re-enabling AXManualAccessibility on Electron (VS Code / Monaco) mid-session can cause
+            // Monaco to rebuild its hidden textarea during an open IME composition.
+            if focused == nil {
+                let isElectron = WebAppAccessibility.kind(of: app) == .electron
+                if WebAppAccessibility.enable(app) {
+                    electronAXJustWoke = isElectron
+                    focused = FocusedElement.of(pid: app.processIdentifier, bundleID: app.bundleIdentifier)
+                }
+            }
             targetWindow = FocusedElement.focusedWindow(of: app.processIdentifier)
             spacing.onWindowChanged(.ax(pid: app.processIdentifier, window: targetWindow))
-            let focused = FocusedElement.of(pid: app.processIdentifier, bundleID: app.bundleIdentifier)
             targetIsSecure = focused.map(TargetCheck.isPasswordField) ?? false
             let classes = (focused.flatMap { FocusedElement.attribute($0, "AXDOMClassList") as? [String] }) ?? []
             let noTypePlace = NoTypePlaces.place(bundleID: app.bundleIdentifier, elementClasses: classes)
@@ -120,7 +130,8 @@ final class TextInjector: TextInjecting {
                 menuOpen: menuOpen,
                 fieldEditable: fieldEditable,
                 foreignComposing: foreignComposing,
-                hasSelection: hasSelection
+                hasSelection: hasSelection,
+                electronAXJustWoke: electronAXJustWoke
             )
         } else {
             targetIsOwnWindow = false
@@ -139,9 +150,10 @@ final class TextInjector: TextInjecting {
         menuOpen: Bool,
         fieldEditable: Bool?,
         foreignComposing: Bool,
-        hasSelection: Bool
+        hasSelection: Bool,
+        electronAXJustWoke: Bool = false
     ) -> Bool {
-        if ownWindow || password || secureInput { return false }
+        if ownWindow || password || secureInput || electronAXJustWoke { return false }
         if terminalOrRemote != nil || menuOpen || fieldEditable == false { return false }
         if foreignComposing || hasSelection { return false }
         return true
