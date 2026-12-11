@@ -45,6 +45,7 @@ final class TextInjector: TextInjecting {
     var copyToClipboard: () -> Bool = { false }
     var keysHeld: () -> Bool = { PersonInput.blockingKeysHeld() }
     var sendPaste: () -> Bool = { SyntheticKeys.paste() }
+    var writePasteboard: ([NSPasteboardItem], NSPasteboard) -> Int? = { PasteboardSnapshot.write($0, to: $1) }
     var pasteFactsProvider: ((Bool, Bool) -> DeliveryFacts)?
     var caretReadProvider: (() -> (CaretFieldState?, EditorPlaceholder.Start?))?
     var currentFieldValueProvider: (() -> String?)?
@@ -128,7 +129,11 @@ final class TextInjector: TextInjecting {
             var finalDecision = decision
             if Delivery.shouldKeepOnRefusal(decision, keepClipboard: keepCopy) {
                 let item = Self.clipboardItem(text: text, formatted: formatted, sessionID: UUID().uuidString, private: false)
-                if item == nil || PasteboardSnapshot.write([item!], to: pasteboard) == nil {
+                if item == nil || writePasteboard([item!], pasteboard) == nil {
+                    if let lease {
+                        committed = true
+                        clipboardHold.restoreSavedAfterFailedWrite(lease, keepCopy: keepCopy)
+                    }
                     finalDecision = DeliveryDecision(
                         shouldSend: false,
                         refusal: decision.refusal,
@@ -162,7 +167,11 @@ final class TextInjector: TextInjecting {
         let item = Self.pasteItem(text: spaced.text, formatted: spaced.formatted, sessionID: sessionID, keepCopy: keepCopy)
         let beforeRead = readCurrentFieldValue(frontPID: facts.frontApp)
 
-        guard let item, let change = PasteboardSnapshot.write([item], to: pasteboard) else {
+        guard let item, let change = writePasteboard([item], pasteboard) else {
+            if let lease {
+                committed = true
+                clipboardHold.restoreSavedAfterFailedWrite(lease, keepCopy: keepCopy)
+            }
             ReasonLog.note("refused:", DeliveryRefusal.clipboardUnavailable)
             return .refused(DeliveryDecision(
                 shouldSend: false,
@@ -176,7 +185,11 @@ final class TextInjector: TextInjecting {
         guard sendPaste() else {
             ReasonLog.note("refused:", DeliveryRefusal.keysBlocked)
             let unpadded = Self.clipboardItem(text: text, formatted: formatted, sessionID: UUID().uuidString, private: false)
-            let wroteUnpadded = unpadded.flatMap { PasteboardSnapshot.write([$0], to: pasteboard) } != nil
+            let wroteUnpadded = unpadded.flatMap { writePasteboard([$0], pasteboard) } != nil
+            if !wroteUnpadded, let lease {
+                committed = true
+                clipboardHold.restoreSavedAfterFailedWrite(lease, keepCopy: keepCopy)
+            }
             return .refused(Delivery.sendFailed(clipboardAvailable: wroteUnpadded))
         }
 

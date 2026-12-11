@@ -334,12 +334,121 @@ struct ConsistencySlice2aTests {
         while hold.hasPending { try await Task.sleep(for: .milliseconds(15)) }
         #expect(board.string(forType: .string) == "Meet at noon", "next take pastes normally and restores copy")
 
-        // 5. Stale pFlow temporary paste left behind (e.g. after a crash/force-quit) never blocks later takes.
+        // 5. Stale pFlow temporary paste left behind (e.g. after a crash/force-quit) never blocks
+        // later takes and puts the stranded pasteboard contents back, matching Windows.
         let orphan = TextInjector.pasteItem(text: "Stale paste.", formatted: nil, sessionID: UUID().uuidString, keepCopy: false)!
         _ = PasteboardSnapshot.write([orphan], to: board)
         #expect(PasteboardSnapshot.isTemporaryOwned(board))
         #expect(!hold.hasPending)
         #expect(await injector.deliver("After restart.") == .pasted, "stale temporary pasteboard never causes refusal 5")
+        while hold.hasPending { try await Task.sleep(for: .milliseconds(15)) }
+        #expect(board.string(forType: .string) == "Stale paste.", "post-crash take puts prior clipboard back like Windows")
+    }
+
+    @Test func failedClipboardWriteRestoresSavedCopyAndNextTakePastes() async throws {
+        let board = NSPasteboard(name: .init("pflow.2a.writefail.\(UUID())"))
+        defer { board.releaseGlobally() }
+        _ = PasteboardSnapshot.writeText("Meet at noon.", to: board)
+
+        let hold = ClipboardHold(pasteboard: board, singleLineTimeout: 0.08, multiLineTimeout: 0.12, pollStep: 0.02)
+        let injector = TextInjector(pasteboard: board, spacing: CaretSpacing(), clipboardHold: hold)
+        injector.copyToClipboard = { false }
+        injector.keysHeld = { false }
+        injector.sendPaste = { true }
+        injector.caretReadProvider = { (nil, nil) }
+        injector.currentFieldValueProvider = { nil }
+        injector.pasteFactsProvider = { keys, clip in
+            DeliveryFacts(keyDownApp: 100, frontApp: 100, keysStillHeld: keys, clipboardUnavailable: clip)
+        }
+
+        // Simulate macOS write failure: prepareForNewContents empties the board, then writeObjects fails.
+        injector.writePasteboard = { _, pb in
+            pb.prepareForNewContents(with: .currentHostOnly)
+            return nil
+        }
+
+        // 1. Paste-time write failure restores "Meet at noon." and returns refusal 5.
+        let failed = await injector.deliver("Dictated words.")
+        #expect(failed.isRefused(.clipboardUnavailable))
+        #expect(board.string(forType: .string) == "Meet at noon.", "saved copy returns after failed paste write")
+
+        // 2. Refusal-path write failure (focusChanged) also restores "Meet at noon." and degrades to copyOnly.
+        injector.pasteFactsProvider = { keys, clip in
+            DeliveryFacts(keyDownApp: 100, frontApp: 200, keysStillHeld: keys, clipboardUnavailable: clip)
+        }
+        let refusedWriteFail = await injector.deliver("Refused words.")
+        if case .refused(let decision) = refusedWriteFail {
+            #expect(decision.refusal == .focusChanged && decision.card == .copyOnly && !decision.putWordsOnClipboard)
+        } else {
+            Issue.record("expected focusChanged refusal, got \(refusedWriteFail)")
+        }
+        #expect(board.string(forType: .string) == "Meet at noon.", "saved copy returns after failed refusal write")
+
+        // 3. Once writes work again, the next take pastes normally and restores "Meet at noon.".
+        injector.writePasteboard = { PasteboardSnapshot.write($0, to: $1) }
+        injector.pasteFactsProvider = { keys, clip in
+            DeliveryFacts(keyDownApp: 100, frontApp: 100, keysStillHeld: keys, clipboardUnavailable: clip)
+        }
+        #expect(await injector.deliver("Next take works.") == .pasted)
+        while hold.hasPending { try await Task.sleep(for: .milliseconds(15)) }
+        #expect(board.string(forType: .string) == "Meet at noon.")
+    }
+
+    @Test func restartedPutBackWaitIsFullDurationAndCancelledStepCannotShortenIt() async throws {
+        for (label, text, expectedFloor) in [
+            ("single-line", "One line.", 2.0),
+            ("multi-line", "Line one.\nLine two.", 3.0),
+        ] {
+            let board = NSPasteboard(name: .init("pflow.2a.fullwait.\(label).\(UUID())"))
+            defer { board.releaseGlobally() }
+            _ = PasteboardSnapshot.writeText("Meet at noon.", to: board)
+
+            var firstStepStarted: CheckedContinuation<Void, Never>?
+            var releaseFirstStep: CheckedContinuation<Void, Never>?
+            var inRestartedRun = false
+            var restartedSlept: TimeInterval = 0
+
+            let hold = ClipboardHold(pasteboard: board, singleLineTimeout: 2.0, multiLineTimeout: 3.0, pollStep: 0.05) { step in
+                if !inRestartedRun {
+                    firstStepStarted?.resume()
+                    firstStepStarted = nil
+                    await withCheckedContinuation { cont in
+                        releaseFirstStep = cont
+                    }
+                    return
+                }
+                if let wakeCancelled = releaseFirstStep {
+                    releaseFirstStep = nil
+                    wakeCancelled.resume()
+                    await Task.yield()
+                }
+                restartedSlept += step
+            }
+
+            let lease1 = try #require(hold.acquire(keepCopy: false))
+            let s1 = UUID().uuidString
+            let c1 = try #require(PasteboardSnapshot.write([TextInjector.pasteItem(text: text, formatted: nil, sessionID: s1, keepCopy: false)!], to: board))
+
+            var doneCont: CheckedContinuation<Void, Never>?
+            hold.schedulePutBack(saved: lease1.saved, keepCopy: false, unpadded: text, unpaddedFormatted: nil,
+                                 padded: text, changeCount: c1, sessionID: s1, beforeRead: nil, readField: { nil }) {
+                doneCont?.resume()
+                doneCont = nil
+            }
+
+            // Wait until take 1 is suspended mid-step, then acquire + releaseWithoutPaste (simulating a refused take 2).
+            await withCheckedContinuation { cont in firstStepStarted = cont }
+            let lease2 = try #require(hold.acquire(keepCopy: false))
+            inRestartedRun = true
+
+            await withCheckedContinuation { cont in
+                doneCont = cont
+                hold.releaseWithoutPaste(lease2)
+            }
+
+            #expect(restartedSlept >= expectedFloor - 0.0001, "\(label): restarted wait must be full \(expectedFloor)s, got \(restartedSlept)s")
+            #expect(board.string(forType: .string) == "Meet at noon.")
+        }
     }
 
     @Test func escAndMouseClicksWhileHeldDoNotCancelTakeButShortcutsStillDo() throws {
@@ -387,7 +496,7 @@ struct ConsistencySlice2aTests {
         #expect(effects == [.start, .cancel])
     }
 
-    @Test func keyWaitCountsOnlyTriggerKeyAndFourModifiers() async {
+    @Test func keyWaitCountsOnlyTriggerKeyAndFourModifiersAndAppStateWiresTrigger() throws {
         let f8 = ActivationKey(keyCode: UInt16(kVK_F8))
         let f8Code = CGKeyCode(kVK_F8)
 
@@ -398,29 +507,31 @@ struct ConsistencySlice2aTests {
         #expect(PersonInput.blockingKeysHeld(triggerKey: f8, triggerDown: true, flags: [], keyState: { _ in false }))
         #expect(PersonInput.blockingKeysHeld(triggerKey: f8, triggerDown: false, flags: [], keyState: { $0 == f8Code }))
 
-        // Negative: fn/Globe, Caps Lock, other keys (A, arrows, Backspace), and mouse buttons never delay or refuse.
+        // Negative: fn/Globe, Caps Lock, other keys (A, arrows, Backspace, Space), and mouse buttons never delay or refuse.
         #expect(!PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: .maskSecondaryFn, keyState: { _ in false }))
         #expect(!PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: .maskAlphaShift, keyState: { _ in false }))
         for other: CGKeyCode in [CGKeyCode(kVK_ANSI_A), CGKeyCode(kVK_LeftArrow), CGKeyCode(kVK_Delete), CGKeyCode(kVK_Space)] {
             #expect(!PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: [], keyState: { $0 == other }))
         }
 
-        // End-to-end through TextInjector: non-blocking keys paste immediately with zero delay.
-        let board = NSPasteboard(name: .init("pflow.2a.nonblock.\(UUID())"))
-        defer { board.releaseGlobally() }
-        _ = PasteboardSnapshot.writeText("before", to: board)
-        var pastes = 0
-        let injector = TextInjector(pasteboard: board, spacing: CaretSpacing())
-        injector.keyWaitLimit = 0.05
-        injector.keysHeld = {
-            PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: .maskSecondaryFn, keyState: { $0 == CGKeyCode(kVK_ANSI_A) })
+        // AppState wiring: textDelivery.keysHeld reads holdKeyEvents.isTriggerKeyHeld.
+        // Passing triggerDown: false in AppState.connectRecording() fails this assertion because F8 is not physically held.
+        let app = AppState.shared
+        let priorKey = app.activationKey
+        defer {
+            app.activationMonitorForTesting.resetState()
+            app.activationKey = priorKey
         }
-        injector.sendPaste = { pastes += 1; return true }
-        injector.pasteFactsProvider = { keys, clip in
-            DeliveryFacts(keyDownApp: 100, frontApp: 100, keysStillHeld: keys, clipboardUnavailable: clip)
-        }
-        #expect(await injector.deliver("Pastes cleanly.") == .pasted)
-        #expect(pastes == 1)
+        app.activationKey = f8
+        app.activationMonitorForTesting.resetState()
+        #expect(!app.deliveryKeysHeldForTesting, "idle F8 does not block")
+
+        let f8Down = try #require(CGEvent(keyboardEventSource: nil, virtualKey: f8Code, keyDown: true))
+        let f8Up = try #require(CGEvent(keyboardEventSource: nil, virtualKey: f8Code, keyDown: false))
+        #expect(app.activationMonitorForTesting.keyEvent(f8Down, down: true))
+        #expect(app.deliveryKeysHeldForTesting, "AppState key wait must see held non-modifier trigger key")
+        #expect(app.activationMonitorForTesting.keyEvent(f8Up, down: false))
+        #expect(!app.deliveryKeysHeldForTesting, "releasing F8 clears AppState key wait")
     }
 
     @Test func copyDictationOnReplacesPaddedPasteWithUnpaddedCopy() async throws {

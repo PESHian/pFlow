@@ -125,19 +125,6 @@ struct ActivationKeyTests {
         #expect(tap.handle(keyCode: code, down: false, isRepeat: false, flags: [], key: f8) == (false, nil))
     }
 
-    // MARK: Held keys
-
-    /// The paste key-wait counts only the trigger key plus Shift, Control, Option, Command.
-    /// Other keys (like A) and fn/Globe never block pasting.
-    @Test func blockingKeysHeldCountsOnlyTriggerAndFourModifiers() {
-        let f8 = ActivationKey(keyCode: UInt16(kVK_F8))
-        let f8Code = CGKeyCode(kVK_F8)
-        #expect(PersonInput.blockingKeysHeld(triggerKey: f8, triggerDown: true, flags: [], keyState: { _ in false }))
-        #expect(PersonInput.blockingKeysHeld(triggerKey: f8, triggerDown: false, flags: [], keyState: { $0 == f8Code }))
-        #expect(PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: .maskShift, keyState: { _ in false }))
-        #expect(!PersonInput.blockingKeysHeld(triggerKey: f8, triggerDown: false, flags: .maskSecondaryFn, keyState: { $0 == CGKeyCode(kVK_ANSI_A) }))
-    }
-
     // MARK: Learning
 
     private func flags(_ code: Int, down: Bool) -> UInt64 {

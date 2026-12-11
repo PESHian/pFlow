@@ -115,6 +115,8 @@ final class AppState {
     private var didOfferAccessSetup = false
 
     var recordingSoundsEnabled: Bool { recordingSounds.enabled() }
+    var deliveryKeysHeldForTesting: Bool { textDelivery.keysHeld() }
+    var activationMonitorForTesting: ActivationKeyMonitor { holdKeyEvents }
 
     private init() {
         let saved = AppStartupSettings(defaults: .standard)
