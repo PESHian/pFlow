@@ -83,16 +83,17 @@ final class PersonInput: @unchecked Sendable {
             NSWindow.willCloseNotification,
         ]
         for name in names {
-            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                self?.refreshOwnWindowRectsOnMain()
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let closing = (name == NSWindow.willCloseNotification) ? (note.object as? NSWindow) : nil
+                self?.refreshOwnWindowRectsOnMain(excluding: closing)
             }
             windowObservers.append(obs)
         }
     }
 
-    func refreshOwnWindowRectsOnMain() {
+    func refreshOwnWindowRectsOnMain(excluding closing: NSWindow? = nil) {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in self?.refreshOwnWindowRectsOnMain() }
+            DispatchQueue.main.async { [weak self] in self?.refreshOwnWindowRectsOnMain(excluding: closing) }
             return
         }
         guard let app = NSApp,
@@ -101,7 +102,7 @@ final class PersonInput: @unchecked Sendable {
             return
         }
         let rects = app.windows
-            .filter { $0.isVisible && !$0.ignoresMouseEvents }
+            .filter { $0 !== closing && $0.isVisible && !$0.ignoresMouseEvents }
             .map { CGRect(x: $0.frame.minX, y: primaryHeight - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height) }
         lock.withLock { cachedOwnWindowRects = rects }
     }
@@ -185,12 +186,9 @@ final class PersonInput: @unchecked Sendable {
     func overrideWatching(_ value: Bool?) { lock.withLock { watchingOverride = value } }
 
     /// Records one key press or click for composition tracking and spacing classification (character dropped immediately).
-    /// When `runPreClear` is false, the event tap already handled any synchronous L5 pre-clear.
     func record(keyCode: Int64?, flags: CGEventFlags = [], typedChar: Character? = nil,
-                clickCommits: Bool = true, clickPoint: CGPoint? = nil, at time: UInt64 = PersonInput.now(),
-                runPreClear: Bool = true) {
+                clickCommits: Bool = true, clickPoint: CGPoint? = nil, at time: UInt64 = PersonInput.now()) {
         if let keyCode {
-            if runPreClear, isLiveWordsShowing() { beforeUserInput?("key", keyCode) }
             let shortcut = !flags.intersection([.maskCommand, .maskControl]).isEmpty
             lock.withLock { tracker.key(keyCode, shortcut: shortcut, at: time) }
             spacing.onKeyDown(keyCode: keyCode,
@@ -207,11 +205,9 @@ final class PersonInput: @unchecked Sendable {
                 let ownRects = ownVisibleWindowRects()
                 outsideOwnWindow = !CaretSpacing.clickInOwnWindow(clickPoint, ownVisibleWindows: ownRects)
                 if outsideOwnWindow {
-                    if runPreClear, isLiveWordsShowing() { beforeUserInput?("click", nil) }
                     spacing.onClick()
                 }
             } else {
-                if runPreClear, isLiveWordsShowing() { beforeUserInput?("click", nil) }
                 spacing.onClick()
             }
             if outsideOwnWindow, let notify = onUserInput {
@@ -307,7 +303,7 @@ final class PersonInput: @unchecked Sendable {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let tap = lock.withLock({ self.tap }) { CGEvent.tapEnable(tap: tap, enable: true) }
-            workQueue.async { [weak self] in self?.record(keyCode: nil, runPreClear: false) }
+            workQueue.async { [weak self] in self?.record(keyCode: nil) }
         case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
             guard event.getIntegerValueField(.eventSourceUserData) != SyntheticKeys.marker else { return }
             let liveShowing = isLiveWordsShowing()
@@ -320,7 +316,7 @@ final class PersonInput: @unchecked Sendable {
                     beforeUserInput?("key", keyCode)
                 }
                 workQueue.async { [weak self] in
-                    self?.record(keyCode: keyCode, flags: flags, typedChar: char, at: time, runPreClear: false)
+                    self?.record(keyCode: keyCode, flags: flags, typedChar: char, at: time)
                     DispatchQueue.main.async { [weak self] in
                         self?.stampSource(at: time, source: Self.selectedInputMethodID() ?? "")
                     }
@@ -336,7 +332,7 @@ final class PersonInput: @unchecked Sendable {
                 workQueue.async { [weak self] in
                     guard let self else { return }
                     let commits = self.clickCommits(at: point)
-                    self.record(keyCode: nil, clickCommits: commits, clickPoint: point, runPreClear: false)
+                    self.record(keyCode: nil, clickCommits: commits, clickPoint: point)
                 }
             }
             #if DEBUG

@@ -255,13 +255,12 @@ struct LiveCursorState: Equatable {
 
         case .clearLeftover:
             if awaitingReleaseClear {
-                let wasStopped = (phase == .stopped)
                 awaitingReleaseClear = false
                 hasMarked = false
                 unconfirmedComposition = false
                 pendingAckSeq = nil
                 phase = .stopped
-                return wasStopped ? [.recordLeftover, .restoreSource, .deliver] : [.recordLeftover, .restoreSource, .refuseComposing]
+                return [.recordLeftover, .restoreSource, .deliver]
             }
             if unconfirmedComposition {
                 unconfirmedComposition = false

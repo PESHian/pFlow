@@ -135,10 +135,16 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
     /// The person pressed on the panel to drag it.
     func personBeganDrag() { dragSize = frame.size }
 
+    override func orderFrontRegardless() {
+        super.orderFrontRegardless()
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self)
+    }
+
     /// Hidden: a drag that was going on is over.
     override func orderOut(_ sender: Any?) {
         dragSize = nil
         super.orderOut(sender)
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self)
     }
 
     /// Saves the spot only for the person's own drag: never pFlow's moves, never AppKit's on a resize.

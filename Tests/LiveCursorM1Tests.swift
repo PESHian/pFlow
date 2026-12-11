@@ -1074,11 +1074,60 @@ struct LiveCursorM1Tests {
             return
         }
         #expect(decC.refusal == .composing && pastesC == 0 && leftC == 0)
+
+        // D: ordinary release (no prior click/key) where the helper reports the app kept the words ->
+        // one paste + leftover=1, matching Windows (no Refusal 6 card).
+        do {
+            let link = InputMethodLink()
+            var currentSource = "com.apple.keylayout.US"
+            var pasteCount = 0
+            link.hooks.isEnabled = { true }
+            link.hooks.currentSourceID = { currentSource }
+            link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
+            link.hooks.restoreKeyboard = { pref in currentSource = pref ?? "com.apple.keylayout.ABC"; return true }
+            link.hooks.saveRestoreSource = { _ in }
+            link.hooks.clearRestoreSource = {}
+            link.hooks.launchHelper = {}
+            link.hooks.clearTimeout = .milliseconds(150)
+            link.hooks.watchdogDelay = .seconds(60)
+            link.sendOverride = { [weak link] msg in
+                if msg.kind == .mark {
+                    DispatchQueue.main.async {
+                        link?.receive(.init(.marked, take: msg.take, seq: msg.seq, ok: true, markedLength: msg.text?.count ?? 0))
+                    }
+                } else if msg.kind == .clear {
+                    DispatchQueue.main.async {
+                        link?.receive(.init(.cleared, take: msg.take, ok: false, markedLength: 8))
+                    }
+                }
+                return true
+            }
+            let board = NSPasteboard(name: .init("pflow.m1.ordleft.\(UUID())"))
+            defer { board.releaseGlobally() }
+            _ = PasteboardSnapshot.writeText("prior copy", to: board)
+            let injector = TextInjector(pasteboard: board, spacing: CaretSpacing())
+            injector.keysHeld = { false }
+            injector.sendPaste = { pasteCount += 1; return true }
+            injector.pasteFactsProvider = { keys, clip in
+                DeliveryFacts(keyDownApp: 1, frontApp: 1, keysStillHeld: keys, clipboardUnavailable: clip)
+            }
+            _ = link.beginTake(takeID: "t-ordleft", liveEnabled: true, allowed: true, targetBundleID: "com.google.Chrome")
+            link.receive(.init(.attached, take: "t-ordleft", bundle: "com.google.Chrome"))
+            link.updateText("Sticky ordinary release")
+            try await Task.sleep(for: .milliseconds(25))
+            let outcome = await injector.deliver("Sticky ordinary release.", formatted: nil) {
+                await link.prepareForDelivery()
+            }
+            #expect(outcome == .pasted)
+            #expect(pasteCount == 1)
+            #expect(link.metrics.leftoverCount == 1)
+            #expect(currentSource == "com.apple.keylayout.US")
+        }
     }
 
-    // MARK: 15. PersonInput tap holds ONLY when live words are showing (Finding 2)
+    // MARK: 15. PersonInput real handleTapEvent holds ONLY when live words are showing (Finding 2 / R2 Finding 3)
 
-    @Test func personInputDoesNotHoldOrBlockOnMainWhenNotShowingLiveWords() async {
+    @Test func personInputDoesNotHoldOrBlockOnMainWhenNotShowingLiveWords() async throws {
         let input = PersonInput(isTrusted: { true })
         let preClearCount = NSLock()
         var preClears = 0
@@ -1088,20 +1137,75 @@ struct LiveCursorM1Tests {
         }
         input.setCachedOwnWindowRectsForTesting([CGRect(x: 0, y: 0, width: 100, height: 100)])
 
-        // Clicks on a background thread while live words are NOT showing never invoke beforeUserInput
-        // and use the lock-protected own-window rect cache without blocking on MainActor.
-        await Task.detached {
-            input.record(keyCode: nil, clickPoint: CGPoint(x: 200, y: 200))
-            input.record(keyCode: 0)
-        }.value
-        #expect(preClearCount.withLock { preClears } == 0)
+        let clickOutside = try #require(CGEvent(
+            mouseEventSource: nil, mouseType: .leftMouseDown,
+            mouseCursorPosition: CGPoint(x: 200, y: 200), mouseButton: .left
+        ))
+        let clickInside = try #require(CGEvent(
+            mouseEventSource: nil, mouseType: .leftMouseDown,
+            mouseCursorPosition: CGPoint(x: 50, y: 50), mouseButton: .left
+        ))
+        let keyEvent = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true))
 
-        // When live words ARE showing, clicks outside pFlow's window and keys invoke beforeUserInput.
+        // While live words are NOT showing, handleTapEvent on a background thread must never invoke
+        // beforeUserInput and must complete even while the main thread is blocked (no DispatchQueue.main.sync).
+        let tapDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInteractive).async {
+            input.handleTapEvent(.leftMouseDown, clickOutside)
+            input.handleTapEvent(.keyDown, keyEvent)
+            tapDone.signal()
+        }
+        // Block the main thread (we are @MainActor) waiting for the background handleTapEvent to finish.
+        #expect(tapDone.wait(timeout: .now() + .seconds(2)) == .success, "idle handleTapEvent blocked on main thread")
+        #expect(preClearCount.withLock { preClears } == 0, "idle handleTapEvent must not invoke beforeUserInput")
+
+        // When live words ARE showing, clicks inside pFlow's window skip pre-clear, while clicks outside and keys invoke it.
         input.isLiveWordsShowing = { true }
-        input.record(keyCode: nil, clickPoint: CGPoint(x: 50, y: 50)) // inside own window -> skipped
+        input.handleTapEvent(.leftMouseDown, clickInside)
         #expect(preClearCount.withLock { preClears } == 0)
-        input.record(keyCode: nil, clickPoint: CGPoint(x: 200, y: 200)) // outside own window -> cleared
-        input.record(keyCode: 0) // key -> cleared
+        input.handleTapEvent(.leftMouseDown, clickOutside)
+        input.handleTapEvent(.keyDown, keyEvent)
         #expect(preClearCount.withLock { preClears } == 2)
+    }
+
+    // MARK: 16. Question A: HUD card hide must not leave a stale own-window rect in PersonInput cache
+
+    @Test func hiddenHudCardSpotDoesNotStayStaleInOwnWindowCache() async throws {
+        guard let primaryHeight = (NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main)?.frame.height else {
+            return
+        }
+        let defaultsName = "pflow.test.hudcache.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: defaultsName)!
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+
+        let input = PersonInput(isTrusted: { true })
+        let preClearCount = NSLock()
+        var preClears = 0
+        input.isLiveWordsShowing = { true }
+        input.beforeUserInput = { _, _ in
+            preClearCount.withLock { preClears += 1 }
+        }
+
+        let panel = HUDPanel(model: HUDModel(), defaults: defaults)
+        panel.setFrame(NSRect(x: 180, y: 220, width: 220, height: 64), display: true)
+        panel.orderFrontRegardless()
+        try await Task.sleep(for: .milliseconds(80))
+
+        // Screen point at the center of the shown HUD card (top-left CGEvent coordinates).
+        let cardCenter = CGPoint(x: panel.frame.midX, y: primaryHeight - panel.frame.midY)
+        let clickOnCard = try #require(CGEvent(
+            mouseEventSource: nil, mouseType: .leftMouseDown,
+            mouseCursorPosition: cardCenter, mouseButton: .left
+        ))
+
+        // While the card is visible, clicking inside it must NOT trigger a clear.
+        input.handleTapEvent(.leftMouseDown, clickOnCard)
+        #expect(preClearCount.withLock { preClears } == 0, "visible HUD card should be in own-window cache")
+
+        // Hide the card (orderOut), then click the exact spot where the card used to be while live words show.
+        panel.orderOut(nil)
+        try await Task.sleep(for: .milliseconds(80))
+        input.handleTapEvent(.leftMouseDown, clickOnCard)
+        #expect(preClearCount.withLock { preClears } == 1, "hidden HUD card rect must not stay stale in cache")
     }
 }

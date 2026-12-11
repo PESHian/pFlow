@@ -351,6 +351,29 @@
         { "event": "helperDied", "expectState": "stopped", "expectActions": [] },
         { "event": "releaseReady", "expectState": "stopped", "expectActions": ["refuseComposing"] }
       ]
+    },
+    {
+      "name": "ordinary_release_app_kept_words_delivers_with_leftover",
+      "steps": [
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "attached", "expectState": "showing", "expectActions": [] },
+        { "event": "update", "bytes": 18, "seq": 1, "expectState": "showing", "expectActions": ["mark"] },
+        { "event": "ack", "seq": 1, "expectState": "showing", "expectActions": [] },
+        { "event": "releaseReady", "expectState": "showing", "expectActions": ["clearAndWait"] },
+        { "event": "clearLeftover", "expectState": "stopped", "expectActions": ["recordLeftover", "restoreSource", "deliver"] }
+      ]
+    },
+    {
+      "name": "late_clear_leftover_before_release_records_leftover_and_delivers",
+      "steps": [
+        { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
+        { "event": "attached", "expectState": "showing", "expectActions": [] },
+        { "event": "update", "bytes": 18, "seq": 1, "expectState": "showing", "expectActions": ["mark"] },
+        { "event": "ack", "seq": 1, "expectState": "showing", "expectActions": [] },
+        { "event": "userKeyOrClickUnconfirmed", "expectState": "stopped", "expectActions": ["restoreSource", "showPreview"] },
+        { "event": "clearLeftover", "expectState": "stopped", "expectActions": ["recordLeftover"] },
+        { "event": "releaseReady", "expectState": "stopped", "expectActions": ["deliver"] }
+      ]
     }
   ]
 }
