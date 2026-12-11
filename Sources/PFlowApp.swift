@@ -17,12 +17,6 @@ enum PFlowMain {
             print("LOGIN_ENABLED=\(login.isEnabled) LOGIN_NEEDS_APPROVAL=\(login.needsApproval) APPLE_INTELLIGENCE=\(TranscriptCleanupService().isAvailable)")
             return
         }
-        #if DEBUG
-        if CommandLine.arguments.contains(ConsistencyVMRunner.flag) {
-            ConsistencyVMRunner.start(arguments: CommandLine.arguments)
-            return
-        }
-        #endif
         if RuntimeMode.isTesting {
             NSApplication.shared.setActivationPolicy(.prohibited)
             NSApplication.shared.run()
@@ -113,7 +107,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        if !app.permissions.allGranted {
+        #if DEBUG
+        let vmReplay = !(ProcessInfo.processInfo.environment["PFLOW_REPLAY_NEXT_AUDIO"] ?? "").isEmpty
+        #else
+        let vmReplay = false
+        #endif
+        if !app.permissions.allGranted && !vmReplay {
             app.openOnboarding()
         }
         Task { @MainActor in

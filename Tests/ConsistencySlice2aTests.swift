@@ -1,5 +1,7 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
+import SwiftUI
 import Testing
 @testable import PFlow
 
@@ -197,12 +199,12 @@ struct ConsistencySlice2aTests {
         _ = PasteboardSnapshot.writeText("user sentence before", to: board1)
         var slept1: TimeInterval = 0
         let hold1 = ClipboardHold(pasteboard: board1, singleLineTimeout: 2.0, multiLineTimeout: 3.0, pollStep: 0.5, sleep: { s in slept1 += s })
-        let saved1 = hold1.acquire(keepCopy: false)
+        let lease1 = hold1.acquire(keepCopy: false)
         let s1 = UUID().uuidString
         let item1 = TextInjector.pasteItem(text: "Dictated one.", formatted: nil, sessionID: s1, keepCopy: false)!
         let c1 = PasteboardSnapshot.write([item1], to: board1)!
         await withCheckedContinuation { done in
-            hold1.schedulePutBack(saved: saved1, keepCopy: false, unpadded: "Dictated one.", unpaddedFormatted: nil,
+            hold1.schedulePutBack(saved: lease1?.saved, keepCopy: false, unpadded: "Dictated one.", unpaddedFormatted: nil,
                                   padded: "Dictated one.", changeCount: c1, sessionID: s1, beforeRead: nil, readField: { nil }) {
                 done.resume()
             }
@@ -216,12 +218,12 @@ struct ConsistencySlice2aTests {
         _ = PasteboardSnapshot.writeText("user sentence two", to: board2)
         var slept2: TimeInterval = 0
         let hold2 = ClipboardHold(pasteboard: board2, singleLineTimeout: 2.0, multiLineTimeout: 3.0, pollStep: 0.25, sleep: { s in slept2 += s })
-        let saved2 = hold2.acquire(keepCopy: false)
+        let lease2 = hold2.acquire(keepCopy: false)
         let s2 = UUID().uuidString
         let item2 = TextInjector.pasteItem(text: "Seen text.", formatted: nil, sessionID: s2, keepCopy: false)!
         let c2 = PasteboardSnapshot.write([item2], to: board2)!
         await withCheckedContinuation { done in
-            hold2.schedulePutBack(saved: saved2, keepCopy: false, unpadded: "Seen text.", unpaddedFormatted: nil,
+            hold2.schedulePutBack(saved: lease2?.saved, keepCopy: false, unpadded: "Seen text.", unpaddedFormatted: nil,
                                   padded: "Seen text.", changeCount: c2, sessionID: s2, beforeRead: "Prefix",
                                   readField: { "Prefix Seen text." }) {
                 done.resume()
@@ -237,12 +239,12 @@ struct ConsistencySlice2aTests {
         let hold3 = ClipboardHold(pasteboard: board3, singleLineTimeout: 2.0, multiLineTimeout: 3.0, pollStep: 0.5, sleep: { _ in
             _ = PasteboardSnapshot.writeText("user newer copy", to: board3)
         })
-        let saved3 = hold3.acquire(keepCopy: false)
+        let lease3 = hold3.acquire(keepCopy: false)
         let s3 = UUID().uuidString
         let item3 = TextInjector.pasteItem(text: "Dictated.", formatted: nil, sessionID: s3, keepCopy: false)!
         let c3 = PasteboardSnapshot.write([item3], to: board3)!
         await withCheckedContinuation { done in
-            hold3.schedulePutBack(saved: saved3, keepCopy: false, unpadded: "Dictated.", unpaddedFormatted: nil,
+            hold3.schedulePutBack(saved: lease3?.saved, keepCopy: false, unpadded: "Dictated.", unpaddedFormatted: nil,
                                   padded: "Dictated.", changeCount: c3, sessionID: s3, beforeRead: nil, readField: { nil }) {
                 done.resume()
             }
@@ -257,10 +259,10 @@ struct ConsistencySlice2aTests {
 
         let hold = ClipboardHold(pasteboard: board, singleLineTimeout: 0.4, multiLineTimeout: 0.5, pollStep: 0.05)
         // Take 1 puts temporary paste on clipboard and waits.
-        let saved1 = try #require(hold.acquire(keepCopy: false))
+        let lease1 = try #require(hold.acquire(keepCopy: false))
         let s1 = UUID().uuidString
         let c1 = try #require(PasteboardSnapshot.write([TextInjector.pasteItem(text: "Take one.", formatted: nil, sessionID: s1, keepCopy: false)!], to: board))
-        hold.schedulePutBack(saved: saved1, keepCopy: false, unpadded: "Take one.", unpaddedFormatted: nil,
+        hold.schedulePutBack(saved: lease1.saved, keepCopy: false, unpadded: "Take one.", unpaddedFormatted: nil,
                              padded: "Take one.", changeCount: c1, sessionID: s1, beforeRead: nil, readField: { nil })
         #expect(hold.hasPending)
         #expect(PasteboardSnapshot.isTemporaryOwned(board))
@@ -270,13 +272,155 @@ struct ConsistencySlice2aTests {
         let s2 = UUID().uuidString
         let c2 = try #require(PasteboardSnapshot.write([TextInjector.pasteItem(text: "Take two.", formatted: nil, sessionID: s2, keepCopy: false)!], to: board))
         await withCheckedContinuation { done in
-            hold.schedulePutBack(saved: adopted, keepCopy: false, unpadded: "Take two.", unpaddedFormatted: nil,
+            hold.schedulePutBack(saved: adopted.saved, keepCopy: false, unpadded: "Take two.", unpaddedFormatted: nil,
                                  padded: "Take two.", changeCount: c2, sessionID: s2, beforeRead: "Take one.",
                                  readField: { "Take one. Take two." }) {
                 done.resume()
             }
         }
         #expect(board.string(forType: .string) == "original user clipboard", "chained hold restored pre-take-1 clipboard")
+    }
+
+    @Test func refusedOrCancelledSecondTakeDuringWaitRestoresCopyAndNextTakePastes() async throws {
+        let board = NSPasteboard(name: .init("pflow.2a.refusecancel.\(UUID())"))
+        defer { board.releaseGlobally() }
+        _ = PasteboardSnapshot.writeText("Meet at noon", to: board)
+
+        let hold = ClipboardHold(pasteboard: board, singleLineTimeout: 0.12, multiLineTimeout: 0.2, pollStep: 0.02)
+        let injector = TextInjector(pasteboard: board, spacing: CaretSpacing(), clipboardHold: hold)
+        injector.copyToClipboard = { false }
+        injector.keysHeld = { false }
+        injector.sendPaste = { true }
+        injector.caretReadProvider = { (nil, nil) }
+        injector.currentFieldValueProvider = { nil }
+
+        // 1. Take 1 pastes; put-back is still waiting.
+        var refuseAsTerminal = false
+        injector.pasteFactsProvider = { keys, clip in
+            DeliveryFacts(keyDownApp: 100, frontApp: 100, terminalOrRemote: refuseAsTerminal ? .terminal : nil,
+                          keysStillHeld: keys, clipboardUnavailable: clip)
+        }
+        #expect(await injector.deliver("First take.") == .pasted)
+        #expect(hold.hasPending)
+
+        // 2. Within wait: Take 2 is refused (terminal, keepCopy off) -> waiting take's copy returns.
+        refuseAsTerminal = true
+        let refusedOutcome = await injector.deliver("Blocked take.")
+        #expect(refusedOutcome.isRefused(.terminalOrRemote))
+        while hold.hasPending { try await Task.sleep(for: .milliseconds(15)) }
+        #expect(board.string(forType: .string) == "Meet at noon", "user copy returns after refused second take")
+
+        // 3. Take 3 pastes normally (never stuck in refusal 5); within wait, Take 4 is cancelled before clipboard write.
+        refuseAsTerminal = false
+        #expect(await injector.deliver("Third take.") == .pasted)
+        #expect(hold.hasPending)
+
+        let cancelTask = Task { @MainActor () -> InjectionOutcome in
+            injector.pasteFactsProvider = { keys, clip in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return DeliveryFacts(keyDownApp: 100, frontApp: 100, keysStillHeld: keys, clipboardUnavailable: clip)
+            }
+            return await injector.deliver("Cancelled take.")
+        }
+        #expect(await cancelTask.value == .cancelled)
+        while hold.hasPending { try await Task.sleep(for: .milliseconds(15)) }
+        #expect(board.string(forType: .string) == "Meet at noon", "user copy returns after cancelled second take")
+
+        // 4. Take 5 pastes normally afterwards and restores "Meet at noon".
+        injector.pasteFactsProvider = { keys, clip in
+            DeliveryFacts(keyDownApp: 100, frontApp: 100, keysStillHeld: keys, clipboardUnavailable: clip)
+        }
+        #expect(await injector.deliver("Fifth take.") == .pasted)
+        while hold.hasPending { try await Task.sleep(for: .milliseconds(15)) }
+        #expect(board.string(forType: .string) == "Meet at noon", "next take pastes normally and restores copy")
+
+        // 5. Stale pFlow temporary paste left behind (e.g. after a crash/force-quit) never blocks later takes.
+        let orphan = TextInjector.pasteItem(text: "Stale paste.", formatted: nil, sessionID: UUID().uuidString, keepCopy: false)!
+        _ = PasteboardSnapshot.write([orphan], to: board)
+        #expect(PasteboardSnapshot.isTemporaryOwned(board))
+        #expect(!hold.hasPending)
+        #expect(await injector.deliver("After restart.") == .pasted, "stale temporary pasteboard never causes refusal 5")
+    }
+
+    @Test func escAndMouseClicksWhileHeldDoNotCancelTakeButShortcutsStillDo() throws {
+        let monitor = ActivationKeyMonitor()
+        defer { monitor.stop() }
+        var effects: [RightCommandActivation.Effect] = []
+        monitor.onActivation = { effects.append($0) }
+        let start = ProcessInfo.processInfo.systemUptime
+
+        let down = try #require(NSEvent.keyEvent(with: .flagsChanged, location: .zero,
+            modifierFlags: NSEvent.ModifierFlags(rawValue: 0x100010), timestamp: start, windowNumber: 0,
+            context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(kVK_RightCommand)))
+        monitor.modifierChanged(down)
+        #expect(effects == [.start])
+
+        let esc = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: start + 0.1, windowNumber: 0, context: nil, characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: UInt16(kVK_Escape)))
+        monitor.otherKeyOrClickForTesting(esc)
+
+        let leftClick = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [],
+            timestamp: start + 0.2, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        monitor.otherKeyOrClickForTesting(leftClick)
+
+        let rightClick = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+            timestamp: start + 0.25, windowNumber: 0, context: nil, eventNumber: 2, clickCount: 1, pressure: 1))
+        monitor.otherKeyOrClickForTesting(rightClick)
+
+        #expect(effects == [.start], "Esc and mouse clicks while activation key is held must not cancel dictation")
+
+        let up = try #require(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: [],
+            timestamp: start + 0.5, windowNumber: 0, context: nil, characters: "",
+            charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(kVK_RightCommand)))
+        monitor.modifierChanged(up)
+        #expect(effects == [.start, .waitToStop])
+
+        // A real shortcut key (Right Command + C) still cancels.
+        monitor.resetState()
+        effects.removeAll()
+        monitor.modifierChanged(down)
+        let cKey = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: start + 1.0, windowNumber: 0, context: nil, characters: "c",
+            charactersIgnoringModifiers: "c", isARepeat: false, keyCode: UInt16(kVK_ANSI_C)))
+        monitor.otherKeyOrClickForTesting(cKey)
+        #expect(effects == [.start, .cancel])
+    }
+
+    @Test func keyWaitCountsOnlyTriggerKeyAndFourModifiers() async {
+        let f8 = ActivationKey(keyCode: UInt16(kVK_F8))
+        let f8Code = CGKeyCode(kVK_F8)
+
+        // Positive: Shift, Control, Option, Command, and the trigger key block.
+        for mod: CGEventFlags in [.maskShift, .maskControl, .maskAlternate, .maskCommand] {
+            #expect(PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: mod, keyState: { _ in false }))
+        }
+        #expect(PersonInput.blockingKeysHeld(triggerKey: f8, triggerDown: true, flags: [], keyState: { _ in false }))
+        #expect(PersonInput.blockingKeysHeld(triggerKey: f8, triggerDown: false, flags: [], keyState: { $0 == f8Code }))
+
+        // Negative: fn/Globe, Caps Lock, other keys (A, arrows, Backspace), and mouse buttons never delay or refuse.
+        #expect(!PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: .maskSecondaryFn, keyState: { _ in false }))
+        #expect(!PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: .maskAlphaShift, keyState: { _ in false }))
+        for other: CGKeyCode in [CGKeyCode(kVK_ANSI_A), CGKeyCode(kVK_LeftArrow), CGKeyCode(kVK_Delete), CGKeyCode(kVK_Space)] {
+            #expect(!PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: [], keyState: { $0 == other }))
+        }
+
+        // End-to-end through TextInjector: non-blocking keys paste immediately with zero delay.
+        let board = NSPasteboard(name: .init("pflow.2a.nonblock.\(UUID())"))
+        defer { board.releaseGlobally() }
+        _ = PasteboardSnapshot.writeText("before", to: board)
+        var pastes = 0
+        let injector = TextInjector(pasteboard: board, spacing: CaretSpacing())
+        injector.keyWaitLimit = 0.05
+        injector.keysHeld = {
+            PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: .maskSecondaryFn, keyState: { $0 == CGKeyCode(kVK_ANSI_A) })
+        }
+        injector.sendPaste = { pastes += 1; return true }
+        injector.pasteFactsProvider = { keys, clip in
+            DeliveryFacts(keyDownApp: 100, frontApp: 100, keysStillHeld: keys, clipboardUnavailable: clip)
+        }
+        #expect(await injector.deliver("Pastes cleanly.") == .pasted)
+        #expect(pastes == 1)
     }
 
     @Test func copyDictationOnReplacesPaddedPasteWithUnpaddedCopy() async throws {
@@ -492,16 +636,72 @@ struct ConsistencySlice2aTests {
 
     // MARK: - Settings 1, 2, 3, 5, 7, 8
 
-    @Test func setting1SoundsTickedMeansOn() {
+    @Test func setting1SoundsToggleDrivesSoundPlayer() throws {
+        let app = AppState.shared
+        let priorSounds = app.recordingCuesOn
+        let priorDock = app.dockIconOn
+        let priorMenu = app.menuIconOn
+        let priorCopy = app.clipboardSettings.copyDictation
+        let priorCleanup = app.transcriptCleanupOn
+        defer {
+            app.recordingCuesOn = priorSounds
+            app.dockIconOn = priorDock
+            app.menuIconOn = priorMenu
+            app.clipboardSettings.copyDictation = priorCopy
+            app.transcriptCleanupOn = priorCleanup
+        }
+        // Turn other General toggles off so only "Start and stop sounds" contributes green switch pixels.
+        app.dockIconOn = false
+        app.menuIconOn = false
+        app.clipboardSettings.copyDictation = false
+        app.transcriptCleanupOn = false
+
+        func generalGreenPixels() throws -> Int {
+            let model = SettingsView.makeModel(app: app)
+            let general = try #require(SettingsContent(model: model).sections.first(where: { $0.name == "General" }))
+            let host = NSHostingView(rootView: general.view.frame(width: 460))
+            host.appearance = NSAppearance(named: .aqua)
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: .aqua)
+            window.contentView = host
+            defer { window.contentView = nil }
+            host.layoutSubtreeIfNeeded()
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            var count = 0
+            for y in 0..<rep.pixelsHigh {
+                for x in 0..<rep.pixelsWide {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    if c.greenComponent - c.redComponent > 0.25 && c.greenComponent - c.blueComponent > 0.1 { count += 1 }
+                }
+            }
+            return count
+        }
+
+        let model = SettingsView.makeModel(app: app)
         var played: [SystemSoundPlayer.Cue] = []
-        let player = SystemSoundPlayer { played.append($0) }
-        var soundsOn = true
-        player.enabled = { soundsOn }
-        player.playStart(); player.playStop()
-        #expect(played == [.start, .stop])
-        soundsOn = false
-        player.playStart(); player.playStop()
-        #expect(played == [.start, .stop], "unticked turns sounds off")
+        let spyPlayer = SystemSoundPlayer { played.append($0) }
+        spyPlayer.enabled = { app.recordingSoundsEnabled }
+
+        // Unticking the Settings "Start and stop sounds" toggle silences the sound player.
+        model.sounds.wrappedValue = false
+        #expect(!app.recordingCuesOn)
+        #expect(!UserDefaults.standard.bool(forKey: "soundsEnabled"))
+        #expect(!app.recordingSoundsEnabled)
+        spyPlayer.playStart(); spyPlayer.playStop()
+        #expect(played.isEmpty, "unticked Settings toggle silences sound player")
+        let offGreen = try generalGreenPixels()
+
+        // Ticking the Settings "Start and stop sounds" toggle lights the switch and enables cues.
+        model.sounds.wrappedValue = true
+        #expect(app.recordingCuesOn)
+        #expect(UserDefaults.standard.bool(forKey: "soundsEnabled"))
+        #expect(app.recordingSoundsEnabled)
+        spyPlayer.playStart(); spyPlayer.playStop()
+        #expect(played == [.start, .stop], "ticked Settings toggle plays start and stop cues")
+        let onGreen = try generalGreenPixels()
+        #expect(onGreen > offGreen + 200, "Settings General 'Start and stop sounds' switch visually reflects ticked state (\(onGreen) vs \(offGreen))")
     }
 
     @Test func setting2LiveTextLabelsMigrationAndNote() {

@@ -114,6 +114,8 @@ final class AppState {
     private var closedWindowSubscription: NSObjectProtocol?
     private var didOfferAccessSetup = false
 
+    var recordingSoundsEnabled: Bool { recordingSounds.enabled() }
+
     private init() {
         let saved = AppStartupSettings(defaults: .standard)
         (modelContainer, historyUnavailable) = HistoryContainer.make()
@@ -127,7 +129,22 @@ final class AppState {
         activationKey = ActivationKey.saved()
         liveTextMode = LiveTextMode.saved()
         currentInputName = AudioDevices.defaultInputName()
-        speechSession = DictationSession(locale: Self.locale(for: saved.language))
+        let locale = Self.locale(for: saved.language)
+        #if DEBUG
+        if let replayPath = ProcessInfo.processInfo.environment["PFLOW_REPLAY_NEXT_AUDIO"], !replayPath.isEmpty {
+            DictationSession.assumeSupported(locale)
+            speechSession = DictationSession(
+                locale: locale,
+                capture: QueuedFileCapture(next: URL(fileURLWithPath: replayPath)),
+                appleEngine: { ReplayTranscriber.forCurrentFile() },
+                appleLiveEngine: { ReplayTranscriber.forCurrentFile(fast: true) }
+            )
+        } else {
+            speechSession = DictationSession(locale: locale)
+        }
+        #else
+        speechSession = DictationSession(locale: locale)
+        #endif
         savedTakes = HistoryStore(context: modelContainer.mainContext)
         refreshTemplateAvailability()
         connectRecording()
@@ -148,6 +165,12 @@ final class AppState {
         recordingCard.model.historySaved = !historyUnavailable
         recordingSounds.enabled = { [weak self] in self?.recordingCuesOn ?? true }
         textDelivery.copyToClipboard = { [weak self] in self?.clipboardSettings.copyDictation == true }
+        textDelivery.keysHeld = { [weak self] in
+            PersonInput.blockingKeysHeld(
+                triggerKey: self?.activationKey,
+                triggerDown: self?.holdKeyEvents.isTriggerKeyHeld == true
+            )
+        }
         let formatter = templateFormatter
         formatter.cleanupFullDictation = { [weak self] in self?.transcriptCleanupOn == true }
         formatter.aboutYou = { [weak self] in self?.aboutYou.profile ?? AboutYou() }
@@ -184,7 +207,78 @@ final class AppState {
         configureLaunch()
         configureControls()
         prepareListeners()
+        #if DEBUG
+        startVMReplayMonitorIfRequested()
+        #endif
     }
+
+    #if DEBUG
+    private var vmMonitorTask: Task<Void, Never>?
+
+    private func startVMReplayMonitorIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        guard let statusPath = env["PFLOW_VM_STATUS_FILE"], !statusPath.isEmpty else { return }
+        let liveFile = env["PFLOW_VM_LIVE_MODE_FILE"]
+        let copyFile = env["PFLOW_VM_COPY_MODE_FILE"]
+        let cancelFile = env["PFLOW_VM_CANCEL_FILE"]
+        var previewOrigins: [[Double]] = []
+        var lastRecordedState = ""
+        vmMonitorTask?.cancel()
+        vmMonitorTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if let liveFile, let raw = try? String(contentsOfFile: liveFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                   let mode = LiveTextMode(rawValue: raw), self.liveTextMode != mode {
+                    self.liveTextMode = mode
+                }
+                if let copyFile, let raw = try? String(contentsOfFile: copyFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) {
+                    let on = (raw == "1" || raw == "true")
+                    if self.clipboardSettings.copyDictation != on { self.clipboardSettings.copyDictation = on }
+                }
+                if let cancelFile, FileManager.default.fileExists(atPath: cancelFile) {
+                    try? FileManager.default.removeItem(atPath: cancelFile)
+                    await self.coordinator.cancel()
+                }
+                if let panel = self.recordingCard.panelForTesting, panel.isVisible, self.recordingCard.model.livePreview {
+                    previewOrigins.append([Double(panel.frame.origin.x), Double(panel.frame.origin.y)])
+                }
+                let stateStr = "\(self.coordinator.state)"
+                if stateStr == "recording" && lastRecordedState == "idle" {
+                    previewOrigins.removeAll()
+                }
+                lastRecordedState = stateStr
+                let historyCount = (try? self.modelContainer.mainContext.fetchCount(FetchDescriptor<Transcript>())) ?? -1
+                let spacingLine = ReasonLog.recent.last(where: { $0.hasPrefix("spacing:") }) ?? ""
+                let outcomeStr: String
+                if let o = self.coordinator.lastOutcome {
+                    outcomeStr = o.logName
+                } else if self.coordinator.state == .idle && self.recordingCard.model.phase == .passwordField {
+                    outcomeStr = "startRefused.password"
+                } else {
+                    outcomeStr = "none"
+                }
+                let cardVisible = (self.recordingCard.panelForTesting?.isVisible == true && self.recordingCard.model.copyOffer != nil)
+                let moved = previewOrigins.count > 1 && previewOrigins.dropFirst().contains { $0 != previewOrigins[0] }
+                let payload: [String: Any] = [
+                    "state": stateStr,
+                    "outcome": outcomeStr,
+                    "historyCount": historyCount,
+                    "cardVisible": cardVisible,
+                    "previewSamples": previewOrigins.count,
+                    "previewMoved": moved,
+                    "clipboardHoldPending": self.textDelivery.clipboardHold.hasPending,
+                    "spacingLog": spacingLine,
+                    "liveTextMode": self.liveTextMode.rawValue,
+                    "copyDictation": self.clipboardSettings.copyDictation,
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: payload) {
+                    try? data.write(to: URL(fileURLWithPath: statusPath), options: .atomic)
+                }
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+        }
+    }
+    #endif
 
     private func configureLaunch() {
         let models = ParakeetModelStore.shared
@@ -268,6 +362,9 @@ final class AppState {
     }
 
     private func prewarmSelectedListener() {
+        #if DEBUG
+        if let replay = ProcessInfo.processInfo.environment["PFLOW_REPLAY_NEXT_AUDIO"], !replay.isEmpty { return }
+        #endif
         if transcriptionEngine == .whisper { return }
         let requested = effectiveDictationLocale
         Task.detached(priority: .utility) { await DictationSession.prewarm(locale: requested) }

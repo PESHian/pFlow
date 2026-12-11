@@ -43,7 +43,7 @@ final class TextInjector: TextInjecting {
 
     /// Overridable hooks for unit tests without live apps or HID events.
     var copyToClipboard: () -> Bool = { false }
-    var keysHeld: () -> Bool = { PersonInput.modifiersHeld() || PersonInput.somethingHeld() }
+    var keysHeld: () -> Bool = { PersonInput.blockingKeysHeld() }
     var sendPaste: () -> Bool = { SyntheticKeys.paste() }
     var pasteFactsProvider: ((Bool, Bool) -> DeliveryFacts)?
     var caretReadProvider: (() -> (CaretFieldState?, EditorPlaceholder.Start?))?
@@ -111,8 +111,14 @@ final class TextInjector: TextInjecting {
         let keysStillHeld = await waitForKeysToClear()
         guard !Task.isCancelled else { return .cancelled }
 
-        let saved = clipboardHold.acquire(keepCopy: keepCopy)
-        let clipboardUnavailable = !keepCopy && saved == nil
+        let lease = clipboardHold.acquire(keepCopy: keepCopy)
+        var committed = false
+        defer {
+            if !committed, let lease {
+                clipboardHold.releaseWithoutPaste(lease)
+            }
+        }
+        let clipboardUnavailable = !keepCopy && lease == nil
 
         let facts = readPasteFacts(keysStillHeld: keysStillHeld, clipboardUnavailable: clipboardUnavailable)
         let decision = Delivery.decide(facts)
@@ -157,9 +163,6 @@ final class TextInjector: TextInjecting {
         let beforeRead = readCurrentFieldValue(frontPID: facts.frontApp)
 
         guard let item, let change = PasteboardSnapshot.write([item], to: pasteboard) else {
-            if let saved, !keepCopy {
-                PasteboardSnapshot.restore(saved.items, to: pasteboard)
-            }
             ReasonLog.note("refused:", DeliveryRefusal.clipboardUnavailable)
             return .refused(DeliveryDecision(
                 shouldSend: false,
@@ -179,8 +182,9 @@ final class TextInjector: TextInjecting {
 
         spacing.onPasted(spaced.text, window: frontWindowToken)
         let frontPID = facts.frontApp
+        committed = true
         clipboardHold.schedulePutBack(
-            saved: saved,
+            saved: lease?.saved,
             keepCopy: keepCopy,
             unpadded: text,
             unpaddedFormatted: formatted,
@@ -295,8 +299,8 @@ final class TextInjector: TextInjecting {
         return false
     }
 
-    /// Waits up to `keyWaitLimit` (2.0 s) for every modifier, key, and mouse button to come up.
-    /// Returns true if a key is still held when the wait ends.
+    /// Waits up to `keyWaitLimit` (2.0 s) for the trigger key and Shift, Control, Option, Command to come up.
+    /// Returns true if a blocking key is still held when the wait ends.
     private func waitForKeysToClear() async -> Bool {
         if !keysHeld() { return false }
         let clock = ContinuousClock()

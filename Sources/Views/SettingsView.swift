@@ -29,6 +29,24 @@ struct SettingsView: View {
     /// itself (`SettingsContent`) never touches `AppState`, so the layout check
     /// can draw it with fictional values.
     private var model: SettingsPageModel {
+        Self.makeModel(
+            app: app,
+            intelligence: intelligence,
+            onOpenHistory: onOpenHistory,
+            onOpenDictionary: onOpenDictionary,
+            onOpenStatistics: onOpenStatistics,
+            onOpenTemplates: onOpenTemplates
+        )
+    }
+
+    static func makeModel(
+        app: AppState,
+        intelligence: IntelligenceSettings = .shared,
+        onOpenHistory: (() -> Void)? = nil,
+        onOpenDictionary: (() -> Void)? = nil,
+        onOpenStatistics: (() -> Void)? = nil,
+        onOpenTemplates: (() -> Void)? = nil
+    ) -> SettingsPageModel {
         @Bindable var app = app
         @Bindable var clipboard = app.clipboardSettings
         @Bindable var intelligence = intelligence

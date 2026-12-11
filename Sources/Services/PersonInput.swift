@@ -223,32 +223,20 @@ final class PersonInput: @unchecked Sendable {
         }
     }
 
-    static func somethingHeld() -> Bool {
-        somethingHeld(ignoring: ignoredHeldKey,
-                      button: { CGEventSource.buttonState(.hidSystemState, button: $0) },
-                      key: { CGEventSource.keyState(.hidSystemState, key: $0) })
-    }
+    /// Modifiers that block synthetic ⌘V: Shift, Control, Option, Command (matching Windows).
+    /// fn/Globe, Caps Lock, mouse buttons, and non-trigger keys never delay or refuse a paste.
+    static let blockingModifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand]
 
-    static func somethingHeld(ignoring: CGKeyCode?, button: (CGMouseButton) -> Bool, key: (CGKeyCode) -> Bool) -> Bool {
-        for which in [CGMouseButton.left, .right, .center] where button(which) {
-            return true
-        }
-        let modifiers: ClosedRange<CGKeyCode> = 54...63
-        for code in CGKeyCode(0)..<CGKeyCode(128) where !modifiers.contains(code) && code != 0x3F && code != ignoring {
-            if key(code) { return true }
-        }
+    static func blockingKeysHeld(
+        triggerKey: ActivationKey? = nil,
+        triggerDown: Bool = false,
+        flags: CGEventFlags = CGEventSource.flagsState(.combinedSessionState),
+        keyState: (CGKeyCode) -> Bool = { CGEventSource.keyState(.hidSystemState, key: $0) }
+    ) -> Bool {
+        if !flags.intersection(blockingModifiers).isEmpty { return true }
+        if triggerDown { return true }
+        if let triggerKey, !triggerKey.isModifier, keyState(CGKeyCode(triggerKey.keyCode)) { return true }
         return false
-    }
-
-    private static let ignoredLock = NSLock()
-    private static var ignored: CGKeyCode?
-
-    static var ignoredHeldKey: CGKeyCode? { ignoredLock.withLock { ignored } }
-    static func setIgnoredHeldKey(_ key: CGKeyCode?) { ignoredLock.withLock { ignored = key } }
-
-    static func modifiersHeld() -> Bool {
-        let held: NSEvent.ModifierFlags = [.command, .shift, .option, .control, .function]
-        return !NSEvent.modifierFlags.intersection(held).isEmpty
     }
 
     static func inputMethodSelected() -> Bool { selectedInputMethodID() != nil }

@@ -56,13 +56,17 @@ final class ActivationKeyMonitor {
     }
     #endif
 
+    var isTriggerKeyHeld: Bool { activation.isDown || keyTap.isOwned }
+
     private func combination(_ event: NSEvent) {
+        // Esc and mouse clicks never cancel a held dictation (matches Windows).
+        guard event.type == .keyDown, event.keyCode != UInt16(kVK_Escape) else { return }
         #if DEBUG
-        if activation.isDown { Self.traceNote("other \(event.type == .keyDown ? "key \(event.keyCode)" : "click") state \(activation.state)") }
+        if activation.isDown { Self.traceNote("other key \(event.keyCode) state \(activation.state)") }
         #endif
         if let posted = event.cgEvent, Self.isPFlows(posted) { return }
         if activation.isDown {
-            NSLog("pFlow: activation key recording cancelled by a shortcut or click")
+            NSLog("pFlow: activation key recording cancelled by a shortcut")
             emit(activation.interrupt())
         }
     }
@@ -145,7 +149,7 @@ final class ActivationKeyMonitor {
         started = true
         for local in [false, true] {
             observe(.flagsChanged, locally: local) { [weak self] in self?.flagsChanged($0) }
-            observe([.keyDown, .leftMouseDown, .rightMouseDown], locally: local) { [weak self] in self?.combination($0) }
+            observe(.keyDown, locally: local) { [weak self] in self?.combination($0) }
         }
         syncTap()
     }
@@ -194,16 +198,12 @@ final class ActivationKeyMonitor {
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
                     guard let self, self.started, !self.key.isModifier else { return }
-                    let had = self.keyTap.installed
-                    if self.keyTap.ensure() != had {
-                        PersonInput.setIgnoredHeldKey(self.keyTap.installed ? CGKeyCode(self.key.keyCode) : nil)
-                    }
+                    _ = self.keyTap.ensure()
                 }
             }
         } else {
             keyTap.remove()
         }
-        PersonInput.setIgnoredHeldKey(keyTap.installed ? CGKeyCode(key.keyCode) : nil)
     }
 
     func keyEvent(_ event: CGEvent, down: Bool) -> Bool {
@@ -227,6 +227,7 @@ final class KeyTap: @unchecked Sendable {
     }
 
     var installed: Bool { lock.withLock { port.map(CFMachPortIsValid) ?? false } }
+    var isOwned: Bool { lock.withLock { rule.owned } }
 
     deinit { remove() }
 

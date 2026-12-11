@@ -146,11 +146,21 @@ final class ClipboardHold {
         let items: [[NSPasteboard.PasteboardType: Data]]
     }
 
-    private struct Pending {
+    struct Lease {
+        let saved: Saved
+        fileprivate let adoptedFrom: Pending?
+    }
+
+    fileprivate struct Pending {
         let saved: Saved?
         let keepUnpadded: (text: String, formatted: NSAttributedString?)?
         let changeCount: Int
         let sessionID: String
+        let padded: String
+        let beforeRead: String?
+        let readField: @MainActor () -> String?
+        let onDone: (() -> Void)?
+        var remaining: TimeInterval
         var task: Task<Void, Never>?
     }
 
@@ -204,31 +214,41 @@ final class ClipboardHold {
 
     /// Acquires the saved copy for a take. If a prior take's put-back is still waiting and
     /// pFlow still owns the pasteboard, adopts its saved copy without snapshotting pFlow's paste.
-    /// Returns nil only when `keepCopy` is false and the clipboard could not be saved whole.
-    func acquire(keepCopy: Bool) -> Saved? {
-        if let active = pending {
+    /// If this take never pastes, `releaseWithoutPaste(_:)` returns the waiting hold so the earlier
+    /// take's saved copy still goes back. Returns nil only when `keepCopy` is false and the
+    /// clipboard could not be saved whole.
+    func acquire(keepCopy: Bool) -> Lease? {
+        if var active = pending {
             active.task?.cancel()
+            active.task = nil
             pending = nil
-            let stillOwned = PasteboardSnapshot.isOwned(pasteboard, change: active.changeCount, session: active.sessionID)
-            if stillOwned, !keepCopy {
-                if let adopted = active.saved { return adopted }
-                // Previous take was a keepCopy take still holding padded text; never snapshot temporary paste.
-                return Saved(items: [])
-            }
-            if keepCopy {
-                return Saved(items: [])
+            if PasteboardSnapshot.isOwned(pasteboard, change: active.changeCount, session: active.sessionID) {
+                let saved = keepCopy ? Saved(items: []) : (active.saved ?? Saved(items: []))
+                return Lease(saved: saved, adoptedFrom: active)
             }
         }
-        if keepCopy { return Saved(items: []) }
-        // Never snapshot a clipboard that holds pFlow's own temporary markers.
+        if keepCopy { return Lease(saved: Saved(items: []), adoptedFrom: nil) }
+        // If pFlow's own temporary paste was left behind (e.g. after a crash or force-quit),
+        // there is no user copy to save; never snapshot pFlow's paste and never block later takes.
         if PasteboardSnapshot.isTemporaryOwned(pasteboard) {
-            return nil
+            return Lease(saved: Saved(items: []), adoptedFrom: nil)
         }
         let count = pasteboard.changeCount
         guard let items = PasteboardSnapshot.capture(pasteboard), pasteboard.changeCount == count else {
             return nil
         }
-        return Saved(items: items)
+        return Lease(saved: Saved(items: items), adoptedFrom: nil)
+    }
+
+    /// Returns an adopted waiting hold if a take exits before pasting (refused, cancelled, or write failed).
+    /// Only re-arms while pFlow still owns the prior take's temporary pasteboard.
+    func releaseWithoutPaste(_ lease: Lease) {
+        guard let prior = lease.adoptedFrom else { return }
+        guard PasteboardSnapshot.isOwned(pasteboard, change: prior.changeCount, session: prior.sessionID) else {
+            prior.onDone?()
+            return
+        }
+        startPending(prior)
     }
 
     /// Schedules Step A put-back (or unpadded keep-copy replacement) after Cmd+V has been sent.
@@ -248,11 +268,33 @@ final class ClipboardHold {
         let keepPayload: (String, NSAttributedString?)? = needsKeepUnpadded ? (unpadded, unpaddedFormatted) : nil
         let restorePayload: Saved? = keepCopy ? nil : saved
 
-        var entry = Pending(saved: restorePayload, keepUnpadded: keepPayload, changeCount: changeCount, sessionID: sessionID, task: nil)
+        let entry = Pending(
+            saved: restorePayload,
+            keepUnpadded: keepPayload,
+            changeCount: changeCount,
+            sessionID: sessionID,
+            padded: padded,
+            beforeRead: beforeRead,
+            readField: readField,
+            onDone: onDone,
+            remaining: limit,
+            task: nil
+        )
+        startPending(entry)
+    }
+
+    private func startPending(_ initial: Pending) {
+        var entry = initial
+        let sessionID = entry.sessionID
+        let changeCount = entry.changeCount
+        let beforeRead = entry.beforeRead
+        let readField = entry.readField
+        let padded = entry.padded
+        let onDone = entry.onDone
+
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            var elapsed: TimeInterval = 0
-            while elapsed < limit {
+            while let current = self.pending, current.sessionID == sessionID, current.remaining > 0 {
                 guard !Task.isCancelled else { return }
                 guard PasteboardSnapshot.isOwned(self.pasteboard, change: changeCount, session: sessionID) else {
                     self.clearIfCurrent(sessionID: sessionID)
@@ -262,9 +304,12 @@ final class ClipboardHold {
                 if beforeRead != nil, Self.pasteSeenSinceBefore(before: beforeRead, after: readField(), pasted: padded) {
                     break
                 }
-                let step = min(self.pollStep, limit - elapsed)
+                let step = min(self.pollStep, current.remaining)
                 await self.sleep(step)
-                elapsed += step
+                if var updated = self.pending, updated.sessionID == sessionID {
+                    updated.remaining = max(0, updated.remaining - step)
+                    self.pending = updated
+                }
             }
             guard !Task.isCancelled else { return }
             self.finish(sessionID: sessionID)

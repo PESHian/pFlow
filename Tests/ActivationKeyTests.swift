@@ -127,15 +127,15 @@ struct ActivationKeyTests {
 
     // MARK: Held keys
 
-    /// The key the tap takes is not the person acting: holding it doesn't
-    /// hold back live words or the paste. Any other key still does.
-    @Test func theTakenKeyHeldIsNotSomethingHeld() {
+    /// The paste key-wait counts only the trigger key plus Shift, Control, Option, Command.
+    /// Other keys (like A) and fn/Globe never block pasting.
+    @Test func blockingKeysHeldCountsOnlyTriggerAndFourModifiers() {
+        let f8 = ActivationKey(keyCode: UInt16(kVK_F8))
         let f8Code = CGKeyCode(kVK_F8)
-        let none: (CGMouseButton) -> Bool = { _ in false }
-        #expect(!PersonInput.somethingHeld(ignoring: f8Code, button: none, key: { $0 == f8Code }))
-        #expect(PersonInput.somethingHeld(ignoring: nil, button: none, key: { $0 == f8Code }))
-        #expect(PersonInput.somethingHeld(ignoring: f8Code, button: none, key: { $0 == f8Code || $0 == CGKeyCode(kVK_ANSI_A) }))
-        #expect(PersonInput.somethingHeld(ignoring: f8Code, button: { $0 == .left }, key: { _ in false }))
+        #expect(PersonInput.blockingKeysHeld(triggerKey: f8, triggerDown: true, flags: [], keyState: { _ in false }))
+        #expect(PersonInput.blockingKeysHeld(triggerKey: f8, triggerDown: false, flags: [], keyState: { $0 == f8Code }))
+        #expect(PersonInput.blockingKeysHeld(triggerKey: .rightCommand, triggerDown: false, flags: .maskShift, keyState: { _ in false }))
+        #expect(!PersonInput.blockingKeysHeld(triggerKey: f8, triggerDown: false, flags: .maskSecondaryFn, keyState: { $0 == CGKeyCode(kVK_ANSI_A) }))
     }
 
     // MARK: Learning
