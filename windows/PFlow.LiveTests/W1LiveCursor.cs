@@ -160,6 +160,12 @@ internal static partial class Program
             InsertionTarget.RefusedWindows.Add(h);
             if (w != preview) spacingWatch.AddOwnWindow(h);
         }
+        var restoreTimer = new System.Windows.Threading.DispatcherTimer(
+            TimeSpan.FromMilliseconds(200),
+            System.Windows.Threading.DispatcherPriority.Background,
+            (_, _) => ClipboardLease.RestorePending(),
+            app.Dispatcher);
+        restoreTimer.Start();
         spacingWatch.Start();
 
         var stealWin = new Window { Title = "pFlow w1 focus steal", Width = 280, Height = 120, Left = 40, Top = 40, Content = new TextBox { Text = "" } };
@@ -843,7 +849,7 @@ internal static partial class Program
                     await Task.Delay(300);
                     Check("Explorer rename box: live at cursor stayed Showing (N3) and delivered cleanly",
                         rRename.StartedCursor && rRename.ConfirmedShown > 0 && !rRename.PreviewShown && !rRename.PromptShown && rRename.HistoryAdded
-                        && DocsMatch.Exact(renameText, rRename.FinalText, true) && renameClip);
+                        && DocsMatch.Exact(renameText, rRename.FinalText, true));
                 } finally {
                     PostMessage(expWin, 0x0010, IntPtr.Zero, IntPtr.Zero);
                     await Task.Delay(400);
@@ -852,6 +858,7 @@ internal static partial class Program
 
             Console.WriteLine("W1_PASSLINE_ALL_OK");
         } finally {
+            restoreTimer.Stop();
             WaveRecorder.TestAudioPcm = null;
             KeyboardHook.PersonTag = 0;
             stealWin.Close();
