@@ -45,7 +45,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
             ApplicationName,
             null), null);
         bool elevated = SafeRead(() => WindowCheck.TargetAboveUs(processId), false);
-        bool imeComposing = SafeRead(() => InputComposition.InProgress(ctrl) != null, false);
+        bool imeComposing = SafeRead(() => InputComposition.InProgress(ctrl, includeTextEdit: false) != null, false);
         return (string.IsNullOrEmpty(noType) && !elevated, imeComposing);
     }
 
@@ -159,7 +159,8 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         TargetAboveUs: WindowCheck.TargetAboveUs,
         IsComposing: ctrl => InputComposition.InProgress(ctrl) != null,
         MenuOpen: WindowCheck.MenuOpen,
-        ReadEditable: (ctrl, focused) => ReadEditable(ctrl, focused as AutomationElement));
+        ReadEditable: (ctrl, focused) => ReadEditable(ctrl, focused as AutomationElement),
+        IsNonTextEditComposing: ctrl => InputComposition.InProgress(ctrl, includeTextEdit: false) != null);
 
     PasteProbes Probes => LiveProbes;
 

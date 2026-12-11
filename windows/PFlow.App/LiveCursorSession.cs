@@ -191,7 +191,7 @@ internal sealed class LiveCursorSession : IDisposable
             var actions = state.Handle(LiveCursorEvent.ReleaseReady());
             StopAckTimerLocked();
             if (!actions.Contains(LiveCursorAction.ClearAndWait))
-                return new LiveReleaseClear(false, tracker.LeftoverReported, false, updatesSent);
+                return new LiveReleaseClear(actions.Contains(LiveCursorAction.RefuseComposing), tracker.LeftoverReported, false, updatesSent);
 
             pid = targetPid;
             token = takeToken;
@@ -310,6 +310,7 @@ internal sealed class LiveCursorSession : IDisposable
             state.Handle(LiveCursorEvent.Ack((int)ack.Sequence));
             if (state.PendingAckSeq == null) StopAckTimerLocked();
             if (ack.Cleared) {
+                if (!state.AwaitingReleaseClear) state.Handle(LiveCursorEvent.ClearConfirmed());
                 hookClearWait?.Set();
                 releaseClearWait?.TrySetResult(true);
             }

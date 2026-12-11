@@ -51,7 +51,7 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
     async Task AcceptLoop()
     {
         var security = new PipeSecurity();
-        security.AddAccessRule(new PipeAccessRule(ownSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(ownSid, PipeAccessRights.FullControl, AccessControlType.Allow));
         while (!stop.IsCancellationRequested) {
             NamedPipeServerStream? pipe = null;
             try {
@@ -86,17 +86,21 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
     bool VerifyPeerUserAndPid(NamedPipeServerStream pipe, out uint pid)
     {
         pid = 0;
+        IntPtr proc = IntPtr.Zero;
+        IntPtr token = IntPtr.Zero;
         try {
             if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out pid) || pid == 0)
                 return false;
-            string? peerSid = null;
-            pipe.RunAsClient(() => {
-                using var id = WindowsIdentity.GetCurrent();
-                peerSid = id.User?.Value;
-            });
-            return TextServiceProtocol.SameUserSid(ownSid.Value, peerSid);
+            proc = OpenProcess(0x1000, false, pid);
+            if (proc == IntPtr.Zero) return false;
+            if (!OpenProcessToken(proc, 0x0008, out token) || token == IntPtr.Zero) return false;
+            using var id = new WindowsIdentity(token);
+            return TextServiceProtocol.SameUserSid(ownSid.Value, id.User?.Value);
         } catch (Exception) {
             return false;
+        } finally {
+            if (token != IntPtr.Zero) CloseHandle(token);
+            if (proc != IntPtr.Zero) CloseHandle(proc);
         }
     }
 
@@ -150,23 +154,19 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
         return true;
     }
 
-    public TextServiceFocusReport? QueryFocus(uint pid, long hwnd, int waitMs = 60)
+    public TextServiceFocusReport? QueryFocus(uint pid, long hwnd, int waitMs = 100)
     {
         if (pid == 0 || !peers.TryGetValue(pid, out var peer)) return null;
-        if (focusByPid.TryGetValue(pid, out var existing)
-            && (Environment.TickCount64 - existing.ReceivedAtMs) < 1500
-            && (hwnd == 0 || existing.WindowHandle == 0 || existing.WindowHandle == hwnd)) {
-            return existing;
-        }
+        long before = Environment.TickCount64;
         using var waiter = new ManualResetEventSlim(false);
         focusWaiters[pid] = waiter;
         try {
-            if (WriteFrame(peer, TextServiceProtocol.EncodeQueryFocus((ulong)Environment.TickCount64)))
+            if (WriteFrame(peer, TextServiceProtocol.EncodeQueryFocus((ulong)before)))
                 waiter.Wait(waitMs);
         } finally {
             focusWaiters.TryRemove(pid, out _);
         }
-        return focusByPid.TryGetValue(pid, out var fresh) ? fresh : null;
+        return focusByPid.TryGetValue(pid, out var fresh) && fresh.ReceivedAtMs >= before ? fresh : null;
     }
 
     public bool SendMark(uint pid, ulong token, uint sequence, string text)
@@ -207,4 +207,7 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool ProcessIdToSessionId(uint pid, out uint sessionId);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetNamedPipeClientProcessId(IntPtr pipe, out uint clientPid);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
 }

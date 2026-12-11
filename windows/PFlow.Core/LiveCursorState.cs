@@ -63,7 +63,7 @@ public enum LiveCursorEventKind
 /// Matches `shared/live-cursor/state-table.json` and Mac `LiveCursorState.swift`.
 public sealed class LiveCursorState
 {
-    public const int AttachTimeoutMs = 350;
+    public const int AttachTimeoutMs = 1800;
     public const int AckTimeoutMs = 1000;
     public const int ClearTimeoutMs = 500;
     public const int DefaultMaxBytes = 3500;
@@ -77,6 +77,8 @@ public sealed class LiveCursorState
     public bool HasMarked { get; private set; }
     public int? PendingAckSeq { get; private set; }
     public bool AwaitingReleaseClear { get; private set; }
+    public bool UnconfirmedClear { get; private set; }
+    public bool StrandedComposition { get; private set; }
 
     (int Bytes, int Seq)? pendingBeforeAttach;
 
@@ -87,6 +89,8 @@ public sealed class LiveCursorState
         HasMarked = false;
         PendingAckSeq = null;
         AwaitingReleaseClear = false;
+        UnconfirmedClear = false;
+        StrandedComposition = false;
         pendingBeforeAttach = null;
     }
 
@@ -154,6 +158,7 @@ public sealed class LiveCursorState
             case LiveCursorEventKind.AckTimeout:
                 if (Phase != LiveCursorPhase.Showing || AwaitingReleaseClear || PendingAckSeq == null) return [];
                 Phase = LiveCursorPhase.Stopped;
+                UnconfirmedClear = HasMarked;
                 HasMarked = false;
                 PendingAckSeq = null;
                 return [LiveCursorAction.Clear, LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview];
@@ -178,6 +183,7 @@ public sealed class LiveCursorState
             case LiveCursorEventKind.HelperDied:
                 if (AwaitingReleaseClear) {
                     AwaitingReleaseClear = false;
+                    UnconfirmedClear = false;
                     HasMarked = false;
                     PendingAckSeq = null;
                     Phase = LiveCursorPhase.Stopped;
@@ -185,6 +191,7 @@ public sealed class LiveCursorState
                 }
                 if (Phase == LiveCursorPhase.Showing) {
                     Phase = LiveCursorPhase.Stopped;
+                    StrandedComposition = HasMarked;
                     HasMarked = false;
                     PendingAckSeq = null;
                     return [LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview];
@@ -211,11 +218,23 @@ public sealed class LiveCursorState
                     Phase = LiveCursorPhase.Stopped;
                     return [LiveCursorAction.RestoreSource, LiveCursorAction.Deliver];
                 }
+                if (StrandedComposition) {
+                    StrandedComposition = false;
+                    return [LiveCursorAction.RefuseComposing];
+                }
+                if (UnconfirmedClear) {
+                    AwaitingReleaseClear = true;
+                    return [LiveCursorAction.ClearAndWait];
+                }
                 return [LiveCursorAction.Deliver];
 
             case LiveCursorEventKind.ClearConfirmed:
-                if (!AwaitingReleaseClear) return [];
+                if (!AwaitingReleaseClear) {
+                    UnconfirmedClear = false;
+                    return [];
+                }
                 AwaitingReleaseClear = false;
+                UnconfirmedClear = false;
                 HasMarked = false;
                 PendingAckSeq = null;
                 Phase = LiveCursorPhase.Stopped;
@@ -224,6 +243,7 @@ public sealed class LiveCursorState
             case LiveCursorEventKind.ClearTimeout:
                 if (!AwaitingReleaseClear) return [];
                 AwaitingReleaseClear = false;
+                UnconfirmedClear = false;
                 HasMarked = false;
                 PendingAckSeq = null;
                 Phase = LiveCursorPhase.Stopped;
@@ -246,6 +266,7 @@ public sealed class LiveCursorState
                     return [LiveCursorAction.RestoreSource, LiveCursorAction.CancelTake];
                 }
                 AwaitingReleaseClear = false;
+                UnconfirmedClear = false;
                 return [LiveCursorAction.CancelTake];
 
             default:

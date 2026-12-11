@@ -16,12 +16,13 @@ internal sealed record PasteProbes(
     Func<uint, bool> TargetAboveUs,
     Func<IntPtr, bool> IsComposing,
     Func<IntPtr, bool> MenuOpen,
-    Func<IntPtr, object?, bool?> ReadEditable);
+    Func<IntPtr, object?, bool?> ReadEditable,
+    Func<IntPtr, bool>? IsNonTextEditComposing = null);
 
 // Kept separate so portable fixtures run the production delivery decision and paste path.
 internal sealed partial class InsertionTarget
 {
-    internal DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable, bool forceComposing = false)
+    internal DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable, bool forceComposing = false, bool ownCompositionCleared = false)
     {
         var p = Probes;
         IntPtr front = p.GetForegroundWindow();
@@ -37,7 +38,10 @@ internal sealed partial class InsertionTarget
             p.ProcessName(frontPid),
             SafeRead<string?>(() => p.FocusedClassName(focused), null)), null);
         bool elevated = p.TargetAboveUs(frontPid);
-        bool composing = forceComposing || SafeRead(() => p.IsComposing(ctrl), false);
+        bool composing = forceComposing || SafeRead(() =>
+            ownCompositionCleared && p.IsNonTextEditComposing != null
+                ? p.IsNonTextEditComposing(ctrl)
+                : p.IsComposing(ctrl), false);
         bool menuOpen = SafeRead(() => p.MenuOpen(front), false);
         bool? editable = SafeRead(() => p.ReadEditable(ctrl, focused), null);
         return new DeliveryFacts(
@@ -67,13 +71,15 @@ internal sealed partial class InsertionTarget
         cancel.ThrowIfCancellationRequested();
         bool keysStillHeld = await WaitForKeysUp(triggerKeyDown, cancel);
         bool forceComposing = false;
+        bool ownCompositionCleared = false;
         if (liveClear != null) {
             var cleared = await liveClear(cancel);
             if (cleared.Leftover) Log("live: leftover=1");
             forceComposing = cleared.RefuseComposing;
+            ownCompositionCleared = cleared.Cleared && !forceComposing;
         }
         var lease = TryTakeLease(clipboardOwner, keepClipboard);
-        var facts = ReadPasteFacts(keysStillHeld, clipboardUnavailable: lease == null, forceComposing: forceComposing);
+        var facts = ReadPasteFacts(keysStillHeld, clipboardUnavailable: lease == null, forceComposing: forceComposing, ownCompositionCleared: ownCompositionCleared);
         var decision = Delivery.Decide(facts);
         if (!decision.ShouldSend) {
             lease?.Dispose();
