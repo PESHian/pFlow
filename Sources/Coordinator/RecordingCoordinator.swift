@@ -22,6 +22,7 @@ final class RecordingCoordinator {
         let hud: HUDControlling
         let sounds: SoundPlaying
         let cleaner: TranscriptCleaning
+        let liveCursor: LiveCursorProviding
     }
     private let services: Services
     private var session: DictationSessioning { services.session }
@@ -30,6 +31,7 @@ final class RecordingCoordinator {
     private var hud: HUDControlling { services.hud }
     private var sounds: SoundPlaying { services.sounds }
     private var cleaner: TranscriptCleaning { services.cleaner }
+    private var liveCursor: LiveCursorProviding { services.liveCursor }
     private let cleanupEnabled: () -> Bool
     private let vocabulary: () -> [String]
     private let spellingLanguage: () -> String
@@ -89,10 +91,12 @@ final class RecordingCoordinator {
          availableTemplates: @escaping () -> [DictationTemplate] = { [] },
          selectTemplate: @escaping (DictationTemplate) -> Void = { _ in },
          liveTextMode: @escaping () -> LiveTextMode = { .off },
+         liveCursor: LiveCursorProviding? = nil,
          textModelAvailability: (() -> TextModelAvailability)? = nil,
          templateNoticeGate: TemplateNoticeGate = TemplateNoticeGate(),
          clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        services = Services(session: session, injector: injector, history: history, hud: hud, sounds: sounds, cleaner: cleaner)
+        services = Services(session: session, injector: injector, history: history, hud: hud, sounds: sounds, cleaner: cleaner,
+                            liveCursor: liveCursor ?? DisabledLiveCursor())
         self.cleanupEnabled = cleanupEnabled
         self.vocabulary = vocabulary
         self.spellingLanguage = spellingLanguage
@@ -115,6 +119,11 @@ final class RecordingCoordinator {
         session.onTranscript = { [weak self] update in self?.receive(update) }
         session.onMicrophoneLost = { [weak self] in self?.microphoneLost() }
         session.onLiveStopped = { [weak self] in self?.liveStopped() }
+        liveCursor.onFallbackToPreview = { [weak self] latestText in
+            guard let self, self.state == .recording, self.takeLiveTextMode.showsPreview else { return }
+            self.hud.setLivePreview(true)
+            if !latestText.isEmpty { self.hud.setPartial(latestText) }
+        }
         hud.setActions(
             onConfirm: { [weak self] in Task { await self?.finish() } },
             onCancel: { [weak self] in Task { await self?.cancel() } }
@@ -154,9 +163,15 @@ final class RecordingCoordinator {
             ReasonLog.note("take start:", DeliveryRefusal.keysBlocked)
         }
         sounds.playStart()
-        // Live text On shows pFlow's non-focusing preview (fixed position, never moves or stops);
-        // Off shows the capsule only. Zero writes to the target app while talking.
-        let showPreview = takeLiveTextMode.showsPreview
+        // Live text On tries live words at the cursor (L2) and keeps backup preview hidden until
+        // attach fails or stops; if L2 disallows or the input method is not enabled, backup preview shows.
+        let liveOn = takeLiveTextMode.showsPreview
+        let showPreview = liveOn ? liveCursor.beginTake(
+            takeID: take,
+            liveEnabled: true,
+            allowed: injector.targetAllowsLiveAtCursor,
+            targetBundleID: applicationBundleID
+        ) : false
         hud.show(device: recordingDevice, livePreview: showPreview)
         hud.setPhase(.listening)
         if takeAccessibilityOff {
@@ -166,13 +181,14 @@ final class RecordingCoordinator {
         startTask = Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.session.start(take: take, live: showPreview)
+                try await self.session.start(take: take, live: liveOn)
             } catch {
                 NSLog("pFlow: recording could not begin (error type: %@)", String(reflecting: type(of: error)))
                 ReasonLog.note("take ended: recording could not start")
                 #if DEBUG
                 self.lastStartError = "\(error)"
                 #endif
+                self.liveCursor.endTake(clearMarked: true)
                 self.transcript.cancel()
                 _ = try? await self.session.stop()
                 let modelMissing: Bool
@@ -203,7 +219,7 @@ final class RecordingCoordinator {
         let accepted = transcript.lastSequence
         let changed = transcript.apply(update)
         guard takeLiveTextMode.showsPreview, transcript.lastSequence != accepted, changed else { return }
-        hud.setPartial(transcript.text)
+        liveCursor.updateText(transcript.text)
     }
 
     private func microphoneLost() {
@@ -221,6 +237,7 @@ final class RecordingCoordinator {
     /// stop the mic quietly, hide HUD, write no History and paste nothing.
     func discardTooShort() async {
         guard state == .recording else { return }
+        liveCursor.endTake(clearMarked: true)
         transcript.cancel()
         hud.hide(after: 0)
         await startTask?.value
@@ -241,6 +258,7 @@ final class RecordingCoordinator {
             return
         case .recording:
             cancelRequested = true
+            liveCursor.endTake(clearMarked: true)
             transcript.cancel()
             sounds.playStop()
             hud.hide(after: 0)
@@ -251,6 +269,7 @@ final class RecordingCoordinator {
             state = .idle
         case .transcribing, .inserting:
             cancelRequested = true
+            liveCursor.endTake(clearMarked: true)
             finishTask?.cancel()
             formatter?.stopWaiting()
             hud.hide(after: 0)
@@ -274,6 +293,7 @@ final class RecordingCoordinator {
 
     func finish() async {
         guard state == .recording else { return }
+        defer { liveCursor.endTake(clearMarked: true) }
         let duration = startedAt.map { max(0, clock() - $0) }
         state = .transcribing
         hud.setPhase(.transcribing)
@@ -435,7 +455,9 @@ final class RecordingCoordinator {
             }
 
             state = .inserting
-            let outcome = await injector.deliver(text, formatted: formattedText)
+            let outcome = await injector.deliver(text, formatted: formattedText) { [weak self] in
+                await self?.liveCursor.prepareForDelivery() ?? true
+            }
             lastOutcome = outcome
             ReasonLog.note("insertion result:", outcome)
 

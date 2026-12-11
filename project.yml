@@ -13,7 +13,7 @@ settings:
     SWIFT_SERIALIZE_DEBUGGING_OPTIONS: NO
     OTHER_SWIFT_FLAGS: '$(inherited) -file-prefix-map "$(SRCROOT)=/_/pflow" -debug-prefix-map "$(SRCROOT)=/_/pflow"'
     MARKETING_VERSION: "2026.3.28"
-    CURRENT_PROJECT_VERSION: "72"
+    CURRENT_PROJECT_VERSION: "73"
     PFLOW_DEVELOPER_TEAM: ""
     DEAD_CODE_STRIPPING: YES
     ARCHS: arm64
@@ -43,6 +43,8 @@ targets:
     dependencies:
       - package: KeyboardShortcuts
       - package: FluidAudio
+      - target: pFlowInput
+        embed: false
     postCompileScripts:
       - name: Bundle local Whisper engine
         script: 'bash "$SRCROOT/scripts/build-whisper.sh"'
@@ -55,6 +57,14 @@ targets:
             exit 1
           }
         basedOnDependencyAnalysis: false
+      - name: Embed pFlow Dictation
+        script: |
+          set -e
+          dst="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Library/Input Methods"
+          rm -rf "$dst"
+          mkdir -p "$dst"
+          ditto "$BUILT_PRODUCTS_DIR/$PFLOW_IM_PRODUCT_NAME.app" "$dst/$PFLOW_IM_PRODUCT_NAME.app"
+        basedOnDependencyAnalysis: false
     settings:
       base:
         INFOPLIST_FILE: Sources/Info.plist
@@ -63,6 +73,7 @@ targets:
         # settings are carried over before the app starts.
         PRODUCT_NAME: pFlow
         PRODUCT_MODULE_NAME: PFlow
+        PFLOW_IM_PRODUCT_NAME: pFlow Dictation
         SWIFT_OBJC_BRIDGING_HEADER: Sources/PFlow-Bridging-Header.h
         PFLOW_ENTITLEMENTS_FILE: Sources/PFlow.entitlements
         CODE_SIGN_ENTITLEMENTS: $(PFLOW_ENTITLEMENTS_FILE)
@@ -77,8 +88,39 @@ targets:
         # item or app ID with the real app.
         Debug:
           PRODUCT_BUNDLE_IDENTIFIER: com.pesh.pflow.debug
+          PFLOW_IM_PRODUCT_NAME: pFlow Dictation Debug
         # Release drops the debug map, which records each object file by its
         # build-machine path (the builder's home folder) inside the app binary.
+        Release:
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_STYLE: debugging
+
+  pFlowInput:
+    type: application
+    platform: macOS
+    sources:
+      - path: InputMethod
+        excludes:
+          - Info.plist
+      - path: Sources/Services/InputMethodWire.swift
+      - path: Sources/Services/TroubleshootingLog.swift
+    settings:
+      base:
+        INFOPLIST_FILE: InputMethod/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.pesh.inputmethod.pFlow
+        PRODUCT_NAME: pFlow Dictation
+        PFLOW_IM_DISPLAY_NAME: pFlow Dictation
+        PRODUCT_MODULE_NAME: pFlowInput
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: NO
+        SKIP_INSTALL: YES
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: com.pesh.inputmethod.pFlow.debug
+          PRODUCT_NAME: pFlow Dictation Debug
+          PFLOW_IM_DISPLAY_NAME: pFlow Dictation (Debug)
         Release:
           DEPLOYMENT_POSTPROCESSING: YES
           STRIP_INSTALLED_PRODUCT: YES
@@ -90,6 +132,8 @@ targets:
     sources:
       - path: Tests
       - path: updates/test-vectors.json
+        buildPhase: resources
+      - path: shared/live-cursor/state-table.json
         buildPhase: resources
       - path: fixtures/live-text/transcript-updates
         type: folder

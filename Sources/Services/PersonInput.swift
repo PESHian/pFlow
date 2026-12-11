@@ -30,6 +30,8 @@ final class PersonInput: @unchecked Sendable {
 
     var launcherForTesting: ((PersonInput) -> Void)?
     var healthForTesting: (() -> Bool)?
+    /// Fired on main queue on real user key-down or click outside pFlow's own windows (L5).
+    var onUserInput: ((String, Int64?) -> Void)?
     private(set) var stops = 0
     private(set) var windowLookups = 0
     private let isTrusted: () -> Bool
@@ -118,15 +120,23 @@ final class PersonInput: @unchecked Sendable {
                               command: flags.contains(.maskCommand),
                               control: flags.contains(.maskControl),
                               typedChar: typedChar)
+            if let notify = onUserInput {
+                DispatchQueue.main.async { notify("key", keyCode) }
+            }
         } else {
             lock.withLock { tracker.click(commits: clickCommits, at: time) }
+            var outsideOwnWindow = true
             if let clickPoint {
                 let ownRects = ownVisibleWindowRects()
-                if !CaretSpacing.clickInOwnWindow(clickPoint, ownVisibleWindows: ownRects) {
+                outsideOwnWindow = !CaretSpacing.clickInOwnWindow(clickPoint, ownVisibleWindows: ownRects)
+                if outsideOwnWindow {
                     spacing.onClick()
                 }
             } else {
                 spacing.onClick()
+            }
+            if outsideOwnWindow, let notify = onUserInput {
+                DispatchQueue.main.async { notify("click", nil) }
             }
         }
     }
@@ -250,11 +260,13 @@ final class PersonInput: @unchecked Sendable {
         if let idRaw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) {
             id = Unmanaged<CFString>.fromOpaque(idRaw).takeUnretainedValue() as String
         }
+        if InputMethodWire.allOwnSourceIDs.contains(id) { return nil }
         if let modeRaw = TISGetInputSourceProperty(source, kTISPropertyInputModeID) {
             let mode = Unmanaged<CFString>.fromOpaque(modeRaw).takeUnretainedValue() as String
             if mode.hasSuffix(".Roman") || mode.hasSuffix(".ABC") { return nil }
             if id.isEmpty { id = mode }
         }
+        if InputMethodWire.allOwnSourceIDs.contains(id) { return nil }
         return id
     }
 }

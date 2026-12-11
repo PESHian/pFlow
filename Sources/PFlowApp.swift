@@ -137,9 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Login Items, Apple Intelligence, or Keyboard Settings can change while pFlow runs.
         AppState.shared.launchAtLogin.refresh()
         AppState.shared.refreshTemplateAvailability()
-        if AppState.shared.inputMethodNeedsManualRemoval {
-            AppState.shared.runInputMethodCleanup()
-        }
+        AppState.shared.refreshInputMethodStatus()
     }
 
     /// Finder and Dock reopen requests show the appropriate pFlow window.
@@ -150,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Quitting during a put-back wait: restore the person's saved clipboard immediately if still owned.
     func applicationWillTerminate(_ notification: Notification) {
+        AppState.shared.endLiveCursorOnTerminate()
         AppState.shared.flushPendingClipboardRestore()
     }
 

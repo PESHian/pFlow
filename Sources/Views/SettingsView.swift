@@ -17,7 +17,7 @@ struct SettingsView: View {
             app.permissions.refresh()
             app.launchAtLogin.refresh()
             app.refreshTemplateAvailability()
-            if app.inputMethodNeedsManualRemoval { app.runInputMethodCleanup() }
+            app.refreshInputMethodStatus()
         }
         // A take started while a key was being learned: stop listening, the key stays.
         .onChange(of: app.coordinator.state == .idle) { _, idle in
@@ -84,7 +84,8 @@ struct SettingsView: View {
             inputName: app.currentInputName,
             permissionsMissing: !app.permissions.allGranted,
             reviewPermissions: { app.openOnboarding() },
-            inputMethodNeedsManualRemoval: app.inputMethodNeedsManualRemoval,
+            inputMethodEnabled: app.inputMethodEnabled,
+            openKeyboardSettings: { NSWorkspace.shared.open(InputMethodInstall.keyboardSettings) },
             troubleshootingLog: $app.troubleshootingLog,
             saveLog: { app.saveTroubleshootingLog() },
             checkForUpdates: { MacUpdates.shared.show() }
@@ -131,7 +132,8 @@ struct SettingsPageModel {
     var inputName: String?
     var permissionsMissing = false
     var reviewPermissions: () -> Void = {}
-    var inputMethodNeedsManualRemoval = false
+    var inputMethodEnabled = true
+    var openKeyboardSettings: () -> Void = {}
     var troubleshootingLog: Binding<Bool> = .constant(false)
     var saveLog: () -> Void = {}
     var checkForUpdates: () -> Void = {}
@@ -269,23 +271,18 @@ struct SettingsContent: View {
         VStack(alignment: .leading, spacing: Theme.rowInset) {
             SectionLabel("Live text")
             Card {
-                LiveTextPicker(mode: model.liveTextMode, engine: model.engine.wrappedValue)
-            }
-            if model.inputMethodNeedsManualRemoval {
-                Card {
-                    HStack(spacing: Theme.rowInset) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Remove old pFlow Dictation keyboard").peshText(13, .medium)
-                            Text("pFlow no longer uses a separate keyboard. Remove pFlow Dictation in Keyboard settings.")
+                VStack(alignment: .leading, spacing: Theme.rowInset) {
+                    LiveTextPicker(mode: model.liveTextMode, engine: model.engine.wrappedValue)
+                    if !model.inputMethodEnabled {
+                        Divider().overlay(Theme.cardOutline)
+                        VStack(alignment: .leading, spacing: Theme.rowGap) {
+                            Text("Enable pFlow Dictation in Keyboard settings to show words at the cursor. Until then, pFlow uses its preview.")
                                 .peshText(12).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: Theme.rowInset)
-                        Button("Open Keyboard Settings") {
-                            NSWorkspace.shared.open(InputMethodCleanup.keyboardSettings)
+                            Button("Open Keyboard Settings", action: model.openKeyboardSettings)
+                                .controlSize(.small)
                         }
                     }
-                    .padding(Theme.rowInset)
                 }
             }
         }

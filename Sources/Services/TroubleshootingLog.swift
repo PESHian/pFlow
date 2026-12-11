@@ -24,6 +24,7 @@ enum TroubleshootingLog {
 
     enum Writer: String, CaseIterable {
         case app = "pFlow"
+        case inputMethod = "pFlow Dictation"
     }
 
     #if DEBUG

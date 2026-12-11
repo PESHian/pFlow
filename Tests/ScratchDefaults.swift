@@ -47,7 +47,8 @@ struct ScratchDefaultsTests {
         #expect(TroubleshootingLog.appIdentifier == "com.pesh.pflow.debug")
         #expect(InputMethodCleanup.sourceID == "com.pesh.inputmethod.pFlow.debug")
         #expect(InputMethodCleanup.bundleName == "pFlow Dictation Debug.app", "never touches the real pFlow Dictation.app")
-        let embeddedIM = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/Input Methods")
-        #expect(!FileManager.default.fileExists(atPath: embeddedIM.path), "no input method is bundled anymore")
+        let embeddedDir = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/Input Methods")
+        #expect(FileManager.default.fileExists(atPath: embeddedDir.appendingPathComponent("pFlow Dictation Debug.app").path), "Debug helper is embedded")
+        #expect(!FileManager.default.fileExists(atPath: embeddedDir.appendingPathComponent("pFlow Dictation.app").path), "Release helper is never embedded in Debug")
     }
 }

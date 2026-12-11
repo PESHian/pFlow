@@ -2,21 +2,16 @@ import AppKit
 import Carbon
 import Foundation
 
-/// Removes the retired "pFlow Dictation" input method in five checked steps at launch
-/// (never during a take). If disabling fails, keeps the bundle and tells Settings to show
-/// a Keyboard settings link so the user can remove it cleanly; retried on each launch until done.
+/// Launch-time input-method maintenance:
+/// 1. Never disables or deletes the Release `pFlow Dictation` helper (`com.pesh.inputmethod.pFlow`).
+/// 2. Restores the person's keyboard if pFlow's input source was left selected after a crash (Layer 4).
+/// 3. Removes stale Debug or legacy non-release helper copies when requested.
 enum InputMethodCleanup {
-    #if DEBUG
-    static let sourceID = "com.pesh.inputmethod.pFlow.debug"
-    static let bundleName = "pFlow Dictation Debug.app"
-    #else
-    static let sourceID = "com.pesh.inputmethod.pFlow"
-    static let bundleName = "pFlow Dictation.app"
-    #endif
-
-    static let restoreKey = "inputMethodRestoreSource"
-    static let abcSourceID = "com.apple.keylayout.ABC"
-    static let keyboardSettings = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!
+    static let sourceID = InputMethodWire.debugSourceID
+    static let bundleName = InputMethodWire.debugBundleName
+    static let restoreKey = InputMethodWire.restoreKey
+    static let abcSourceID = InputMethodInstall.abcSourceID
+    static let keyboardSettings = InputMethodInstall.keyboardSettings
 
     static var installedBundleURL: URL {
         URL(fileURLWithPath: NSHomeDirectory())
@@ -58,26 +53,31 @@ enum InputMethodCleanup {
         var sleep: (Duration) async -> Void
         var defaults: UserDefaults
 
-        static func live(defaults: UserDefaults = .standard) -> Environment {
-            let sid = InputMethodCleanup.sourceID
-            let bundle = InputMethodCleanup.installedBundleURL
+        static func live(
+            targetSourceID: String = InputMethodCleanup.sourceID,
+            targetBundleName: String = InputMethodCleanup.bundleName,
+            defaults: UserDefaults = .standard
+        ) -> Environment {
+            let bundle = URL(fileURLWithPath: NSHomeDirectory())
+                .appendingPathComponent("Library/Input Methods", isDirectory: true)
+                .appendingPathComponent(targetBundleName, isDirectory: true)
             return Environment(
-                sourceID: sid,
+                sourceID: targetSourceID,
                 restoreKey: InputMethodCleanup.restoreKey,
                 abcSourceID: InputMethodCleanup.abcSourceID,
-                currentSourceID: { InputMethodCleanup.currentSourceID() },
-                isEnabled: { InputMethodCleanup.source(id: $0, enabledOnly: true) != nil },
-                underlyingLayoutID: { InputMethodCleanup.underlyingLayoutID(excluding: sid) },
+                currentSourceID: { InputMethodInstall.currentSourceID() },
+                isEnabled: { InputMethodInstall.source(id: $0, enabledOnly: true) != nil },
+                underlyingLayoutID: { InputMethodInstall.underlyingLayoutID(excluding: targetSourceID) },
                 enableSource: { id in
-                    guard let src = InputMethodCleanup.source(id: id, enabledOnly: false) else { return false }
+                    guard let src = InputMethodInstall.source(id: id, enabledOnly: false) else { return false }
                     return TISEnableInputSource(src) == noErr
                 },
                 selectSource: { id in
-                    guard let src = InputMethodCleanup.source(id: id, enabledOnly: true) else { return false }
-                    return TISSelectInputSource(src) == noErr
+                    InputMethodInstall.select(id)
                 },
                 disableSource: { id in
-                    let matches = InputMethodCleanup.sources(id: id, enabledOnly: true)
+                    guard id != InputMethodWire.releaseSourceID else { return false }
+                    let matches = InputMethodInstall.sources(id: id, enabledOnly: true)
                     if matches.isEmpty { return true }
                     var allOK = true
                     for src in matches {
@@ -85,15 +85,17 @@ enum InputMethodCleanup {
                     }
                     return allOK
                 },
-                runningProcessCount: { NSRunningApplication.runningApplications(withBundleIdentifier: sid).count },
+                runningProcessCount: { NSRunningApplication.runningApplications(withBundleIdentifier: targetSourceID).count },
                 terminateProcesses: { force in
-                    for app in NSRunningApplication.runningApplications(withBundleIdentifier: sid) {
+                    guard targetSourceID != InputMethodWire.releaseSourceID else { return }
+                    for app in NSRunningApplication.runningApplications(withBundleIdentifier: targetSourceID) {
                         if force { _ = app.forceTerminate() } else { _ = app.terminate() }
                     }
                 },
                 bundleExists: { FileManager.default.fileExists(atPath: bundle.path) },
                 deleteBundle: {
-                    guard bundle.lastPathComponent == InputMethodCleanup.bundleName else { return }
+                    guard bundle.lastPathComponent != InputMethodWire.releaseBundleName else { return }
+                    guard bundle.lastPathComponent == targetBundleName else { return }
                     try FileManager.default.removeItem(at: bundle)
                 },
                 sleep: { duration in try? await Task.sleep(for: duration) },
@@ -102,8 +104,33 @@ enum InputMethodCleanup {
         }
     }
 
+    /// Layer 4 launch restore: if our input source was left selected (e.g. after a crash),
+    /// restore the person's keyboard immediately without disabling or deleting the helper.
+    @MainActor
+    @discardableResult
+    static func restoreIfSelectedAtLaunch(duringTake: () -> Bool, environment: Environment = .live(targetSourceID: InputMethodWire.sourceID, targetBundleName: InputMethodWire.bundleName)) async -> Bool {
+        guard !duringTake() else { return false }
+        guard environment.currentSourceID() == environment.sourceID else {
+            environment.defaults.removeObject(forKey: environment.restoreKey)
+            return false
+        }
+        let restored = await restoreKeyboardSelection(environment: environment)
+        if restored {
+            environment.defaults.removeObject(forKey: environment.restoreKey)
+            ReasonLog.note("launch restored keyboard from input method")
+        }
+        return restored
+    }
+
+    /// Removes only non-release (Debug or stale) input method copies.
+    /// Explicitly refuses to disable or delete the Release `pFlow Dictation` helper.
     @MainActor
     static func run(duringTake: () -> Bool, environment: Environment = .live()) async -> Outcome {
+        if environment.sourceID == InputMethodWire.releaseSourceID {
+            _ = await restoreIfSelectedAtLaunch(duringTake: duringTake, environment: environment)
+            return .alreadyClean
+        }
+
         let needsSwitch = environment.currentSourceID() == environment.sourceID
         let needsDisable = environment.isEnabled(environment.sourceID)
         let needsStop = environment.runningProcessCount() > 0
@@ -115,24 +142,8 @@ enum InputMethodCleanup {
         }
         guard !duringTake() else { return .deferred }
 
-        // Steps 1 & 2: find a keyboard to go back to (saved restore source, else underlying layout, else enable ABC), select and confirm.
         if needsSwitch {
-            var switched = false
-            let saved = environment.defaults.string(forKey: environment.restoreKey)
-            let underlying = environment.underlyingLayoutID()
-            let directCandidates = [saved, underlying].compactMap { $0 }.filter { !$0.isEmpty && $0 != environment.sourceID }
-            for candidate in directCandidates {
-                if await selectAndConfirm(candidate, environment: environment) {
-                    switched = true
-                    break
-                }
-            }
-            if !switched {
-                if !environment.isEnabled(environment.abcSourceID) {
-                    _ = environment.enableSource(environment.abcSourceID)
-                }
-                switched = await selectAndConfirm(environment.abcSourceID, environment: environment)
-            }
+            let switched = await restoreKeyboardSelection(environment: environment)
             guard switched else {
                 ReasonLog.note("input method clean-up stopped:", Step.selectFallback)
                 return .needsManualRemoval(.selectFallback)
@@ -142,7 +153,6 @@ enum InputMethodCleanup {
             environment.defaults.removeObject(forKey: environment.restoreKey)
         }
 
-        // Step 3: TISDisableInputSource and confirm. If this fails, keep the bundle and show Keyboard settings link.
         if environment.isEnabled(environment.sourceID) {
             guard !duringTake() else { return .deferred }
             let disabled = environment.disableSource(environment.sourceID)
@@ -162,7 +172,6 @@ enum InputMethodCleanup {
             }
         }
 
-        // Step 4: stop its process and wait until gone.
         if environment.runningProcessCount() > 0 {
             environment.terminateProcesses(false)
             for attempt in 0..<20 {
@@ -176,7 +185,6 @@ enum InputMethodCleanup {
             }
         }
 
-        // Step 5: delete only pFlow's copy in ~/Library/Input Methods.
         if environment.bundleExists() {
             do {
                 try environment.deleteBundle()
@@ -191,6 +199,22 @@ enum InputMethodCleanup {
     }
 
     @MainActor
+    private static func restoreKeyboardSelection(environment: Environment) async -> Bool {
+        let saved = environment.defaults.string(forKey: environment.restoreKey)
+        let underlying = environment.underlyingLayoutID()
+        let directCandidates = [saved, underlying].compactMap { $0 }.filter { !$0.isEmpty && $0 != environment.sourceID }
+        for candidate in directCandidates {
+            if await selectAndConfirm(candidate, environment: environment) {
+                return true
+            }
+        }
+        if !environment.isEnabled(environment.abcSourceID) {
+            _ = environment.enableSource(environment.abcSourceID)
+        }
+        return await selectAndConfirm(environment.abcSourceID, environment: environment)
+    }
+
+    @MainActor
     private static func selectAndConfirm(_ id: String, environment: Environment) async -> Bool {
         guard environment.selectSource(id) else { return false }
         if environment.currentSourceID() != environment.sourceID { return true }
@@ -199,37 +223,5 @@ enum InputMethodCleanup {
             if environment.currentSourceID() != environment.sourceID { return true }
         }
         return false
-    }
-
-    // MARK: Kept TIS helpers
-
-    static func sources(id: String, enabledOnly: Bool) -> [TISInputSource] {
-        (TISCreateInputSourceList([kTISPropertyInputSourceID: id] as CFDictionary, !enabledOnly)?.takeRetainedValue() as? [TISInputSource]) ?? []
-    }
-
-    static func source(id: String, enabledOnly: Bool) -> TISInputSource? {
-        sources(id: id, enabledOnly: enabledOnly).first
-    }
-
-    static func currentSourceID() -> String? {
-        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-              let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
-        return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
-    }
-
-    static func underlyingLayoutID(excluding excludedID: String) -> String? {
-        var candidates: [TISInputSource] = []
-        if let layout = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() {
-            candidates.append(layout)
-        }
-        if let ascii = TISCreateASCIICapableInputSourceList()?.takeRetainedValue() as? [TISInputSource] {
-            candidates.append(contentsOf: ascii)
-        }
-        for source in candidates {
-            guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { continue }
-            let id = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
-            if id != excludedID { return id }
-        }
-        return nil
     }
 }

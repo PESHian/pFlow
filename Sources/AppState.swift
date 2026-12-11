@@ -56,9 +56,8 @@ final class AppState {
         }
     }
 
-    /// True when the retired "pFlow Dictation" input method could not be disabled automatically
-    /// and needs the user to remove it in Keyboard settings.
-    private(set) var inputMethodNeedsManualRemoval = false
+    /// Whether `pFlow Dictation` is enabled in Keyboard settings (refreshed on launch and activation).
+    private(set) var inputMethodEnabled = InputMethodInstall.enabled
 
     var textModelAvailability: TextModelAvailability {
         TextModelAvailability.current()
@@ -190,7 +189,8 @@ final class AppState {
             activeTemplate: { [weak self] in self?.templates.active },
             availableTemplates: { [weak self] in self?.templates.templates ?? [] },
             selectTemplate: { [weak self] template in self?.templates.activeID = template.id },
-            liveTextMode: { [weak self] in self?.liveTextMode ?? .off }
+            liveTextMode: { [weak self] in self?.liveTextMode ?? .off },
+            liveCursor: InputMethodLink.shared
         )
         speechSession.contextualStrings = { [weak self] in
             guard let owner = self else { return [] }
@@ -224,6 +224,7 @@ final class AppState {
         let copyFile = env["PFLOW_VM_COPY_MODE_FILE"]
         let cancelFile = env["PFLOW_VM_CANCEL_FILE"]
         var previewOrigins: [[Double]] = []
+        var recordingPreviewSamples = 0
         var lastRecordedState = ""
         vmMonitorTask?.cancel()
         vmMonitorTask = Task { @MainActor [weak self] in
@@ -241,12 +242,14 @@ final class AppState {
                     try? FileManager.default.removeItem(atPath: cancelFile)
                     await self.coordinator.cancel()
                 }
-                if let panel = self.recordingCard.panelForTesting, panel.isVisible, self.recordingCard.model.livePreview {
-                    previewOrigins.append([Double(panel.frame.origin.x), Double(panel.frame.origin.y)])
-                }
                 let stateStr = "\(self.coordinator.state)"
                 if stateStr == "recording" && lastRecordedState == "idle" {
                     previewOrigins.removeAll()
+                    recordingPreviewSamples = 0
+                }
+                if let panel = self.recordingCard.panelForTesting, panel.isVisible, self.recordingCard.model.livePreview {
+                    previewOrigins.append([Double(panel.frame.origin.x), Double(panel.frame.origin.y)])
+                    if stateStr == "recording" { recordingPreviewSamples += 1 }
                 }
                 lastRecordedState = stateStr
                 let historyCount = (try? self.modelContainer.mainContext.fetchCount(FetchDescriptor<Transcript>())) ?? -1
@@ -261,17 +264,30 @@ final class AppState {
                 }
                 let cardVisible = (self.recordingCard.panelForTesting?.isVisible == true && self.recordingCard.model.copyOffer != nil)
                 let moved = previewOrigins.count > 1 && previewOrigins.dropFirst().contains { $0 != previewOrigins[0] }
+                let im = InputMethodLink.shared.metrics
                 let payload: [String: Any] = [
                     "state": stateStr,
                     "outcome": outcomeStr,
                     "historyCount": historyCount,
                     "cardVisible": cardVisible,
                     "previewSamples": previewOrigins.count,
+                    "recordingPreviewSamples": recordingPreviewSamples,
                     "previewMoved": moved,
                     "clipboardHoldPending": self.textDelivery.clipboardHold.hasPending,
                     "spacingLog": spacingLine,
                     "liveTextMode": self.liveTextMode.rawValue,
                     "copyDictation": self.clipboardSettings.copyDictation,
+                    "imEnabled": InputMethodLink.shared.isInputMethodEnabled,
+                    "imConnected": InputMethodLink.shared.connected,
+                    "imPhase": im.phase.rawValue,
+                    "imAttached": im.attached,
+                    "imUpdateCount": im.updateCount,
+                    "imAckCount": im.ackCount,
+                    "imMaxMarkedLength": im.maxMarkedLength,
+                    "imClearConfirmed": im.clearConfirmed as Any,
+                    "imKeyboardRestoredMs": im.keyboardRestoredMs as Any,
+                    "imInterruptedReason": im.interruptedReason ?? "",
+                    "currentInputSource": InputMethodInstall.currentSourceID() ?? "",
                 ]
                 if let data = try? JSONSerialization.data(withJSONObject: payload) {
                     try? data.write(to: URL(fileURLWithPath: statusPath), options: .atomic)
@@ -300,22 +316,36 @@ final class AppState {
             launchAtLogin.set(true)
         }
         permissions.startObserving()
-        runInputMethodCleanup()
+        setupInputMethod()
     }
 
-    func runInputMethodCleanup() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let outcome = await InputMethodCleanup.run(duringTake: { self.coordinator.state != .idle })
-            switch outcome {
-            case .needsManualRemoval:
-                self.inputMethodNeedsManualRemoval = true
-            case .cleaned, .alreadyClean:
-                self.inputMethodNeedsManualRemoval = false
-            case .deferred, .retryNextLaunch:
-                break
+    func setupInputMethod() {
+        PersonInput.shared.onUserInput = { [weak self] kind, keyCode in
+            Task { @MainActor in
+                guard let self else { return }
+                InputMethodLink.shared.userInputObserved(kind: kind, keyCode: keyCode, activationKey: self.activationKey)
             }
         }
+        InputMethodLink.shared.start()
+        InputMethodInstall.ensure()
+        refreshInputMethodStatus()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await InputMethodCleanup.restoreIfSelectedAtLaunch(duringTake: { self.coordinator.state != .idle })
+            #if !DEBUG
+            _ = await InputMethodCleanup.run(duringTake: { self.coordinator.state != .idle })
+            #endif
+            self.refreshInputMethodStatus()
+        }
+    }
+
+    func refreshInputMethodStatus() {
+        inputMethodEnabled = InputMethodInstall.enabled
+        if inputMethodEnabled { InputMethodInstall.launch() }
+    }
+
+    func endLiveCursorOnTerminate() {
+        InputMethodLink.shared.endTake(clearMarked: true)
     }
 
     func refreshTemplateAvailability() {

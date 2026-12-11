@@ -17,10 +17,13 @@ protocol TextInjecting: AnyObject {
     func captureTarget()
     func deliver(_ text: String) async -> InjectionOutcome
     func deliver(_ text: String, formatted: NSAttributedString?) async -> InjectionOutcome
+    func deliver(_ text: String, formatted: NSAttributedString?, beforePasteCheck: (@MainActor () async -> Bool)?) async -> InjectionOutcome
     /// The captured field is a password field. Dictation does not start there.
     var targetIsSecure: Bool { get }
     /// The frontmost window at key-down is pFlow's own window. Dictation does not start there.
     var targetIsOwnWindow: Bool { get }
+    /// L2: Whether the key-down target allows live words at the cursor (false uses backup preview).
+    var targetAllowsLiveAtCursor: Bool { get }
     /// This build is trusted for Accessibility right now (never cached).
     var accessibilityGranted: Bool { get }
     /// Flushes any pending Step A clipboard restore on app quit.
@@ -29,8 +32,13 @@ protocol TextInjecting: AnyObject {
 
 extension TextInjecting {
     func deliver(_ text: String, formatted: NSAttributedString?) async -> InjectionOutcome { await deliver(text) }
+    func deliver(_ text: String, formatted: NSAttributedString?, beforePasteCheck: (@MainActor () async -> Bool)?) async -> InjectionOutcome {
+        _ = await beforePasteCheck?()
+        return await deliver(text, formatted: formatted)
+    }
     var targetIsSecure: Bool { false }
     var targetIsOwnWindow: Bool { false }
+    var targetAllowsLiveAtCursor: Bool { true }
     var accessibilityGranted: Bool { true }
     func flushPendingClipboardRestore() {}
 }
@@ -57,6 +65,7 @@ final class TextInjector: TextInjecting {
     private var composition: (composing: Bool, at: UInt64) = (false, 0)
     private(set) var targetIsSecure = false
     private(set) var targetIsOwnWindow = false
+    private(set) var targetAllowsLiveAtCursor = false
 
     static let sessionType = PasteboardSnapshot.sessionType
     static let transientType = PasteboardSnapshot.transientType
@@ -85,6 +94,8 @@ final class TextInjector: TextInjecting {
         PersonInput.shared.start()
         targetApp = NSWorkspace.shared.frontmostApplication
         let ownPID = ProcessInfo.processInfo.processIdentifier
+        let foreignSourceID = PersonInput.selectedInputMethodID()
+        composition = PersonInput.shared.compositionSnapshot(sourceID: foreignSourceID)
         if let app = targetApp {
             targetIsOwnWindow = app.processIdentifier == ownPID
             WebAppAccessibility.enable(app)
@@ -92,24 +103,71 @@ final class TextInjector: TextInjecting {
             spacing.onWindowChanged(.ax(pid: app.processIdentifier, window: targetWindow))
             let focused = FocusedElement.of(pid: app.processIdentifier, bundleID: app.bundleIdentifier)
             targetIsSecure = focused.map(TargetCheck.isPasswordField) ?? false
+            let classes = (focused.flatMap { FocusedElement.attribute($0, "AXDOMClassList") as? [String] }) ?? []
+            let noTypePlace = NoTypePlaces.place(bundleID: app.bundleIdentifier, elementClasses: classes)
+            let menuOpen = TargetCheck.readMenuOpen(frontPID: app.processIdentifier, focusedElement: focused)
+            let fieldEditable = TargetCheck.readFieldEditable(focused)
+            let foreignComposing = InputComposition.composing(
+                markedLength: focused.flatMap(FocusedElement.markedLength),
+                tracked: composition.composing
+            )
+            let hasSelection = (focused.flatMap(selectionRange)?.length ?? 0) > 0
+            targetAllowsLiveAtCursor = Self.allowsLiveAtCursor(
+                ownWindow: targetIsOwnWindow,
+                password: targetIsSecure,
+                secureInput: SecureInput.isEnabled,
+                terminalOrRemote: noTypePlace,
+                menuOpen: menuOpen,
+                fieldEditable: fieldEditable,
+                foreignComposing: foreignComposing,
+                hasSelection: hasSelection
+            )
         } else {
             targetIsOwnWindow = false
             targetWindow = nil
             targetIsSecure = false
+            targetAllowsLiveAtCursor = false
         }
-        composition = PersonInput.shared.compositionSnapshot(sourceID: PersonInput.selectedInputMethodID())
+    }
+
+    /// Pure L2 check for key-down live-at-cursor eligibility.
+    static func allowsLiveAtCursor(
+        ownWindow: Bool,
+        password: Bool,
+        secureInput: Bool,
+        terminalOrRemote: NoTypePlace?,
+        menuOpen: Bool,
+        fieldEditable: Bool?,
+        foreignComposing: Bool,
+        hasSelection: Bool
+    ) -> Bool {
+        if ownWindow || password || secureInput { return false }
+        if terminalOrRemote != nil || menuOpen || fieldEditable == false { return false }
+        if foreignComposing || hasSelection { return false }
+        return true
     }
 
     func deliver(_ text: String) async -> InjectionOutcome {
-        await deliver(text, formatted: nil)
+        await deliver(text, formatted: nil, beforePasteCheck: nil)
     }
 
     func deliver(_ text: String, formatted: NSAttributedString?) async -> InjectionOutcome {
-        guard !text.isEmpty else { return .pasted }
+        await deliver(text, formatted: formatted, beforePasteCheck: nil)
+    }
+
+    func deliver(_ text: String, formatted: NSAttributedString?, beforePasteCheck: (@MainActor () async -> Bool)?) async -> InjectionOutcome {
+        guard !text.isEmpty else {
+            _ = await beforePasteCheck?()
+            return .pasted
+        }
         guard !Task.isCancelled else { return .cancelled }
 
         let keepCopy = copyToClipboard()
         let keysStillHeld = await waitForKeysToClear()
+        guard !Task.isCancelled else { return .cancelled }
+
+        // L6: finished text is ready and keys are up; clear marked text and restore keyboard before Delivery.decide.
+        let liveClearConfirmed = await beforePasteCheck?() ?? true
         guard !Task.isCancelled else { return .cancelled }
 
         let lease = clipboardHold.acquire(keepCopy: keepCopy)
@@ -121,7 +179,8 @@ final class TextInjector: TextInjecting {
         }
         let clipboardUnavailable = !keepCopy && lease == nil
 
-        let facts = readPasteFacts(keysStillHeld: keysStillHeld, clipboardUnavailable: clipboardUnavailable)
+        var facts = readPasteFacts(keysStillHeld: keysStillHeld, clipboardUnavailable: clipboardUnavailable)
+        if !liveClearConfirmed { facts.composing = true }
         let decision = Delivery.decide(facts)
 
         if !decision.shouldSend {
