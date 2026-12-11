@@ -10,12 +10,12 @@ internal static class LiveCursorChecks
         void Check(string name, bool condition) { if (!condition) throw new Exception("FAIL: " + name); passed++; }
 
         // 1. Run every case in the shared cross-OS L3-L6 state table (`shared/live-cursor/state-table.json`).
+        // Do not compare Mac-only constants (attachTimeoutMs); compare only Windows-shared constants.
         string tablePath = FindSharedStateTable();
         using var doc = JsonDocument.Parse(File.ReadAllText(tablePath));
         var constants = doc.RootElement.GetProperty("constants");
         Check("shared constants match core",
-            constants.GetProperty("attachTimeoutMs").GetInt32() == LiveCursorState.AttachTimeoutMs
-            && constants.GetProperty("ackTimeoutMs").GetInt32() == LiveCursorState.AckTimeoutMs
+            constants.GetProperty("ackTimeoutMs").GetInt32() == LiveCursorState.AckTimeoutMs
             && constants.GetProperty("clearTimeoutMs").GetInt32() == LiveCursorState.ClearTimeoutMs
             && constants.GetProperty("maxBytes").GetInt32() == LiveCursorState.DefaultMaxBytes);
 
@@ -39,7 +39,60 @@ internal static class LiveCursorChecks
             }
             tableCases++;
         }
-        Check("shared state table ran all 20 cases", tableCases >= 20 && tableSteps >= 60);
+        Check("shared state table ran all cases", tableCases >= 20 && tableSteps >= 60);
+
+        // 1b. Windows state-machine extensions (S3 MarkFailed, S4 unconfirmed clear & LeftoverReported, S7 size limit)
+        {
+            var m = new LiveCursorState();
+            m.Handle(LiveCursorEvent.KeyDown(true, true));
+            m.Handle(LiveCursorEvent.Attached());
+            m.Handle(LiveCursorEvent.Update(12, 1));
+            var failActs = m.Handle(LiveCursorEvent.MarkFailed());
+            Check("S3 MarkFailed stops, clears, and opens preview",
+                m.Phase == LiveCursorPhase.Stopped
+                && m.UnconfirmedClear
+                && failActs.SequenceEqual([LiveCursorAction.Clear, LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview]));
+            var rel = m.Handle(LiveCursorEvent.ReleaseReady());
+            Check("S3 unconfirmed clear re-checked at release", rel.SequenceEqual([LiveCursorAction.ClearAndWait]));
+            var to = m.Handle(LiveCursorEvent.ClearTimeout());
+            Check("S3 clear timeout at release refuses composing", to.SequenceEqual([LiveCursorAction.RestoreSource, LiveCursorAction.RefuseComposing]));
+        }
+        {
+            var m = new LiveCursorState();
+            m.Handle(LiveCursorEvent.KeyDown(true, true));
+            m.Handle(LiveCursorEvent.Attached());
+            m.Handle(LiveCursorEvent.Update(12, 1));
+            m.Handle(LiveCursorEvent.Ack(1));
+            var acts = m.Handle(LiveCursorEvent.UserKeyOrClick(clearConfirmed: false));
+            Check("S4 unconfirmed hook clear sets UnconfirmedClear",
+                m.Phase == LiveCursorPhase.Stopped && m.UnconfirmedClear
+                && acts.SequenceEqual([LiveCursorAction.Clear, LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview]));
+            Check("S4 release checks unconfirmed hook clear",
+                m.Handle(LiveCursorEvent.ReleaseReady()).SequenceEqual([LiveCursorAction.ClearAndWait]));
+            Check("S4 timeout while unconfirmed refuses composing",
+                m.Handle(LiveCursorEvent.ClearTimeout()).SequenceEqual([LiveCursorAction.RestoreSource, LiveCursorAction.RefuseComposing]));
+        }
+        {
+            var m = new LiveCursorState();
+            m.Handle(LiveCursorEvent.KeyDown(true, true));
+            m.Handle(LiveCursorEvent.Attached());
+            m.Handle(LiveCursorEvent.Update(12, 1));
+            m.Handle(LiveCursorEvent.FocusChanged(clearConfirmed: false));
+            Check("S4 unconfirmed focus clear sets UnconfirmedClear", m.UnconfirmedClear);
+            m.Handle(LiveCursorEvent.LeftoverReported());
+            Check("S4 leftover reported clears UnconfirmedClear and delivers once",
+                !m.UnconfirmedClear && m.Handle(LiveCursorEvent.ReleaseReady()).SequenceEqual([LiveCursorAction.Deliver]));
+        }
+        {
+            var m = new LiveCursorState();
+            m.Handle(LiveCursorEvent.KeyDown(true, true));
+            m.Handle(LiveCursorEvent.Attached());
+            m.Handle(LiveCursorEvent.Update(12, 1));
+            m.Handle(LiveCursorEvent.ReleaseReady());
+            var acts = m.Handle(LiveCursorEvent.LeftoverReported());
+            Check("S4 leftover during release clear delivers once",
+                m.Phase == LiveCursorPhase.Stopped && acts.SequenceEqual([LiveCursorAction.RestoreSource, LiveCursorAction.Deliver]));
+        }
 
         // 2. L2 eligibility checks (every precondition)
         var okFacts = new LiveCursorStartFacts(
@@ -63,6 +116,7 @@ internal static class LiveCursorChecks
 
         // 3. Protocol codec, bounds, wrong version, wrong user, stale token, replay, coalescing
         Check("pipe name binds user SID and session", TextServiceProtocol.PipeName("S-1-5-21-1", 1) == "pflow-live-v1-S-1-5-21-1-1");
+        Check("wake event binds user SID and session", TextServiceProtocol.WakeEventName("S-1-5-21-1", 1) == @"Local\pflow-live-wake-v1-S-1-5-21-1-1");
         Check("wrong user SID rejected", !TextServiceProtocol.SameUserSid("S-1-5-21-1", "S-1-5-21-2") && !TextServiceProtocol.SameUserSid("S-1-5-21-1", null));
         Check("same user SID accepted", TextServiceProtocol.SameUserSid("S-1-5-21-1", "s-1-5-21-1"));
 
@@ -76,22 +130,23 @@ internal static class LiveCursorChecks
             && TextServiceProtocol.ValidFrameLength(TextServiceProtocol.MaxFrameBytes)
             && !TextServiceProtocol.ValidFrameLength(TextServiceProtocol.MaxFrameBytes + 1));
 
-        // Decode Focus, Ack, Terminated
-        var focusBody = new byte[20];
+        // Decode Focus (24 bytes with ContextId), Ack, Terminated
+        var focusBody = new byte[24];
         BinaryPrimitives.WriteUInt16LittleEndian(focusBody.AsSpan(0, 2), TextServiceProtocol.Version);
         BinaryPrimitives.WriteUInt16LittleEndian(focusBody.AsSpan(2, 2), (ushort)TextServiceMessageType.Focus);
         BinaryPrimitives.WriteUInt64LittleEndian(focusBody.AsSpan(4, 8), 0x1234UL);
         BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(12, 4), 777u);
         BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(16, 4), (uint)(TextServiceFocusFlags.HasDoc | TextServiceFocusFlags.HasCtx | TextServiceFocusFlags.CanCompose));
-        Check("Focus frame decodes cleanly", TextServiceProtocol.TryDecodeBody(focusBody, 500, out var decodedFocus)
+        BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(20, 4), 42u);
+        Check("Focus frame decodes cleanly with ContextId", TextServiceProtocol.TryDecodeBody(focusBody, 500, out var decodedFocus)
             && decodedFocus.Type == TextServiceMessageType.Focus
-            && decodedFocus.Focus is { WindowHandle: 0x1234, ProcessId: 777, CanCompose: true, IsPassword: false });
+            && decodedFocus.Focus is { WindowHandle: 0x1234, ProcessId: 777, CanCompose: true, IsPassword: false, ContextId: 42 });
 
         // Wrong version rejected
         focusBody[0] = 99;
         Check("wrong protocol version rejected", !TextServiceProtocol.TryDecodeBody(focusBody, 500, out _));
         // Truncated frame rejected
-        Check("truncated frame rejected", !TextServiceProtocol.TryDecodeBody(focusBody.AsSpan(0, 10), 500, out _));
+        Check("truncated frame rejected", !TextServiceProtocol.TryDecodeBody(focusBody.AsSpan(0, 20), 500, out _));
 
         // Ack round-trip
         var ackBody = new byte[24];
@@ -125,15 +180,30 @@ internal static class LiveCursorChecks
         Check("newer seq ack with leftover accepted", tracker.AcceptAck(new TextServiceAck(1001, 3, TextServiceAckFlags.Ok | TextServiceAckFlags.Cleared | TextServiceAckFlags.Leftover, 0)) && tracker.LeftoverReported);
         Check("stale terminated rejected", !tracker.AcceptTerminated(new TextServiceTerminated(999, 1, TextServiceAckFlags.Leftover)));
 
-        // Install/update policy: no UAC when unchanged SHA
-        Check("unchanged registered DLL skips re-registration (no UAC)",
-            !TextServiceInstallPolicy.NeedsRegistration(true, @"C:\ProgramData\pFlow\TextService\abc\pFlowTextService.dll", true, "deadbeef", "DEADBEEF"));
+        // Install/update policy (C1/C2/C3): Program Files root, compiled-in 64-hex SHA, HostExe
+        const string pfRoot = @"C:\Program Files\pFlow\TextService";
+        const string host = @"C:\Users\demo\AppData\Local\Programs\pFlow\pFlow.exe";
+        string shaA = TextServiceHashes.X64;
+        string shaB = TextServiceHashes.X86;
+        Check("compiled-in hashes are 64 hex chars",
+            TextServiceInstallPolicy.MatchesCompiledHash(TextServiceHashes.Arm64, TextServiceHashes.Arm64)
+            && TextServiceInstallPolicy.MatchesCompiledHash(TextServiceHashes.X64, TextServiceHashes.X64)
+            && TextServiceInstallPolicy.MatchesCompiledHash(TextServiceHashes.X86, TextServiceHashes.X86)
+            && !TextServiceInstallPolicy.MatchesCompiledHash("deadbeef", "deadbeef"));
+        Check("unchanged Program Files registration skips UAC",
+            !TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, shaA, shaA.ToUpperInvariant(), pfRoot, host, host));
+        Check("legacy ProgramData path requires migration to Program Files",
+            TextServiceInstallPolicy.NeedsRegistration(true, @"C:\ProgramData\pFlow\TextService\abc\pFlowTextService.dll", true, shaA, shaA, pfRoot, host, host));
+        Check("traversal path rejected by IsUnderTrustedRoot",
+            !TextServiceInstallPolicy.IsUnderTrustedRoot(pfRoot + @"\..\evil\pFlowTextService.dll", pfRoot));
         Check("changed DLL bytes require re-registration",
-            TextServiceInstallPolicy.NeedsRegistration(true, @"C:\ProgramData\pFlow\TextService\abc\pFlowTextService.dll", true, "deadbeef", "cafebabe"));
+            TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, shaA, shaB, pfRoot, host, host));
+        Check("missing HostExe requires re-registration",
+            TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, shaA, shaA, pfRoot, null, host));
         Check("missing registered file requires re-registration",
-            TextServiceInstallPolicy.NeedsRegistration(true, @"C:\ProgramData\pFlow\TextService\abc\pFlowTextService.dll", false, "deadbeef", "deadbeef"));
+            TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", false, shaA, shaA, pfRoot, host, host));
         Check("unregistered requires registration",
-            TextServiceInstallPolicy.NeedsRegistration(false, null, false, null, "deadbeef"));
+            TextServiceInstallPolicy.NeedsRegistration(false, null, false, null, shaA, pfRoot, null, host));
         Check("LiveTextModes note mentions cursor and preview backup",
             LiveTextModes.Note(LiveTextModes.Show).Contains("cursor", StringComparison.OrdinalIgnoreCase)
             && LiveTextModes.Note(LiveTextModes.Show).Contains("preview", StringComparison.OrdinalIgnoreCase));
@@ -161,10 +231,12 @@ internal static class LiveCursorChecks
             "attachTimeout" => LiveCursorEvent.AttachTimeout(),
             "update" => LiveCursorEvent.Update(step.GetProperty("bytes").GetInt32(), step.GetProperty("seq").GetInt32()),
             "ack" => LiveCursorEvent.Ack(step.GetProperty("seq").GetInt32()),
+            "markFailed" => LiveCursorEvent.MarkFailed(),
             "ackTimeout" => LiveCursorEvent.AckTimeout(),
             "appEndedComposition" => LiveCursorEvent.AppEndedComposition(),
             "focusChanged" => LiveCursorEvent.FocusChanged(),
             "userKeyOrClick" => LiveCursorEvent.UserKeyOrClick(),
+            "leftoverReported" => LiveCursorEvent.LeftoverReported(),
             "helperDied" => LiveCursorEvent.HelperDied(),
             "releaseReady" => LiveCursorEvent.ReleaseReady(),
             "clearConfirmed" => LiveCursorEvent.ClearConfirmed(),

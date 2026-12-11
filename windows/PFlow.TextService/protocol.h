@@ -70,9 +70,10 @@ static const IID PFLOW_IID_ITfInputScope = {
 // Wire frame: uint32 bodyBytes (4..8192) + uint16 version (1) + uint16 type + payload.
 static const uint16_t PFLOW_TS_PROTO_VERSION = 1;
 static const uint32_t PFLOW_TS_MAX_FRAME = 8192;
+static const wchar_t* PFLOW_HOST_EXE_VALUE = L"HostExe";
 
 enum PFlowMsgType : uint16_t {
-    MSG_FOCUS      = 1,  // TIP -> pFlow: [u64 hwnd][u32 pid][u32 flags]
+    MSG_FOCUS      = 1,  // TIP -> pFlow: [u64 hwnd][u32 pid][u32 flags][u32 contextId]
     MSG_ACK        = 2,  // TIP -> pFlow: [u64 token][u32 seq][u32 ackFlags][u32 charCount]
     MSG_TERMINATED = 3,  // TIP -> pFlow: [u64 token][u32 seq][u32 ackFlags]
     MSG_MARK       = 10, // pFlow -> TIP: [u64 token][u32 seq][u16 utf8Len][utf8 bytes]

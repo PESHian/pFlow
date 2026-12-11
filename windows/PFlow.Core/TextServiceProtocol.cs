@@ -36,7 +36,7 @@ public enum TextServiceMessageType : ushort
     QueryFocus = 12
 }
 
-public readonly record struct TextServiceFocusReport(long WindowHandle, uint ProcessId, TextServiceFocusFlags Flags, long ReceivedAtMs)
+public readonly record struct TextServiceFocusReport(long WindowHandle, uint ProcessId, TextServiceFocusFlags Flags, long ReceivedAtMs, uint ContextId = 0)
 {
     public bool CanCompose => (Flags & TextServiceFocusFlags.CanCompose) != 0;
     public bool IsPassword => (Flags & TextServiceFocusFlags.IsPassword) != 0;
@@ -44,6 +44,8 @@ public readonly record struct TextServiceFocusReport(long WindowHandle, uint Pro
     public bool OtherComposing => (Flags & TextServiceFocusFlags.OtherComposing) != 0;
     public bool ReadOnly => (Flags & TextServiceFocusFlags.ReadOnly) != 0;
 }
+
+public readonly record struct TextServiceFocusHit(long ConnectionId, TextServiceFocusReport Report);
 
 public readonly record struct TextServiceAck(ulong TakeToken, uint Sequence, TextServiceAckFlags Flags, uint CharCount)
 {
@@ -61,13 +63,13 @@ public readonly record struct TextServiceTerminated(ulong TakeToken, uint Sequen
 public interface ILiveTextChannel
 {
     bool IsRegistered { get; }
-    TextServiceFocusReport? QueryFocus(uint pid, long hwnd, int waitMs = 60);
-    bool SendMark(uint pid, ulong token, uint sequence, string text);
-    bool SendClear(uint pid, ulong token, uint sequence);
-    event Action<uint, TextServiceFocusReport>? FocusReceived;
-    event Action<uint, TextServiceAck>? AckReceived;
-    event Action<uint, TextServiceTerminated>? TerminatedReceived;
-    event Action<uint>? ClientDisconnected;
+    TextServiceFocusHit? QueryFocus(uint pid, long hwnd, int waitMs = 60);
+    bool SendMark(long connectionId, ulong token, uint sequence, string text);
+    bool SendClear(long connectionId, ulong token, uint sequence);
+    event Action<long, TextServiceFocusReport>? FocusReceived;
+    event Action<long, TextServiceAck>? AckReceived;
+    event Action<long, TextServiceTerminated>? TerminatedReceived;
+    event Action<long>? ClientDisconnected;
 }
 
 public readonly record struct DecodedTextServiceFrame(
@@ -85,6 +87,9 @@ public static class TextServiceProtocol
 
     public static string PipeName(string userSid, uint sessionId) =>
         $"pflow-live-v1-{userSid}-{sessionId}";
+
+    public static string WakeEventName(string userSid, uint sessionId) =>
+        $"Local\\pflow-live-wake-v1-{userSid}-{sessionId}";
 
     public static bool SameUserSid(string? expectedSid, string? actualSid) =>
         !string.IsNullOrWhiteSpace(expectedSid)
@@ -139,11 +144,12 @@ public static class TextServiceProtocol
         var type = (TextServiceMessageType)BinaryPrimitives.ReadUInt16LittleEndian(body[2..4]);
         switch (type) {
             case TextServiceMessageType.Focus:
-                if (body.Length != 20) return false;
+                if (body.Length != 24) return false;
                 long hwnd = unchecked((long)BinaryPrimitives.ReadUInt64LittleEndian(body[4..12]));
                 uint pid = BinaryPrimitives.ReadUInt32LittleEndian(body[12..16]);
                 var flags = (TextServiceFocusFlags)BinaryPrimitives.ReadUInt32LittleEndian(body[16..20]);
-                frame = new DecodedTextServiceFrame(type, Focus: new TextServiceFocusReport(hwnd, pid, flags, nowMs));
+                uint contextId = BinaryPrimitives.ReadUInt32LittleEndian(body[20..24]);
+                frame = new DecodedTextServiceFrame(type, Focus: new TextServiceFocusReport(hwnd, pid, flags, nowMs, contextId));
                 return true;
 
             case TextServiceMessageType.Ack:
@@ -242,19 +248,50 @@ public sealed class LiveChannelTracker
     }
 }
 
-/// Pure registration/update check: avoids prompting for admin rights when the installed DLL bytes have not changed.
+/// Pure registration/update check: enforces trusted root, compiled-in SHA-256, and HostExe match.
 public static class TextServiceInstallPolicy
 {
     public const string Clsid = "{6B7E52C4-3D1A-4A8F-9C22-8F01B4D7A101}";
     public const string ClsidSubKey = @"SOFTWARE\Classes\CLSID\{6B7E52C4-3D1A-4A8F-9C22-8F01B4D7A101}";
     public const string InprocSubKey = ClsidSubKey + @"\InprocServer32";
     public const string CtfTipSubKey = @"SOFTWARE\Microsoft\CTF\TIP\{6B7E52C4-3D1A-4A8F-9C22-8F01B4D7A101}";
+    public const string ShaValueName = "Sha256";
+    public const string HostExeValueName = "HostExe";
 
-    public static bool NeedsRegistration(bool registered, string? registeredDllPath, bool registeredFileExists, string? registeredSha256, string payloadSha256)
+    public static bool MatchesCompiledHash(string? actualSha256, string? expectedSha256)
+    {
+        if (string.IsNullOrWhiteSpace(actualSha256) || string.IsNullOrWhiteSpace(expectedSha256)) return false;
+        string a = actualSha256.Trim();
+        string b = expectedSha256.Trim();
+        return a.Length == 64 && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsUnderTrustedRoot(string? dllPath, string? trustedRoot)
+    {
+        if (string.IsNullOrWhiteSpace(dllPath) || string.IsNullOrWhiteSpace(trustedRoot)) return false;
+        if (dllPath.Contains("..", StringComparison.Ordinal)) return false;
+        string normPath = dllPath.Replace('/', '\\').TrimEnd('\\');
+        string normRoot = trustedRoot.Replace('/', '\\').TrimEnd('\\') + "\\";
+        return normPath.StartsWith(normRoot, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool NeedsRegistration(
+        bool registered,
+        string? registeredDllPath,
+        bool registeredFileExists,
+        string? registeredSha256,
+        string expectedSha256,
+        string trustedRoot,
+        string? registeredHostExe = null,
+        string? expectedHostExe = null)
     {
         if (!registered || string.IsNullOrWhiteSpace(registeredDllPath) || !registeredFileExists) return true;
-        if (string.IsNullOrWhiteSpace(registeredSha256) || string.IsNullOrWhiteSpace(payloadSha256)) return true;
-        return !string.Equals(registeredSha256.Trim(), payloadSha256.Trim(), StringComparison.OrdinalIgnoreCase);
+        if (!IsUnderTrustedRoot(registeredDllPath, trustedRoot)) return true;
+        if (!MatchesCompiledHash(registeredSha256, expectedSha256)) return true;
+        if (!string.IsNullOrWhiteSpace(expectedHostExe)
+            && !string.Equals(registeredHostExe?.Trim(), expectedHostExe.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
     }
 
     public static string VersionedFolderName(string sha256)

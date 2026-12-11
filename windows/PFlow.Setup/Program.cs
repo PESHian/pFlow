@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
-using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using PFlow.Core;
 
@@ -106,14 +106,15 @@ internal static class Program
     }
 
     /// Registers pFlow's speech-category TSF DLL machine-wide with one admin prompt when needed.
-    /// Declining or failing leaves pFlow working cleanly with its backup preview.
+    /// Passes no path or user argument; pFlow checks its compiled-in hash before copying into Program Files.
     static void TryRegisterTextService(string installedExe)
     {
         try {
-            string dll = Path.Combine(Path.GetDirectoryName(installedExe)!, "text-service", "pFlowTextService.dll");
-            if (!File.Exists(dll)) return;
-            using var stream = File.OpenRead(dll);
-            string sha = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+            string? expectedSha = TextServiceHashes.ExpectedFor(RuntimeInformation.OSArchitecture);
+            if (string.IsNullOrWhiteSpace(expectedSha)) return;
+            string? pf = Environment.GetEnvironmentVariable("ProgramW6432");
+            if (string.IsNullOrWhiteSpace(pf)) pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string machineRoot = Path.Combine(pf, "pFlow", "TextService");
             bool needs = true;
             try {
                 using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,
@@ -122,16 +123,20 @@ internal static class Program
                 using var inproc = hklm.OpenSubKey(TextServiceInstallPolicy.InprocSubKey);
                 using var tip = hklm.OpenSubKey(TextServiceInstallPolicy.CtfTipSubKey);
                 string? regPath = inproc?.GetValue(null) as string;
-                string? regSha = clsid?.GetValue("Sha256") as string;
+                string? regSha = clsid?.GetValue(TextServiceInstallPolicy.ShaValueName) as string;
+                string? regHost = clsid?.GetValue(TextServiceInstallPolicy.HostExeValueName) as string;
                 needs = TextServiceInstallPolicy.NeedsRegistration(
                     tip != null && !string.IsNullOrWhiteSpace(regPath),
                     regPath,
                     !string.IsNullOrWhiteSpace(regPath) && File.Exists(regPath),
                     regSha,
-                    sha);
+                    expectedSha,
+                    machineRoot,
+                    regHost,
+                    Path.GetFullPath(installedExe));
             } catch { needs = true; }
             if (!needs) return;
-            using var proc = Process.Start(new ProcessStartInfo(installedExe, $"--register-text-service \"{dll}\"") {
+            using var proc = Process.Start(new ProcessStartInfo(installedExe, "--register-text-service") {
                 UseShellExecute = true,
                 Verb = "runas",
                 WindowStyle = ProcessWindowStyle.Hidden

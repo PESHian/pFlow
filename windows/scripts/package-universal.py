@@ -152,6 +152,10 @@ for architecture, machine in machines.items():
         assert (dest / 'parakeet-engine/sherpa-onnx-c-api.dll').is_file()
     for name in ('pFlow.dll', 'PFlow.Core.dll'):
         assert sha(dest / name) == sha(source / name), 'Do not change tested application assemblies'
+    ts_hashes = (scripts.parent / 'PFlow.Core/TextServiceHashes.cs').read_text()
+    ts_key = {'x64': 'X64', 'x86': 'X86', 'arm64': 'Arm64'}[architecture]
+    ts_match = re.search(rf'public const string {ts_key} = "([a-f0-9]{{64}})";', ts_hashes)
+    assert ts_match and sha(dest / 'text-service/pFlowTextService.dll') == ts_match.group(1), f'text-service hash mismatch ({architecture})'
 
 shutil.copytree(args.artifacts / 'shared', stage / 'shared')
 model = stage / 'shared/models/ggml-small.bin'

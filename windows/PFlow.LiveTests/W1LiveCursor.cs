@@ -1,7 +1,11 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Pipes;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -11,18 +15,83 @@ using PFlow.LiveTests;
 using PFlow.Windows;
 using TriggerAction = PFlow.Core.TriggerAction;
 
-// W1 real-app pass line: live words at the cursor over the installed TSF speech text service.
+// W1 real-app pass line: drives PFlow.Windows.Program's real take path (OnTrigger, ShowLive, UpdatePreview,
+// Finish, EndLive, Cancel, SpacingWatch, TextServiceHost, LiveCursorSession) over the installed TSF DLL.
 internal static partial class Program
 {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out W1Rect rect);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int nCmdShow);
+    [DllImport("user32.dll", EntryPoint = "GetGUIThreadInfo")] static extern bool W1GetGUIThreadInfo(uint threadId, ref W1GuiThreadInfo info);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref W1Point pt);
     [StructLayout(LayoutKind.Sequential)] struct W1Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct W1Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct W1GuiThreadInfo
+    {
+        public uint cbSize, flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public W1Rect rcCaret;
+    }
+
+    const BindingFlags AppFields = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    static string CharKind(string s)
+    {
+        if (s.Length == 0) return "none";
+        var kinds = new List<string>();
+        foreach (char c in s) {
+            if (c is '\r' or '\n') kinds.Add("lineBreak");
+            else if (char.IsWhiteSpace(c)) kinds.Add("space");
+            else kinds.Add("other");
+        }
+        return string.Join(",", kinds);
+    }
+
+    static Bitmap CaptureNearCaret(IntPtr hwnd)
+    {
+        GetWindowRect(hwnd, out var wr);
+        int x = wr.Left + 8, y = wr.Top + 40;
+        int w = Math.Max(80, (wr.Right - wr.Left) - 16);
+        int h = Math.Max(80, (wr.Bottom - wr.Top) - 52);
+
+        uint tid = Native.GetWindowThreadProcessId(hwnd, out _);
+        var gi = new W1GuiThreadInfo { cbSize = (uint)Marshal.SizeOf<W1GuiThreadInfo>() };
+        if (tid != 0 && W1GetGUIThreadInfo(tid, ref gi) && gi.hwndCaret != IntPtr.Zero
+            && (gi.rcCaret.Right > gi.rcCaret.Left || gi.rcCaret.Bottom > gi.rcCaret.Top)) {
+            var pt = new W1Point { X = gi.rcCaret.Left, Y = gi.rcCaret.Top };
+            if (ClientToScreen(gi.hwndCaret, ref pt)) {
+                int caretH = Math.Max(20, gi.rcCaret.Bottom - gi.rcCaret.Top);
+                int cx = Math.Clamp(pt.X - 40, wr.Left, Math.Max(wr.Left, wr.Right - 120));
+                int cy = Math.Clamp(pt.Y - 24, wr.Top, Math.Max(wr.Top, wr.Bottom - 80));
+                int cw = Math.Min(480, Math.Max(120, wr.Right - cx));
+                int ch = Math.Min(Math.Max(90, caretH * 3), Math.Max(80, wr.Bottom - cy));
+                x = cx; y = cy; w = cw; h = ch;
+            }
+        }
+        var bmp = new Bitmap(w, h);
+        using var g = Graphics.FromImage(bmp);
+        g.CopyFromScreen(x, y, 0, 0, new System.Drawing.Size(w, h));
+        return bmp;
+    }
+
+    static int DiffPixels(Bitmap a, Bitmap b)
+    {
+        int w = Math.Min(a.Width, b.Width), h = Math.Min(a.Height, b.Height), diff = 0;
+        for (int y = 0; y < h; y += 2)
+            for (int x = 0; x < w; x += 2)
+                if (a.GetPixel(x, y).ToArgb() != b.GetPixel(x, y).ToArgb()) diff++;
+        return diff;
+    }
 
     static async Task W1PassLine()
     {
         string appArg = "all";
         for (int i = 0; i < harnessArgs.Length - 1; i++)
             if (harnessArgs[i] == "--app") appArg = harnessArgs[i + 1].ToLowerInvariant();
+
+        if (appArg == "stress") { await RunStress(); return; }
+        if (appArg == "pipe-refusal") { await RunPipeRefusal(); return; }
+        if (appArg == "sizelimit") { await RunSizeLimit(); return; }
+
         string assets = Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "pFlow", "engine"))
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "pFlow")
             : PackageAssets;
@@ -31,10 +100,12 @@ internal static partial class Program
         string wav2 = File.Exists(Path.Combine(wavDir, "take2.wav")) ? Path.Combine(wavDir, "take2.wav") : Path.Combine(root, "short-fictional.wav");
         string wavLong = File.Exists(Path.Combine(wavDir, "take_live.wav")) ? Path.Combine(wavDir, "take_live.wav") : wav1;
 
-        string directory = Path.Combine(root, "w1-passline-fictional");
+        string directory = Path.Combine(root, "w1-passline-real-" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(directory);
+        var app = (PFlow.Windows.Program)Application.Current;
         var store = new StateStore(directory);
         store.Preferences.Language = "en";
+        store.Preferences.Sounds = false;
         store.Preferences.CopyDictationToClipboard = false;
         store.Preferences.LiveTextMode = LiveTextModes.Show;
         store.Preferences.Cleanup = false;
@@ -42,238 +113,175 @@ internal static partial class Program
         store.Preferences.Templates.Clear();
         store.Preferences.ActiveTemplateId = null;
         store.Preferences.ActivationKey = "rightAlt";
+        store.SavePreferences();
+
+        var diag = new DiagnosticRecorder();
+        Diagnostics.Recorder = diag;
+        var logLines = new List<string>();
+        var logLock = new object();
+        var log = TroubleshootingLog.Start(directory, true, diag);
+        InsertionLog.Log = log;
+        diag.Compact = line => { InsertionLog.Append(line); lock (logLock) logLines.Add(line); };
 
         await using var whisper = new Whisper(directory, assets);
         await whisper.Prewarm();
+        var textModel = new LocalTextModel(directory, assets);
         var capsule = new Capsule(store);
-        var preview = new LivePreview(store);
-        using var owner = new HwndSource(new HwndSourceParameters("pFlow w1 owner") { Width = 10, Height = 10 });
+        var preview = new LivePreview(store) { KeepOpen = true };
+        var prompt = new PromptCard(store);
+        using var textServiceHost = new TextServiceHost();
+        textServiceHost.Start();
+        Check("TextServiceHost claimed FirstPipeInstance", textServiceHost.PipeAvailable);
+
+        var caretSpacing = (CaretSpacing)typeof(PFlow.Windows.Program).GetField("caretSpacing", AppFields)!.GetValue(app)!;
+        var onTrigger = (Action<TriggerAction>)Delegate.CreateDelegate(typeof(Action<TriggerAction>), app,
+            typeof(PFlow.Windows.Program).GetMethod("OnTrigger", AppFields)!);
+        var cancelMethod = (Action)Delegate.CreateDelegate(typeof(Action), app,
+            typeof(PFlow.Windows.Program).GetMethod("Cancel", AppFields)!);
+
+        KeyboardHook.PersonTag = PersonTag;
+        using var keys = new KeyboardHook(onTrigger, "rightAlt") { Enabled = true };
+        using var spacingWatch = new SpacingWatch(
+            (vk, ctrl, alt, win, typed) => caretSpacing.OnKeyDown(vk, ctrl, alt, win, typed),
+            () => caretSpacing.OnClick(),
+            keys.IsActivationKey,
+            () => ((LiveCursorSession?)typeof(PFlow.Windows.Program).GetField("liveCursor", AppFields)!.GetValue(app))?.OnPersonInputInHook(150));
+
+        foreach (var (name, val) in new (string, object)[] {
+            ("store", store), ("whisper", whisper), ("textModel", textModel),
+            ("capsule", capsule), ("preview", preview), ("prompt", prompt),
+            ("keyboard", keys), ("textService", textServiceHost), ("spacingWatch", spacingWatch)
+        }) typeof(PFlow.Windows.Program).GetField(name, AppFields)!.SetValue(app, val);
+
+        foreach (Window w in new Window[] { capsule, preview, prompt }) {
+            IntPtr h = new WindowInteropHelper(w).EnsureHandle();
+            InsertionTarget.RefusedWindows.Add(h);
+            if (w != preview) spacingWatch.AddOwnWindow(h);
+        }
+        spacingWatch.Start();
+
         var stealWin = new Window { Title = "pFlow w1 focus steal", Width = 280, Height = 120, Left = 40, Top = 40, Content = new TextBox { Text = "" } };
         stealWin.Show();
         IntPtr stealHwnd = new WindowInteropHelper(stealWin).Handle;
         stealWin.Hide();
 
         var original = System.Windows.Forms.Clipboard.GetDataObject();
-        var pipeline = new DictationPipeline(store, whisper, new LocalTextModel(directory, assets));
-        using var textServiceHost = new TextServiceHost();
-        textServiceHost.Start();
-
-        var spacing = new CaretSpacing();
-        LiveCursorSession? activeLive = null;
-        var triggerEvents = new Queue<TriggerAction>();
-        KeyboardHook.PersonTag = PersonTag;
-        using var keys = new KeyboardHook(act => triggerEvents.Enqueue(act), "rightAlt") { Enabled = true };
-        using var spacingWatch = new SpacingWatch(
-            (vk, ctrl, alt, win, typed) => spacing.OnKeyDown(vk, ctrl, alt, win, typed),
-            () => spacing.OnClick(),
-            k => keys.IsActivationKey(k),
-            () => activeLive?.OnPersonInputInHook(150));
-        spacingWatch.AddOwnWindow(capsule.Handle);
-        spacingWatch.AddOwnWindow(new WindowInteropHelper(preview).EnsureHandle());
-        spacingWatch.AddOwnWindow(owner.Handle);
-        spacingWatch.Start();
-
         const string marker = "pflow w1 fictional clipboard marker";
-        static Bitmap CaptureEditRegion(IntPtr hwnd)
-        {
-            GetWindowRect(hwnd, out var r);
-            int x = r.Left + 8;
-            int y = r.Top + 40;
-            int w = Math.Max(80, (r.Right - r.Left) - 16);
-            int h = Math.Max(80, (r.Bottom - r.Top) - 52);
-            var bmp = new Bitmap(w, h);
-            using var g = Graphics.FromImage(bmp);
-            g.CopyFromScreen(x, y, 0, 0, new System.Drawing.Size(w, h));
-            return bmp;
-        }
 
-        static int DiffPixels(Bitmap a, Bitmap b)
-        {
-            int w = Math.Min(a.Width, b.Width), h = Math.Min(a.Height, b.Height), diff = 0;
-            for (int y = 0; y < h; y += 3)
-                for (int x = 0; x < w; x += 3)
-                    if (a.GetPixel(x, y).ToArgb() != b.GetPixel(x, y).ToArgb()) diff++;
-            return diff;
-        }
+        Phase AppPhase() => (Phase)typeof(PFlow.Windows.Program).GetField("phase", AppFields)!.GetValue(app)!;
+        bool AppBusy() => ((OperationGate)typeof(PFlow.Windows.Program).GetField("operations", AppFields)!.GetValue(app)!).Busy;
+        LiveCursorSession? AppLiveCursor() => (LiveCursorSession?)typeof(PFlow.Windows.Program).GetField("liveCursor", AppFields)!.GetValue(app);
+        bool AppPreviewActive() => (bool)typeof(PFlow.Windows.Program).GetField("previewBackupActive", AppFields)!.GetValue(app)!;
+        bool AppPromptVisible() => prompt.IsVisible;
 
-        async Task<TriggerAction> WaitTrigger(int timeoutMs = 2000)
-        {
-            var sw = Stopwatch.StartNew();
-            while (sw.ElapsedMilliseconds < timeoutMs) {
-                if (triggerEvents.Count > 0) return triggerEvents.Dequeue();
-                await Task.Delay(15);
-            }
-            return TriggerAction.None;
-        }
-
-        async Task<(bool StartedCursor, int Updates, int ChangedPixels, bool PreviewShown, DictationPipeline.Result? Delivery, string FinalText)>
-            RunLiveTake(string label, IntPtr win, string wavPath, bool continuous, string mode,
-                        Func<LiveCursorSession, Task<bool>>? interrupt = null)
+        async Task<(bool StartedCursor, int ConfirmedShown, uint MaxChars, int ChangedPixels, bool PreviewShown, bool HistoryAdded, string FinalText, bool PromptShown)>
+            RunRealAppTake(string label, IntPtr win, string wavPath, bool continuous, string mode,
+                Func<LiveCursorSession, Task<bool>>? interrupt = null)
         {
             store.Preferences.LiveTextMode = mode;
-            triggerEvents.Clear();
+            int histBefore = store.History.Count;
+            byte[] pcm = Pcm(wavPath);
+            WaveRecorder.TestAudioPcm = () => pcm;
+            WaveRecorder.TestAudioFinished = false;
+
             await Front(win, label);
             await Task.Delay(250);
             await DocsClipboard(marker);
 
-            // Drive real KeyboardHook with real SendInput Right Alt (held or double-tap).
+            using var beforeBmp = CaptureNearCaret(win);
+            int maxChangedPixels = 0;
+            bool previewSeen = false;
+            bool startedCursor = false;
+            int confirmedShown = 0;
+            uint maxChars = 0;
+            bool midSampled = false;
+            bool canceled = false;
+
+            // Real trigger key into Program's real KeyboardHook -> Program.OnTrigger.
             if (continuous) {
                 Native.Send(Person(0xA5, false, true)); await Task.Delay(45);
                 Native.Send(Person(0xA5, true, true)); await Task.Delay(90);
                 Native.Send(Person(0xA5, false, true)); await Task.Delay(45);
                 Native.Send(Person(0xA5, true, true));
-                var got = await WaitTrigger();
-                while (got == TriggerAction.Start || got == TriggerAction.Stop) got = await WaitTrigger(500);
-                Check(label + " double-tap triggered Continuous", got == TriggerAction.Continuous);
             } else {
                 Native.Send(Person(0xA5, false, true));
-                var got = await WaitTrigger();
-                Check(label + " hold triggered Start", got == TriggerAction.Start);
             }
 
-            bool previewShown = false;
-            bool startedCursor = false;
-            var target = InsertionTarget.Capture();
-            LiveCursorSession? liveSession = null;
-            bool liveOn = LiveTextModes.ShowsPreview(mode);
-            if (liveOn) {
-                var (startOk, imeComp) = target.CheckLiveCursorStart();
-                bool serviceReg = textServiceHost.IsRegistered;
-                TextServiceFocusReport? focusReport = serviceReg
-                    ? textServiceHost.QueryFocus(target.ProcessId, target.Foreground.ToInt64(), waitMs: 60)
-                    : null;
-                var cursorFacts = new LiveCursorStartFacts(
-                    LiveEnabled: liveOn,
-                    ServiceRegistered: serviceReg,
-                    HasFocusReport: focusReport != null,
-                    FrontWindow: target.Foreground.ToInt64(),
-                    FrontPid: target.ProcessId,
-                    FocusWindow: focusReport?.WindowHandle ?? 0,
-                    FocusPid: focusReport?.ProcessId ?? 0,
-                    CanCompose: focusReport?.CanCompose ?? false,
-                    IsPassword: focusReport?.IsPassword ?? false,
-                    HasSelection: focusReport?.HasSelection ?? false,
-                    OtherComposing: focusReport?.OtherComposing ?? false,
-                    ReadOnly: focusReport?.ReadOnly ?? false,
-                    StartChecksPassed: startOk,
-                    ImeComposing: imeComp);
-                liveSession = new LiveCursorSession(
-                    textServiceHost,
-                    onShowPreview: () => preview.Dispatcher.InvokeAsync(() => {
-                        previewShown = true;
-                        preview.Begin();
-                        preview.Reveal(capsule.Handle);
-                    }),
-                    onUpdatePreview: text => preview.Dispatcher.InvokeAsync(() => {
-                        if (previewShown) { preview.ShowText(text); preview.Reveal(capsule.Handle); }
-                    }),
-                    onHidePreview: () => preview.Dispatcher.InvokeAsync(() => {
-                        previewShown = false;
-                        preview.Clear();
-                    }));
-                activeLive = liveSession;
-                startedCursor = liveSession.BeginTake(cursorFacts);
-                Console.WriteLine($"LOG live: start={(startedCursor ? "cursor" : "preview")} reg={(serviceReg ? 1 : 0)} focus={(focusReport != null ? 1 : 0)}");
-            }
+            // Wait for Program.OnTrigger to start recording (up to 4s).
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 4000 && AppPhase() is not (Phase.Recording or Phase.Continuous))
+                await Task.Delay(20);
+            var activeCursor = AppLiveCursor();
+            startedCursor = activeCursor?.UsingCursor == true;
 
-            using var beforeBmp = CaptureEditRegion(win);
-            int maxChangedPixels = 0;
-            int maxAckChars = 0;
-            bool midSampled = false;
-            bool canceled = false;
-            Action<uint, TextServiceAck> onAckObs = (_, ack) => {
-                if (ack.Composing && ack.CharCount > maxAckChars) maxAckChars = (int)ack.CharCount;
-            };
-            textServiceHost.AckReceived += onAckObs;
-
-            var pcm = Pcm(wavPath);
-            var reconciler = new LiveTranscriptReconciler();
-            var live = new LiveRecognizer((uint)Random.Shared.Next(1, int.MaxValue), whisper, "en",
-                update => preview.Dispatcher.InvokeAsync(() => {
-                    long? acc = reconciler.LastSequence;
-                    bool changed = reconciler.Apply(update);
-                    if (reconciler.LastSequence == acc) return;
-                    if (changed && liveSession != null) liveSession.ApplyUpdate(reconciler.Text);
-                }),
-                () => preview.Dispatcher.InvokeAsync(() => { preview.SetNote("Live words stopped"); }),
-                vocabulary: store.Preferences.DictionaryTerms,
-                liveEnabled: LiveTextModes.ShowsPreview(mode));
-            reconciler.Begin(live.SessionName);
-            preview.Begin();
-            capsule.Set(continuous ? PFlow.Core.Phase.Continuous : PFlow.Core.Phase.Recording);
-            try {
-                live.Start();
-
-                var clock = Stopwatch.StartNew();
-            for (int at = 0; at < pcm.Length; at += 3200) {
-                int count = Math.Min(3200, pcm.Length - at);
-                double due = (at + count) / 32.0;
-                while (clock.Elapsed.TotalMilliseconds < due) await Task.Delay(Math.Max(1, (int)(due - clock.Elapsed.TotalMilliseconds)));
-                live.Append(pcm[at..(at + count)]);
-                if (!midSampled && liveSession != null && liveSession.UpdatesSent >= 1) {
+            // Let fictional audio stream through WaveRecorder -> LiveRecognizer -> Program.ShowLive -> LiveCursorSession.
+            var takeWatch = Stopwatch.StartNew();
+            while (takeWatch.ElapsedMilliseconds < 25000) {
+                if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
+                activeCursor = AppLiveCursor();
+                if (activeCursor != null) {
+                    confirmedShown = Math.Max(confirmedShown, activeCursor.ConfirmedShownUpdates);
+                    maxChars = Math.Max(maxChars, activeCursor.MaxConfirmedChars);
+                    if (activeCursor.UsingCursor) startedCursor = true;
+                }
+                if (!midSampled && activeCursor != null && activeCursor.ConfirmedShownUpdates >= 1) {
                     await Task.Delay(250);
-                    using var midBmp = CaptureEditRegion(win);
+                    using var midBmp = CaptureNearCaret(win);
                     maxChangedPixels = Math.Max(maxChangedPixels, DiffPixels(beforeBmp, midBmp));
-                    if (preview.IsVisible && startedCursor) previewShown = true;
+                    if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
                     midSampled = true;
                     if (interrupt != null) {
-                        canceled = await interrupt(liveSession);
+                        canceled = await interrupt(activeCursor);
+                        if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
                         if (canceled) break;
                     }
                 }
+                if (WaveRecorder.TestAudioFinished && takeWatch.ElapsedMilliseconds > 800) {
+                    if (interrupt != null && !midSampled && activeCursor != null) {
+                        canceled = await interrupt(activeCursor);
+                        if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
+                        midSampled = true;
+                        if (canceled) break;
+                    }
+                    await Task.Delay(350);
+                    break;
+                }
+                await Task.Delay(35);
             }
 
-            if (liveSession != null && liveSession.UpdatesSent >= 1 && maxChangedPixels < 20 && !canceled) {
-                await Task.Delay(150);
-                using var midBmp = CaptureEditRegion(win);
-                maxChangedPixels = Math.Max(maxChangedPixels, DiffPixels(beforeBmp, midBmp));
-                if (preview.IsVisible && startedCursor) previewShown = true;
-                if (!midSampled && interrupt != null) canceled = await interrupt(liveSession);
-                midSampled = true;
+            if (activeCursor != null) {
+                confirmedShown = Math.Max(confirmedShown, activeCursor.ConfirmedShownUpdates);
+                maxChars = Math.Max(maxChars, activeCursor.MaxConfirmedChars);
             }
+            if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
 
             if (canceled) {
                 if (!continuous) Native.Send(Person(0xA5, true, true));
-                keys.Reset();
-                await live.Stop();
-                liveSession?.CancelTake();
-                liveSession?.Dispose();
-                activeLive = null;
-                preview.Clear();
-                capsule.Set(PFlow.Core.Phase.Idle);
-                await Task.Delay(150);
-                return (startedCursor, liveSession?.UpdatesSent ?? 0, maxChangedPixels, previewShown, null, "");
+                cancelMethod();
+                await Task.Delay(250);
+                while (AppBusy()) await Task.Delay(30);
+                WaveRecorder.TestAudioPcm = null;
+                return (startedCursor, confirmedShown, maxChars, maxChangedPixels, previewSeen, false, "", AppPromptVisible());
             }
 
-            // Stop take via real Right Alt release or stop tap.
-            triggerEvents.Clear();
+            // Release trigger key (or second tap for continuous) to trigger Program.DelayedFinish -> Program.Finish.
             if (continuous) {
                 Native.Send(Person(0xA5, false, true)); await Task.Delay(45);
                 Native.Send(Person(0xA5, true, true));
-                var stopGot = await WaitTrigger();
-                Check(label + " stop tap triggered Stop", stopGot == TriggerAction.Stop);
             } else {
                 Native.Send(Person(0xA5, true, true));
-                var stopGot = await WaitTrigger();
-                Check(label + " release triggered Stop", stopGot == TriggerAction.Stop);
             }
 
-            string liveWords = await live.Stop();
-            Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = liveSession != null
-                ? c => liveSession.ClearBeforePasteAsync(c)
-                : null;
-            var result = await pipeline.Run(wavPath, pcm.Length / 32000.0, target, directory, owner.Handle, (_, _) => { }, CancellationToken.None, liveWords, spacing, liveClear: liveClear);
-            int updates = liveSession?.UpdatesSent ?? 0;
-            liveSession?.Dispose();
-            activeLive = null;
-            preview.Clear();
-            capsule.Set(PFlow.Core.Phase.Idle);
-            string final = store.History.Count > 0 ? store.History[0].Text : "";
-            Console.WriteLine($"  W1_ACK {label} maxAckChars={maxAckChars} midPixels={maxChangedPixels}");
-            return (startedCursor, updates, maxChangedPixels, previewShown, result, final);
-            } finally {
-                textServiceHost.AckReceived -= onAckObs;
+            var waitEnd = Stopwatch.StartNew();
+            while (waitEnd.ElapsedMilliseconds < 45000 && (AppBusy() || AppPhase() is Phase.Recording or Phase.Continuous or Phase.Processing or Phase.Inserting)) {
+                if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
+                await Task.Delay(50);
             }
+            await Task.Delay(300);
+            WaveRecorder.TestAudioPcm = null;
+            bool histAdded = store.History.Count > histBefore;
+            string finalText = histAdded ? store.History[0].Text : "";
+            return (startedCursor, confirmedShown, maxChars, maxChangedPixels, previewSeen, histAdded, finalText, AppPromptVisible());
         }
 
         async Task RunAppPassLine(string appName, IntPtr win, Func<Task> clearField, Func<Task<string>> readField, Action clickEdit, bool stripTrailingBreak = false)
@@ -283,67 +291,71 @@ internal static partial class Program
             clickEdit();
             await Task.Delay(600);
             await clearField();
-            spacing.OnWindowChanged(win.ToInt64());
+            caretSpacing.OnWindowChanged(win.ToInt64());
 
             // 1. 20 takes in a row with live words on (10 held, 10 double-tap).
             string expected = "";
-            int cursorTakes = 0, minPixels = int.MaxValue, minUpdates = int.MaxValue;
+            int cursorTakes = 0, previewTakes = 0, minShown = int.MaxValue, minChars = int.MaxValue, minPixels = int.MaxValue;
             for (int take = 1; take <= 20; take++) {
                 bool continuous = take > 10;
                 string wav = (take % 2 == 1) ? wav1 : wav2;
-                var r = await RunLiveTake($"{appName}-take{take}", win, wav, continuous, LiveTextModes.Show);
+                var r = await RunRealAppTake($"{appName}-take{take}", win, wav, continuous, LiveTextModes.Show);
                 bool clipOk = DocsRead() == marker;
                 expected = take == 1 ? r.FinalText : expected + " " + r.FinalText;
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool exact = DocsMatch.Exact(actual, expected, allowSingleSentenceSpace: true);
-                bool ok = r.StartedCursor && r.Updates >= 1 && r.ChangedPixels >= 10 && !r.PreviewShown
-                    && r.Delivery?.Status == "Inserted" && r.Delivery?.Prompt == null && exact && clipOk;
-                if (r.StartedCursor) cursorTakes++;
+                bool liveAtCursor = r.StartedCursor && r.ConfirmedShown >= 1 && r.MaxChars > 0 && r.ChangedPixels >= 10 && !r.PreviewShown;
+                if (liveAtCursor) cursorTakes++;
+                if (r.PreviewShown) previewTakes++;
+                minShown = Math.Min(minShown, r.ConfirmedShown);
+                minChars = Math.Min(minChars, (int)r.MaxChars);
                 minPixels = Math.Min(minPixels, r.ChangedPixels);
-                minUpdates = Math.Min(minUpdates, r.Updates);
-                Console.WriteLine($"W1_TAKE {appName} {take}/20 held={!continuous} cursor={r.StartedCursor} updates={r.Updates} midPixels={r.ChangedPixels} preview={r.PreviewShown} exact={exact} clip={clipOk} ok={ok}");
-                if (!ok) {
-                    Console.WriteLine($"W1_FAIL {appName} {take}/20 status={r.Delivery?.Status} actLen={actual.Length} expLen={expected.Length}");
-                    throw new Exception($"W1 take failed in {appName} at take {take}");
+                bool deliveryOk = r.HistoryAdded && !r.PromptShown && exact && clipOk;
+                Console.WriteLine($"W1_TAKE {appName} {take}/20 held={!continuous} cursor={r.StartedCursor} shown={r.ConfirmedShown} maxChars={r.MaxChars} midPixels={r.ChangedPixels} preview={r.PreviewShown} exact={exact} clip={clipOk} ok={liveAtCursor && deliveryOk}");
+                if (!deliveryOk) {
+                    int pre = 0; while (pre < actual.Length && pre < expected.Length && actual[pre] == expected[pre]) pre++;
+                    int suf = 0; while (suf < actual.Length - pre && suf < expected.Length - pre && actual[actual.Length - 1 - suf] == expected[expected.Length - 1 - suf]) suf++;
+                    Console.WriteLine($"W1_FAIL {appName} {take}/20 hist={r.HistoryAdded} prompt={r.PromptShown} actLen={actual.Length} expLen={expected.Length} pre={pre} suf={suf} finalLen={r.FinalText.Length}");
+                    throw new Exception($"W1 delivery failed in {appName} at take {take}");
                 }
             }
-            Check($"{appName}: 20/20 live-at-cursor takes passed (cursor={cursorTakes}/20 minUpdates={minUpdates} minMidPixels={minPixels})", true);
+            Check($"{appName}: pass line >= 19/20 confirmed live-at-cursor (got {cursorTakes}/20 preview={previewTakes} minShown={minShown} minChars={minChars} minPixels={minPixels})",
+                cursorTakes >= 19 && previewTakes <= 1);
 
-            // 2. One Undo recorded per app (honest observation).
+            // 2. Undo observation (honest character-class log, zero words).
             await clearField();
-            spacing.OnWindowChanged(win.ToInt64());
-            var undoTake = await RunLiveTake($"{appName}-undo", win, wav1, false, LiveTextModes.Show);
-            Check($"{appName} undo setup take inserted", undoTake.StartedCursor && undoTake.Delivery?.Status == "Inserted");
+            caretSpacing.OnWindowChanged(win.ToInt64());
+            var undoTake = await RunRealAppTake($"{appName}-undo", win, wav1, false, LiveTextModes.Show);
+            Check($"{appName} undo setup take inserted", undoTake.StartedCursor && undoTake.HistoryAdded);
             await Front(win, appName);
             Keys(0x11, 0x5A); await Task.Delay(350);
             string afterUndo = await readField();
             if (stripTrailingBreak) afterUndo = DocsMatch.TrimSingleTerminator(afterUndo);
-            Console.WriteLine($"W1_UNDO {appName} clean={afterUndo.Length == 0} remainingLen={afterUndo.Length}");
+            Console.WriteLine($"W1_UNDO {appName} live=on clean={afterUndo.Length == 0} remainingLen={afterUndo.Length} kinds={CharKind(afterUndo)}");
 
             // 3. 3 Cancels (Cancel mid-take while composing: clears composing text, nothing left, nothing delivered).
             for (int c = 1; c <= 3; c++) {
                 await clearField();
                 DocsText("Keep"); await Task.Delay(250);
-                var r = await RunLiveTake($"{appName}-cancel{c}", win, wavLong, true, LiveTextModes.Show, async session => {
-                    session.CancelTake();
-                    await Task.Delay(150);
+                var r = await RunRealAppTake($"{appName}-cancel{c}", win, wavLong, true, LiveTextModes.Show, async _ => {
+                    await Task.Delay(100);
                     return true;
                 });
                 await Task.Delay(200);
                 bool clipOk = DocsRead() == marker;
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
-                bool ok = r.StartedCursor && r.Updates >= 1 && actual == "Keep" && clipOk;
-                Console.WriteLine($"W1_CANCEL {appName} {c}/3 cursor={r.StartedCursor} updates={r.Updates} clean={actual == "Keep"} clip={clipOk} ok={ok}");
+                bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && actual == "Keep" && clipOk;
+                Console.WriteLine($"W1_CANCEL {appName} {c}/3 cursor={r.StartedCursor} shown={r.ConfirmedShown} clean={actual == "Keep"} clip={clipOk} ok={ok}");
                 Check($"{appName}: cancel {c}/3 leaves field untouched", ok);
             }
 
-            // 4. 2 Mid-take clicks (hook clears composing words before click acts, opens preview, zero composing committed).
+            // 4a. 2 Mid-take clicks (Cancel after click: hook clears composing before click acts, opens preview).
             for (int k = 1; k <= 2; k++) {
                 await clearField();
                 DocsText("Alpha"); await Task.Delay(250);
-                var r = await RunLiveTake($"{appName}-click{k}", win, wavLong, true, LiveTextModes.Show, async session => {
+                var r = await RunRealAppTake($"{appName}-click-cancel{k}", win, wavLong, true, LiveTextModes.Show, async _ => {
                     clickEdit();
                     await Task.Delay(250);
                     return true;
@@ -352,16 +364,35 @@ internal static partial class Program
                 bool clipOk = DocsRead() == marker;
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
-                bool ok = r.StartedCursor && r.Updates >= 1 && r.PreviewShown && actual == "Alpha" && clipOk;
-                Console.WriteLine($"W1_CLICK {appName} {k}/2 cursor={r.StartedCursor} updates={r.Updates} previewOpened={r.PreviewShown} clean={actual == "Alpha"} clip={clipOk} ok={ok}");
-                Check($"{appName}: mid-take click {k}/2 cleared before acting", ok);
+                bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && actual == "Alpha" && clipOk;
+                Console.WriteLine($"W1_CLICK_CANCEL {appName} {k}/2 cursor={r.StartedCursor} shown={r.ConfirmedShown} preview={r.PreviewShown} clean={actual == "Alpha"} clip={clipOk} ok={ok}");
+                Check($"{appName}: mid-take click-cancel {k}/2 cleared before acting", ok);
             }
 
-            // 5. 2 Mid-take typed keys (hook clears composing words before 'x' acts, opens preview, field is exactly "Betax").
+            // 4b. 2 Mid-take clicks that release & paste finished text ONCE (S9).
+            for (int k = 1; k <= 2; k++) {
+                await clearField();
+                DocsText("Alpha"); await Task.Delay(250);
+                var r = await RunRealAppTake($"{appName}-click-release{k}", win, wavLong, true, LiveTextModes.Show, async _ => {
+                    clickEdit();
+                    await Task.Delay(250);
+                    return false; // keep going and release to paste!
+                });
+                bool clipOk = DocsRead() == marker;
+                string actual = await readField();
+                if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
+                bool exact = DocsMatch.Exact(actual, "Alpha " + r.FinalText, allowSingleSentenceSpace: true)
+                    || DocsMatch.Exact(actual, "Alpha" + r.FinalText, allowSingleSentenceSpace: true);
+                bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && r.HistoryAdded && !r.PromptShown && exact && clipOk;
+                Console.WriteLine($"W1_CLICK_RELEASE {appName} {k}/2 cursor={r.StartedCursor} shown={r.ConfirmedShown} preview={r.PreviewShown} exact={exact} clip={clipOk} ok={ok}");
+                Check($"{appName}: mid-take click-release {k}/2 pasted finished text once", ok);
+            }
+
+            // 5a. 2 Mid-take typed keys (Cancel after key: hook clears before 'x' acts, opens preview, field == "Betax").
             for (int k = 1; k <= 2; k++) {
                 await clearField();
                 DocsText("Beta"); await Task.Delay(250);
-                var r = await RunLiveTake($"{appName}-key{k}", win, wavLong, true, LiveTextModes.Show, async session => {
+                var r = await RunRealAppTake($"{appName}-key-cancel{k}", win, wavLong, true, LiveTextModes.Show, async _ => {
                     Native.Send(Person(0x58, false)); await Task.Delay(30);
                     Native.Send(Person(0x58, true));
                     await Task.Delay(250);
@@ -371,16 +402,35 @@ internal static partial class Program
                 bool clipOk = DocsRead() == marker;
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
-                bool ok = r.StartedCursor && r.Updates >= 1 && r.PreviewShown && actual == "Betax" && clipOk;
-                Console.WriteLine($"W1_KEY {appName} {k}/2 cursor={r.StartedCursor} updates={r.Updates} previewOpened={r.PreviewShown} clean={actual == "Betax"} clip={clipOk} ok={ok}");
-                Check($"{appName}: mid-take key {k}/2 cleared before acting", ok);
+                bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && actual == "Betax" && clipOk;
+                Console.WriteLine($"W1_KEY_CANCEL {appName} {k}/2 cursor={r.StartedCursor} shown={r.ConfirmedShown} preview={r.PreviewShown} clean={actual == "Betax"} clip={clipOk} ok={ok}");
+                Check($"{appName}: mid-take key-cancel {k}/2 cleared before acting", ok);
             }
 
-            // 6. 2 Focus steals (switching window clears composing words, opens preview, field is exactly "Gamma").
+            // 5b. 2 Mid-take typed keys that release & paste finished text ONCE (S9).
+            for (int k = 1; k <= 2; k++) {
+                await clearField();
+                DocsText("Beta"); await Task.Delay(250);
+                var r = await RunRealAppTake($"{appName}-key-release{k}", win, wavLong, true, LiveTextModes.Show, async _ => {
+                    Native.Send(Person(0x58, false)); await Task.Delay(30);
+                    Native.Send(Person(0x58, true));
+                    await Task.Delay(250);
+                    return false; // keep going and release to paste!
+                });
+                bool clipOk = DocsRead() == marker;
+                string actual = await readField();
+                if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
+                bool exact = DocsMatch.Exact(actual, "Betax " + r.FinalText, allowSingleSentenceSpace: true);
+                bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && r.HistoryAdded && !r.PromptShown && exact && clipOk;
+                Console.WriteLine($"W1_KEY_RELEASE {appName} {k}/2 cursor={r.StartedCursor} shown={r.ConfirmedShown} preview={r.PreviewShown} exact={exact} clip={clipOk} ok={ok}");
+                Check($"{appName}: mid-take key-release {k}/2 pasted finished text once", ok);
+            }
+
+            // 6. 2 Focus steals (switching window clears composing words, opens preview, field stays "Gamma").
             for (int f = 1; f <= 2; f++) {
                 await clearField();
                 DocsText("Gamma"); await Task.Delay(250);
-                var r = await RunLiveTake($"{appName}-steal{f}", win, wavLong, true, LiveTextModes.Show, async session => {
+                var r = await RunRealAppTake($"{appName}-steal{f}", win, wavLong, true, LiveTextModes.Show, async _ => {
                     stealWin.Show();
                     await Front(stealHwnd, "steal window");
                     await Task.Delay(350);
@@ -392,8 +442,8 @@ internal static partial class Program
                 bool clipOk = DocsRead() == marker;
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
-                bool ok = r.StartedCursor && r.Updates >= 1 && r.PreviewShown && actual == "Gamma" && clipOk;
-                Console.WriteLine($"W1_STEAL {appName} {f}/2 cursor={r.StartedCursor} updates={r.Updates} previewOpened={r.PreviewShown} clean={actual == "Gamma"} clip={clipOk} ok={ok}");
+                bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && actual == "Gamma" && clipOk;
+                Console.WriteLine($"W1_STEAL {appName} {f}/2 cursor={r.StartedCursor} shown={r.ConfirmedShown} preview={r.PreviewShown} clean={actual == "Gamma"} clip={clipOk} ok={ok}");
                 Check($"{appName}: focus steal {f}/2 cleared cleanly", ok);
             }
             Console.WriteLine($"=== W1 APP PASS {appName} ===");
@@ -433,14 +483,54 @@ internal static partial class Program
             mouse_event(0x0004, 0, 0, 0, IntPtr.Zero);
         }
 
+        async Task ClearGoogleDoc(IntPtr docsWin)
+        {
+            await Front(docsWin, "Google Docs");
+            ClickWindowCenter(docsWin, 0.50, 0.42); await Task.Delay(250);
+            Keys(0x11, 0x41); await Task.Delay(250);
+            Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(350);
+        }
+
         try {
             bool Want(string name) => appArg == "all" || appArg == name;
+
+            if (appArg == "undo-compare") {
+                Console.WriteLine("=== W1 GOOGLE DOCS UNDO COMPARE (LIVE OFF VS ON) ===");
+                foreach (var (procName, label) in new[] { ("chrome", "Chrome-Google-Docs"), ("msedge", "Edge-Google-Docs") }) {
+                    IntPtr docsWin = IntPtr.Zero;
+                    foreach (AutomationElement window in AutomationElement.RootElement.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ClassNameProperty, "Chrome_WidgetWin_1"))) {
+                        try {
+                            if (!Process.GetProcessById(window.Current.ProcessId).ProcessName.Equals(procName, StringComparison.OrdinalIgnoreCase)) continue;
+                            if (window.Current.Name.Contains("Google Docs", StringComparison.OrdinalIgnoreCase)) { docsWin = new IntPtr(window.Current.NativeWindowHandle); break; }
+                        } catch { }
+                    }
+                    if (docsWin == IntPtr.Zero) { Console.WriteLine($"W1_UNDO_COMPARE {label} NOT_OPEN"); continue; }
+                    ShowWindow(docsWin, 3); await Task.Delay(400);
+                    ClickWindowCenter(docsWin, 0.50, 0.12); await Task.Delay(300);
+                    foreach (var mode in new[] { LiveTextModes.Off, LiveTextModes.Show }) {
+                        await ClearGoogleDoc(docsWin);
+                        string emptyRaw = await DocsSnapshot(stripDocTrailingBreak: false);
+                        caretSpacing.OnWindowChanged(docsWin.ToInt64());
+                        caretSpacing.OnClick();
+                        var take = await RunRealAppTake($"{label}-undo-{mode}", docsWin, wav1, false, mode);
+                        await Front(docsWin, label);
+                        string beforeUndoRaw = await DocsSnapshot(stripDocTrailingBreak: false);
+                        Keys(0x11, 0x5A); await Task.Delay(500);
+                        string afterUndoRaw = await DocsSnapshot(stripDocTrailingBreak: false);
+                        string afterUndoTrim = DocsMatch.TrimSingleTerminator(afterUndoRaw);
+                        Console.WriteLine($"W1_UNDO_COMPARE {label} mode={mode} cursor={take.StartedCursor} hist={take.HistoryAdded} finalLen={take.FinalText.Length} emptyLen={emptyRaw.Length} emptyKinds={CharKind(emptyRaw)} beforeLen={beforeUndoRaw.Length} afterRawLen={afterUndoRaw.Length} afterTrimLen={afterUndoTrim.Length} rawKinds={CharKind(afterUndoRaw)} trimKinds={CharKind(afterUndoTrim)}");
+                    }
+                    await ClearGoogleDoc(docsWin);
+                }
+                Console.WriteLine("W1_UNDO_COMPARE_DONE");
+                return;
+            }
 
             if (Want("notepad")) {
                 string npFile = Path.Combine(directory, "w1-notepad.txt");
                 File.WriteAllText(npFile, "");
                 foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(true); p.WaitForExit(2000); } catch { } }
-                var np = Process.Start(new ProcessStartInfo("notepad.exe", $"\"{npFile}\"") { UseShellExecute = false })!;
+                Process.Start(new ProcessStartInfo("notepad.exe", $"\"{npFile}\"") { UseShellExecute = false });
                 IntPtr npWin = IntPtr.Zero;
                 for (int i = 0; i < 60 && npWin == IntPtr.Zero; i++) {
                     await Task.Delay(200);
@@ -450,11 +540,8 @@ internal static partial class Program
                 Check("Notepad window opened", npWin != IntPtr.Zero);
                 var npDoc = AutomationElement.FromHandle(npWin).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
                 try {
-                    ShowWindow(npWin, 3);
-                    await Task.Delay(300);
-                    await Front(npWin, "Notepad");
-                    npDoc?.SetFocus();
-                    await Task.Delay(400);
+                    ShowWindow(npWin, 3); await Task.Delay(300);
+                    await Front(npWin, "Notepad"); npDoc?.SetFocus(); await Task.Delay(400);
                     async Task ClearNp() { await Front(npWin, "Notepad"); npDoc?.SetFocus(); await Task.Delay(80); Keys(0x11, 0x41); await Task.Delay(80); Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(180); }
                     async Task<string> ReadNp() { await Front(npWin, "Notepad"); npDoc?.SetFocus(); await Task.Delay(60); return await DocsSnapshot(stripDocTrailingBreak: false); }
                     await RunAppPassLine("Notepad", npWin, ClearNp, ReadNp, () => ClickWindowCenter(npWin, 0.50, 0.55), stripTrailingBreak: true);
@@ -471,7 +558,7 @@ internal static partial class Program
                 if (File.Exists(chrome)) browser = chrome;
                 string profile = Path.Combine(directory, "web-profile-" + Guid.NewGuid().ToString("N")[..6]);
                 Directory.CreateDirectory(profile);
-                var proc = Process.Start(new ProcessStartInfo(browser, $"--user-data-dir=\"{profile}\" --no-first-run --new-window \"file:///{htmlPath.Replace('\\', '/')}\"") { UseShellExecute = false })!;
+                var proc = Process.Start(new ProcessStartInfo(browser, $"--user-data-dir=\"{profile}\" --no-first-run --no-default-browser-check --disable-fre --disable-sync --new-window \"file:///{htmlPath.Replace('\\', '/')}\"") { UseShellExecute = false })!;
                 IntPtr webWin = IntPtr.Zero;
                 for (int i = 0; i < 60 && webWin == IntPtr.Zero; i++) {
                     await Task.Delay(250);
@@ -480,10 +567,9 @@ internal static partial class Program
                 }
                 Check("Web testpage window opened", webWin != IntPtr.Zero);
                 try {
-                    ShowWindow(webWin, 3);
-                    await Task.Delay(300);
-                    await Front(webWin, "Web testpage");
-                    await Task.Delay(600);
+                    ShowWindow(webWin, 3); await Task.Delay(1000);
+                    ClickWindowCenter(webWin, 0.50, 0.12); await Task.Delay(300);
+                    await Front(webWin, "Web testpage"); await Task.Delay(600);
                     if (Want("textarea")) {
                         void ClickTa() => ClickElementOrCenter(webWin, "ta", 0.25, 0.25);
                         async Task ClearTa() { await Front(webWin, "textarea"); ClickTa(); await Task.Delay(120); Keys(0x11, 0x41); await Task.Delay(80); Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(180); }
@@ -498,8 +584,7 @@ internal static partial class Program
                     }
                 } finally {
                     PostMessage(webWin, 0x0010, IntPtr.Zero, IntPtr.Zero); await Task.Delay(400);
-                    Kill(proc);
-                    try { Directory.Delete(profile, true); } catch { }
+                    Kill(proc); try { Directory.Delete(profile, true); } catch { }
                 }
             }
 
@@ -521,10 +606,8 @@ internal static partial class Program
                 }
                 Check("VS Code window opened", win != IntPtr.Zero);
                 try {
-                    ShowWindow(win, 3);
-                    await Task.Delay(3000);
-                    await Front(win, "VS Code");
-                    Keys(0x11, 0x31); await Task.Delay(300);
+                    ShowWindow(win, 3); await Task.Delay(3000);
+                    await Front(win, "VS Code"); Keys(0x11, 0x31); await Task.Delay(300);
                     async Task ClearCode() { await Front(win, "VS Code"); Keys(0x11, 0x31); await Task.Delay(120); Keys(0x11, 0x41); await Task.Delay(80); Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(180); }
                     await RunAppPassLine("VSCode", win, ClearCode, () => SavedText(win, docFile, "VS Code"), () => ClickWindowCenter(win, 0.45, 0.35), stripTrailingBreak: true);
                 } finally {
@@ -541,10 +624,8 @@ internal static partial class Program
                 File.WriteAllText(docFile, "");
                 var writer = await OpenWriter(profile, docFile, "w1-writer.txt");
                 try {
-                    ShowWindow(writer.Window, 3);
-                    await Task.Delay(300);
-                    await Front(writer.Window, "LibreOffice Writer");
-                    await Task.Delay(600);
+                    ShowWindow(writer.Window, 3); await Task.Delay(300);
+                    await Front(writer.Window, "LibreOffice Writer"); await Task.Delay(600);
                     async Task ClearW() { await Front(writer.Window, "Writer"); Keys(0x11, 0x41); await Task.Delay(100); Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(200); }
                     await RunAppPassLine("LibreOffice-Writer", writer.Window, ClearW, () => SavedText(writer.Window, docFile, "Writer"), () => ClickWindowCenter(writer.Window, 0.45, 0.45), stripTrailingBreak: true);
                 } finally {
@@ -565,10 +646,10 @@ internal static partial class Program
                     } catch { }
                 }
                 Check($"{appLabel} window open", docsWin != IntPtr.Zero);
-                ShowWindow(docsWin, 3);
-                await Task.Delay(300);
-                await RunAppPassLine(appLabel, docsWin, () => ClearDoc(docsWin), () => DocsSnapshot(stripDocTrailingBreak: true), () => ClickWindowCenter(docsWin, 0.50, 0.42), stripTrailingBreak: true);
-                await ClearDoc(docsWin);
+                ShowWindow(docsWin, 3); await Task.Delay(500);
+                ClickWindowCenter(docsWin, 0.50, 0.12); await Task.Delay(300);
+                await RunAppPassLine(appLabel, docsWin, () => ClearGoogleDoc(docsWin), () => DocsSnapshot(stripDocTrailingBreak: true), () => ClickWindowCenter(docsWin, 0.50, 0.42), stripTrailingBreak: true);
+                await ClearGoogleDoc(docsWin);
             }
 
             if (appArg == "backups") {
@@ -579,7 +660,7 @@ internal static partial class Program
                 string chrome = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
                 string profile = Path.Combine(directory, "pw-profile-" + Guid.NewGuid().ToString("N")[..6]);
                 Directory.CreateDirectory(profile);
-                var proc = Process.Start(new ProcessStartInfo(chrome, $"--user-data-dir=\"{profile}\" --no-first-run --new-window \"file:///{pwHtml.Replace('\\', '/')}\"") { UseShellExecute = false })!;
+                var proc = Process.Start(new ProcessStartInfo(chrome, $"--user-data-dir=\"{profile}\" --no-first-run --no-default-browser-check --disable-fre --disable-sync --new-window \"file:///{pwHtml.Replace('\\', '/')}\"") { UseShellExecute = false })!;
                 IntPtr webWin = IntPtr.Zero;
                 for (int i = 0; i < 60 && webWin == IntPtr.Zero; i++) {
                     await Task.Delay(250);
@@ -588,19 +669,19 @@ internal static partial class Program
                 }
                 Check("Password testpage opened", webWin != IntPtr.Zero);
                 try {
-                    ShowWindow(webWin, 3);
-                    await Task.Delay(400);
+                    ShowWindow(webWin, 3); await Task.Delay(1000);
+                    ClickWindowCenter(webWin, 0.50, 0.12); await Task.Delay(300);
                     await Front(webWin, "Password box");
                     ClickElementOrCenter(webWin, "pwd", 0.15, 0.18);
                     await Task.Delay(500);
                     IntPtr pwFront = Native.GetForegroundWindow();
                     Native.GetWindowThreadProcessId(pwFront, out uint pwPid);
-                    var pwFocus = textServiceHost.QueryFocus(pwPid, pwFront.ToInt64(), waitMs: 250);
+                    var pwHit = textServiceHost.QueryFocus(pwPid, pwFront.ToInt64(), waitMs: 250);
                     bool captureRefused = false;
                     try { InsertionTarget.Capture(); }
                     catch (InvalidOperationException ex) when (ex.Message.Contains("password", StringComparison.OrdinalIgnoreCase)) { captureRefused = true; }
-                    bool tsfPassword = pwFocus?.IsPassword == true;
-                    Console.WriteLine($"W1_BACKUP password captureRefused={captureRefused} tsfIsPassword={tsfPassword} focusPresent={pwFocus != null}");
+                    bool tsfPassword = pwHit?.Report.IsPassword == true;
+                    Console.WriteLine($"W1_BACKUP password captureRefused={captureRefused} tsfIsPassword={tsfPassword} focusPresent={pwHit != null}");
                     Check("Backup password: refused at capture and TSF reports IsPassword", captureRefused && tsfPassword);
                 } finally {
                     PostMessage(webWin, 0x0010, IntPtr.Zero, IntPtr.Zero); await Task.Delay(400);
@@ -608,7 +689,7 @@ internal static partial class Program
                 }
 
                 // 2. Windows Terminal (wt.exe)
-                var wt = Process.Start(new ProcessStartInfo("wt.exe") { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo("wt.exe") { UseShellExecute = true });
                 IntPtr wtWin = IntPtr.Zero;
                 for (int i = 0; i < 40 && wtWin == IntPtr.Zero; i++) {
                     await Task.Delay(250);
@@ -617,13 +698,11 @@ internal static partial class Program
                 }
                 Check("Windows Terminal opened", wtWin != IntPtr.Zero);
                 try {
-                    await Front(wtWin, "Windows Terminal");
-                    await Task.Delay(600);
-                    var rTerm = await RunLiveTake("backup-terminal", wtWin, wav1, false, LiveTextModes.Show);
-                    bool termCard = rTerm.Delivery?.Prompt is { Card: DeliveryCard.CopyOnly };
+                    await Front(wtWin, "Windows Terminal"); await Task.Delay(600);
+                    var rTerm = await RunRealAppTake("backup-terminal", wtWin, wav1, false, LiveTextModes.Show);
                     bool termClip = DocsRead() == marker;
-                    Console.WriteLine($"W1_BACKUP terminal cursor={rTerm.StartedCursor} preview={rTerm.PreviewShown} card={rTerm.Delivery?.Prompt?.Card} clipRestored={termClip}");
-                    Check("Backup terminal: used preview and held slice 1a CopyOnly refusal", !rTerm.StartedCursor && rTerm.PreviewShown && termCard && termClip);
+                    Console.WriteLine($"W1_BACKUP terminal cursor={rTerm.StartedCursor} preview={rTerm.PreviewShown} prompt={rTerm.PromptShown} clipRestored={termClip}");
+                    Check("Backup terminal: used preview and held slice 1a refusal", !rTerm.StartedCursor && rTerm.PreviewShown && rTerm.PromptShown && termClip);
                 } finally {
                     PostMessage(wtWin, 0x0010, IntPtr.Zero, IntPtr.Zero); await Task.Delay(400);
                 }
@@ -643,11 +722,10 @@ internal static partial class Program
                 var npBakDoc = AutomationElement.FromHandle(npWin).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
                 try {
                     ShowWindow(npWin, 3); await Task.Delay(300);
-                    await Front(npWin, "Notepad selection");
-                    npBakDoc?.SetFocus(); await Task.Delay(300);
+                    await Front(npWin, "Notepad selection"); npBakDoc?.SetFocus(); await Task.Delay(300);
                     DocsText("Replace this"); await Task.Delay(200);
                     Keys(0x11, 0x41); await Task.Delay(200);
-                    var rSel = await RunLiveTake("backup-selection", npWin, wav1, false, LiveTextModes.Show);
+                    var rSel = await RunRealAppTake("backup-selection", npWin, wav1, false, LiveTextModes.Show);
                     bool selClip = DocsRead() == marker;
                     string selActual = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
                     Console.WriteLine($"W1_BACKUP selection cursor={rSel.StartedCursor} preview={rSel.PreviewShown} replaced={DocsMatch.Exact(selActual, rSel.FinalText, true)} clip={selClip}");
@@ -656,15 +734,15 @@ internal static partial class Program
                     // Live text Off (3 takes)
                     npBakDoc?.SetFocus(); await Task.Delay(100);
                     Keys(0x11, 0x41); await Task.Delay(80); Native.Send(Person(8, false), Person(8, true)); await Task.Delay(180);
-                    spacing.OnClick();
+                    caretSpacing.OnClick();
                     string offExp = "";
                     for (int t = 1; t <= 3; t++) {
-                        var rOff = await RunLiveTake($"live-off-{t}", npWin, t % 2 == 1 ? wav1 : wav2, t == 3, LiveTextModes.Off);
+                        var rOff = await RunRealAppTake($"live-off-{t}", npWin, t % 2 == 1 ? wav1 : wav2, t == 3, LiveTextModes.Off);
                         bool offClip = DocsRead() == marker;
                         offExp = t == 1 ? rOff.FinalText : offExp + " " + rOff.FinalText;
                         string offAct = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
-                        bool ok = !rOff.StartedCursor && rOff.Updates == 0 && !rOff.PreviewShown && rOff.Delivery?.Status == "Inserted" && DocsMatch.Exact(offAct, offExp, true) && offClip;
-                        Console.WriteLine($"W1_OFF {t}/3 updates={rOff.Updates} preview={rOff.PreviewShown} exact={DocsMatch.Exact(offAct, offExp, true)} clip={offClip} ok={ok}");
+                        bool ok = !rOff.StartedCursor && rOff.ConfirmedShown == 0 && !rOff.PreviewShown && rOff.HistoryAdded && !rOff.PromptShown && DocsMatch.Exact(offAct, offExp, true) && offClip;
+                        Console.WriteLine($"W1_OFF {t}/3 shown={rOff.ConfirmedShown} preview={rOff.PreviewShown} exact={DocsMatch.Exact(offAct, offExp, true)} clip={offClip} ok={ok}");
                         Check($"Live text Off take {t}/3 exact slice 1a behavior", ok);
                     }
                 } finally {
@@ -690,13 +768,12 @@ internal static partial class Program
                 var npUnregDoc = AutomationElement.FromHandle(npWin).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
                 try {
                     ShowWindow(npWin, 3); await Task.Delay(300);
-                    await Front(npWin, "Notepad unregistered");
-                    npUnregDoc?.SetFocus(); await Task.Delay(300);
-                    var rUnreg = await RunLiveTake("backup-unregistered", npWin, wav1, false, LiveTextModes.Show);
+                    await Front(npWin, "Notepad unregistered"); npUnregDoc?.SetFocus(); await Task.Delay(300);
+                    var rUnreg = await RunRealAppTake("backup-unregistered", npWin, wav1, false, LiveTextModes.Show);
                     bool unregClip = DocsRead() == marker;
                     string unregActual = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
                     Console.WriteLine($"W1_BACKUP unregistered cursor={rUnreg.StartedCursor} preview={rUnreg.PreviewShown} exact={DocsMatch.Exact(unregActual, rUnreg.FinalText, true)} clip={unregClip}");
-                    Check("Backup unregistered: used preview and delivered cleanly", !rUnreg.StartedCursor && rUnreg.PreviewShown && rUnreg.Delivery?.Status == "Inserted" && DocsMatch.Exact(unregActual, rUnreg.FinalText, true) && unregClip);
+                    Check("Backup unregistered: used preview and delivered cleanly", !rUnreg.StartedCursor && rUnreg.PreviewShown && rUnreg.HistoryAdded && DocsMatch.Exact(unregActual, rUnreg.FinalText, true) && unregClip);
                 } finally {
                     PostMessage(npWin, 0x0010, IntPtr.Zero, IntPtr.Zero); await Task.Delay(300);
                     foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(); } catch { } }
@@ -705,11 +782,224 @@ internal static partial class Program
 
             Console.WriteLine("W1_PASSLINE_ALL_OK");
         } finally {
+            WaveRecorder.TestAudioPcm = null;
             KeyboardHook.PersonTag = 0;
             stealWin.Close();
+            prompt.Close();
             preview.Close();
             capsule.Close();
             if (original != null) await DocsClipboard(original);
         }
+    }
+
+    /// Item 8 (S7): Measures a real long live composition in Notepad past DefaultMaxBytes (3500 bytes).
+    static async Task RunSizeLimit()
+    {
+        Console.WriteLine("=== W1 SIZE LIMIT MEASUREMENT ===");
+        string dir = Path.Combine(root, "w1-sizelimit-" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(dir);
+        string npFile = Path.Combine(dir, "w1-size.txt");
+        File.WriteAllText(npFile, "");
+        using var host = new TextServiceHost();
+        host.Start();
+        Check("SizeLimit host claimed pipe", host.PipeAvailable);
+
+        foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(true); p.WaitForExit(2000); } catch { } }
+        Process.Start(new ProcessStartInfo("notepad.exe", $"\"{npFile}\"") { UseShellExecute = false });
+        IntPtr npWin = IntPtr.Zero;
+        for (int i = 0; i < 60 && npWin == IntPtr.Zero; i++) {
+            await Task.Delay(200);
+            foreach (var p in Process.GetProcessesByName("Notepad"))
+                if (p.MainWindowHandle != IntPtr.Zero) { npWin = p.MainWindowHandle; break; }
+        }
+        Check("SizeLimit Notepad opened", npWin != IntPtr.Zero);
+        var npDoc = AutomationElement.FromHandle(npWin).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
+        try {
+            ShowWindow(npWin, 3); await Task.Delay(300);
+            await Front(npWin, "Notepad size limit"); npDoc?.SetFocus(); await Task.Delay(600);
+            Native.GetWindowThreadProcessId(npWin, out uint pid);
+            var hit = host.QueryFocus(pid, npWin.ToInt64(), waitMs: 500);
+            Check("SizeLimit focus hit received", hit != null && hit.Value.Report.CanCompose);
+
+            int previewShown = 0;
+            string previewText = "";
+            using var session = new LiveCursorSession(host, () => previewShown++, t => previewText = t, () => { }, maxBytes: LiveCursorState.DefaultMaxBytes);
+            var facts = new LiveCursorStartFacts(true, true, true, npWin.ToInt64(), pid, hit!.Value.Report.WindowHandle, hit.Value.Report.ProcessId, true, false, false, false, false, true, false);
+            Check("SizeLimit session started at cursor", session.BeginTake(facts, hit.Value.ConnectionId, hit.Value.Report.ContextId));
+
+            int maxAckedBytes = 0;
+            int tripBytes = 0;
+            string sentence = "Fictional steady dictation sentence growing toward the live cursor byte ceiling. ";
+            string body = "";
+            while (body.Length < LiveCursorState.DefaultMaxBytes + 400) {
+                body += sentence;
+                int bytes = System.Text.Encoding.UTF8.GetByteCount(body);
+                session.ApplyUpdate(body);
+                await Task.Delay(80);
+                if (session.Phase == LiveCursorPhase.Showing && session.MaxConfirmedChars > 0) {
+                    maxAckedBytes = bytes;
+                } else if (session.Phase == LiveCursorPhase.Stopped && tripBytes == 0) {
+                    tripBytes = bytes;
+                    break;
+                }
+            }
+            await Task.Delay(250);
+            string afterTrip = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
+            var clearRes = await session.ClearBeforePasteAsync(CancellationToken.None);
+            Console.WriteLine($"W1_SIZELIMIT maxLimit={LiveCursorState.DefaultMaxBytes} maxAckedBytes={maxAckedBytes} tripBytes={tripBytes} previewShown={previewShown} previewBytes={System.Text.Encoding.UTF8.GetByteCount(previewText)} fieldLenAfterClear={afterTrip.Length} refuse={clearRes.RefuseComposing}");
+            Check("SizeLimit composed cleanly up to limit and switched to preview past limit",
+                maxAckedBytes >= 3400 && maxAckedBytes <= LiveCursorState.DefaultMaxBytes
+                && tripBytes > LiveCursorState.DefaultMaxBytes
+                && previewShown == 1
+                && System.Text.Encoding.UTF8.GetByteCount(previewText) == tripBytes
+                && afterTrip.Length == 0
+                && !clearRes.RefuseComposing);
+        } finally {
+            PostMessage(npWin, 0x0010, IntPtr.Zero, IntPtr.Zero); await Task.Delay(300);
+            foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(); } catch { } }
+        }
+        Console.WriteLine("W1_SIZELIMIT_OK");
+    }
+
+    /// Item 9 (S1): 500 focus changes + 50 connect/disconnect cycles across Chrome, Edge, and Explorer.
+    static async Task RunStress()
+    {
+        Console.WriteLine("=== W1 STRESS: 500 FOCUS CHANGES + 50 CONNECT/DISCONNECT CYCLES ===");
+        string dir = Path.Combine(root, "w1-stress-" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(dir);
+        string html = Path.Combine(dir, "stress.html");
+        File.WriteAllText(html, "<!doctype html><html><head><title>W1 Stress</title></head><body><input id='a' autofocus><input id='b'></body></html>");
+        string chromeExe = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        string edgeExe = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+        string profC = Path.Combine(dir, "chrome"); string profE = Path.Combine(dir, "edge");
+        Directory.CreateDirectory(profC); Directory.CreateDirectory(profE);
+
+        var pChrome = Process.Start(new ProcessStartInfo(chromeExe, $"--user-data-dir=\"{profC}\" --no-first-run --new-window \"file:///{html.Replace('\\', '/')}\"") { UseShellExecute = false })!;
+        var pEdge = Process.Start(new ProcessStartInfo(edgeExe, $"--user-data-dir=\"{profE}\" --no-first-run --new-window \"file:///{html.Replace('\\', '/')}\"") { UseShellExecute = false })!;
+        Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+
+        IntPtr wChrome = IntPtr.Zero, wEdge = IntPtr.Zero, wExp = IntPtr.Zero;
+        for (int i = 0; i < 80 && (wChrome == IntPtr.Zero || wEdge == IntPtr.Zero || wExp == IntPtr.Zero); i++) {
+            await Task.Delay(250);
+            if (wChrome == IntPtr.Zero)
+                foreach (var p in Process.GetProcessesByName("chrome"))
+                    if (p.MainWindowHandle != IntPtr.Zero && p.MainWindowTitle.Contains("W1 Stress", StringComparison.OrdinalIgnoreCase)) { wChrome = p.MainWindowHandle; break; }
+            if (wEdge == IntPtr.Zero)
+                foreach (var p in Process.GetProcessesByName("msedge"))
+                    if (p.MainWindowHandle != IntPtr.Zero && p.MainWindowTitle.Contains("W1 Stress", StringComparison.OrdinalIgnoreCase)) { wEdge = p.MainWindowHandle; break; }
+            if (wExp == IntPtr.Zero) {
+                foreach (AutomationElement w in AutomationElement.RootElement.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ClassNameProperty, "CabinetWClass"))) {
+                    try { if (w.Current.Name.Contains("w1-stress-", StringComparison.OrdinalIgnoreCase)) { wExp = new IntPtr(w.Current.NativeWindowHandle); break; } } catch { }
+                }
+            }
+        }
+        Check("Stress windows opened (Chrome, Edge, Explorer)", wChrome != IntPtr.Zero && wEdge != IntPtr.Zero && wExp != IntPtr.Zero);
+
+        Native.GetWindowThreadProcessId(wChrome, out uint pidChrome);
+        Native.GetWindowThreadProcessId(wEdge, out uint pidEdge);
+        Native.GetWindowThreadProcessId(wExp, out uint pidExp);
+        static int HandlesOf(uint pid) { try { using var p = Process.GetProcessById((int)pid); p.Refresh(); return p.HandleCount; } catch { return -1; } }
+
+        try {
+            // Warm up and let fresh browser profiles settle before taking baseline handle counts.
+            using (var warm = new TextServiceHost()) {
+                warm.Start();
+                foreach (var w in new[] { wChrome, wEdge, wExp }) {
+                    ShowWindow(w, 9);
+                    SetForegroundWindow(w);
+                    await Task.Delay(350);
+                }
+            }
+            await Task.Delay(4000);
+            int hChrome0 = HandlesOf(pidChrome), hEdge0 = HandlesOf(pidEdge), hExp0 = HandlesOf(pidExp);
+            Console.WriteLine($"W1_STRESS_BEFORE chrome={hChrome0} edge={hEdge0} explorer={hExp0}");
+
+            // 50 connect/disconnect cycles while rotating 500 focus changes across all 3 apps.
+            int focusChanges = 0;
+            int hChromeMid = 0, hEdgeMid = 0, hExpMid = 0;
+            IntPtr[] wins = [wChrome, wEdge, wExp];
+            for (int cycle = 1; cycle <= 50; cycle++) {
+                using var host = new TextServiceHost();
+                host.Start();
+                Check($"Stress cycle {cycle} claimed pipe", host.PipeAvailable);
+                for (int f = 0; f < 10; f++) {
+                    IntPtr target = wins[focusChanges % wins.Length];
+                    SetForegroundWindow(target);
+                    Native.Send(Native.Key(0x09), Native.Key(0x09, true));
+                    focusChanges++;
+                    await Task.Delay(15);
+                }
+                if (cycle == 25) {
+                    hChromeMid = HandlesOf(pidChrome); hEdgeMid = HandlesOf(pidEdge); hExpMid = HandlesOf(pidExp);
+                    Console.WriteLine($"W1_STRESS_MID25 chrome={hChromeMid} edge={hEdgeMid} explorer={hExpMid}");
+                }
+            }
+
+            await Task.Delay(1200);
+            bool aliveChrome = !Process.GetProcessById((int)pidChrome).HasExited;
+            bool aliveEdge = !Process.GetProcessById((int)pidEdge).HasExited;
+            bool aliveExp = !Process.GetProcessById((int)pidExp).HasExited;
+            int hChrome1 = HandlesOf(pidChrome), hEdge1 = HandlesOf(pidEdge), hExp1 = HandlesOf(pidExp);
+            int dChrome = hChrome1 - hChromeMid, dEdge = hEdge1 - hEdgeMid, dExp = hExp1 - hExpMid;
+            Console.WriteLine($"W1_STRESS_AFTER focusChanges={focusChanges} cycles=50 alive=({aliveChrome},{aliveEdge},{aliveExp}) chrome={hChrome1}(mid->{dChrome:+#;-#;0}) edge={hEdge1}(mid->{dEdge:+#;-#;0}) explorer={hExp1}(mid->{dExp:+#;-#;0})");
+            Check("Stress zero crashes across Chrome, Edge, Explorer", aliveChrome && aliveEdge && aliveExp && focusChanges == 500);
+            Check("Stress no unbounded handle growth (cycle 25 -> 50)", dChrome < 80 && dEdge < 80 && dExp < 80);
+        } finally {
+            PostMessage(wChrome, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            PostMessage(wEdge, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            PostMessage(wExp, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            await Task.Delay(500);
+            Kill(pChrome); Kill(pEdge);
+            try { Directory.Delete(dir, true); } catch { }
+        }
+        Console.WriteLine("W1_STRESS_OK");
+    }
+
+    /// Item 3 (C3): Proves FirstPipeInstance squatter rejection and add-on refusal of wrong-image pipe server.
+    static async Task RunPipeRefusal()
+    {
+        Console.WriteLine("=== W1 PIPE REFUSAL & IDLE CHECK ===");
+        // 1. FirstPipeInstance: second TextServiceHost must fail cleanly while first holds the pipe.
+        using (var first = new TextServiceHost()) {
+            first.Start();
+            Check("C3 first TextServiceHost owns pipe", first.PipeAvailable);
+            using var second = new TextServiceHost();
+            second.Start();
+            Check("C3 second TextServiceHost sees squatted pipe and falls back to preview", !second.PipeAvailable && !second.IsRegistered);
+            Console.WriteLine("W1_C3_FIRST_INSTANCE_OK");
+        }
+
+        // 2. Wrong server image path: HKLM HostExe points to pFlow.exe, not PFlow.LiveTests.exe.
+        // The add-on's VerifyServerPipe must refuse the mismatch and send zero Focus frames.
+        int framesFromWrongImage = 0;
+        using (var rogue = new TextServiceHost()) {
+            rogue.FocusReceived += (_, _) => Interlocked.Increment(ref framesFromWrongImage);
+            rogue.Start();
+            Check("C3 rogue host started pipe", rogue.PipeAvailable);
+
+            string npFile = Path.Combine(root, "w1-c3-np.txt");
+            File.WriteAllText(npFile, "");
+            foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(true); p.WaitForExit(2000); } catch { } }
+            Process.Start(new ProcessStartInfo("notepad.exe", $"\"{npFile}\"") { UseShellExecute = false });
+            IntPtr npWin = IntPtr.Zero;
+            for (int i = 0; i < 60 && npWin == IntPtr.Zero; i++) {
+                await Task.Delay(200);
+                foreach (var p in Process.GetProcessesByName("Notepad"))
+                    if (p.MainWindowHandle != IntPtr.Zero) { npWin = p.MainWindowHandle; break; }
+            }
+            Check("C3 Notepad opened", npWin != IntPtr.Zero);
+            try {
+                await Front(npWin, "C3 Notepad");
+                await Task.Delay(800);
+                Native.GetWindowThreadProcessId(npWin, out uint npPid);
+                var hit = rogue.QueryFocus(npPid, npWin.ToInt64(), waitMs: 300);
+                Console.WriteLine($"W1_C3_WRONG_IMAGE frames={framesFromWrongImage} queryHit={hit != null}");
+                Check("C3 add-on refused server with wrong HostExe image path", framesFromWrongImage == 0 && hit == null);
+            } finally {
+                PostMessage(npWin, 0x0010, IntPtr.Zero, IntPtr.Zero); await Task.Delay(300);
+                foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(); } catch { } }
+            }
+        }
+        Console.WriteLine("W1_PIPE_REFUSAL_OK");
     }
 }

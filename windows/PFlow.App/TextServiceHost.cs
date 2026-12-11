@@ -7,55 +7,102 @@ using System.Security.Principal;
 namespace PFlow.Windows;
 
 /// Per-user session named-pipe server for pFlow's speech-category TSF DLL.
-/// Admits only the current user SID and rejects wrong versions or oversize frames.
+/// Claims FirstPipeInstance, enforces exact user SID/session/integrity match, and tracks peers per connection.
 internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
 {
-    sealed class Peer(NamedPipeServerStream pipe, uint pid) : IDisposable
+    sealed class Peer(long connId, NamedPipeServerStream pipe, uint pid) : IDisposable
     {
+        public long ConnectionId { get; } = connId;
         public NamedPipeServerStream Pipe { get; } = pipe;
         public uint Pid { get; } = pid;
         public readonly object WriteLock = new();
         public void Dispose() { try { Pipe.Dispose(); } catch { } }
     }
 
+    const int TokenIntegrityLevelClass = 25;
     readonly string pipeName;
+    readonly string wakeEventName;
     readonly SecurityIdentifier ownSid;
+    readonly uint ownSessionId;
+    readonly uint ownIntegrityRid;
+    readonly PipeSecurity pipeSecurity;
     readonly CancellationTokenSource stop = new();
-    readonly ConcurrentDictionary<uint, Peer> peers = new();
-    readonly ConcurrentDictionary<uint, TextServiceFocusReport> focusByPid = new();
-    readonly ConcurrentDictionary<uint, ManualResetEventSlim> focusWaiters = new();
+    readonly ConcurrentDictionary<long, Peer> peers = new();
+    readonly ConcurrentDictionary<long, TextServiceFocusReport> focusByConn = new();
+    readonly ConcurrentDictionary<long, ManualResetEventSlim> focusWaiters = new();
+    EventWaitHandle? wakeEvent;
+    NamedPipeServerStream? listeningPipe;
     Task? acceptLoop;
+    long nextConnId;
+    volatile bool pipeAvailable;
 
-    public event Action<uint, TextServiceFocusReport>? FocusReceived;
-    public event Action<uint, TextServiceAck>? AckReceived;
-    public event Action<uint, TextServiceTerminated>? TerminatedReceived;
-    public event Action<uint>? ClientDisconnected;
+    public event Action<long, TextServiceFocusReport>? FocusReceived;
+    public event Action<long, TextServiceAck>? AckReceived;
+    public event Action<long, TextServiceTerminated>? TerminatedReceived;
+    public event Action<long>? ClientDisconnected;
 
-    public bool IsRegistered => TextServiceRegistration.IsRegistered();
+    public bool PipeAvailable => pipeAvailable;
+    public bool IsRegistered => pipeAvailable && TextServiceRegistration.IsRegistered();
 
     internal TextServiceHost()
     {
         using var id = WindowsIdentity.GetCurrent();
         ownSid = id.User ?? throw new InvalidOperationException("Current user SID unavailable.");
-        uint sessionId = 0;
-        ProcessIdToSessionId((uint)Environment.ProcessId, out sessionId);
-        pipeName = TextServiceProtocol.PipeName(ownSid.Value, sessionId);
+        ProcessIdToSessionId((uint)Environment.ProcessId, out ownSessionId);
+        ownIntegrityRid = ReadOwnIntegrityRid();
+        pipeName = TextServiceProtocol.PipeName(ownSid.Value, ownSessionId);
+        wakeEventName = TextServiceProtocol.WakeEventName(ownSid.Value, ownSessionId);
+        pipeSecurity = new PipeSecurity();
+        pipeSecurity.AddAccessRule(new PipeAccessRule(ownSid, PipeAccessRights.FullControl, AccessControlType.Allow));
     }
 
     internal void Start()
     {
         if (acceptLoop != null) return;
-        acceptLoop = Task.Run(AcceptLoop);
+        NamedPipeServerStream? firstPipe;
+        try {
+            firstPipe = NamedPipeServerStreamAcl.Create(
+                pipeName,
+                PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances,
+                PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
+                inBufferSize: TextServiceProtocol.MaxFrameBytes,
+                outBufferSize: TextServiceProtocol.MaxFrameBytes,
+                pipeSecurity: pipeSecurity);
+        } catch (Exception error) when (error is UnauthorizedAccessException or IOException) {
+            pipeAvailable = false;
+            InsertionLog.Record("live: pipe unavailable, using preview");
+            return;
+        }
+        pipeAvailable = true;
+        SignalWakeEvent();
+        acceptLoop = Task.Run(() => AcceptLoop(firstPipe));
     }
 
-    async Task AcceptLoop()
+    void SignalWakeEvent()
     {
-        var security = new PipeSecurity();
-        security.AddAccessRule(new PipeAccessRule(ownSid, PipeAccessRights.FullControl, AccessControlType.Allow));
-        while (!stop.IsCancellationRequested) {
-            NamedPipeServerStream? pipe = null;
+        try {
+            var sec = new EventWaitHandleSecurity();
+            sec.AddAccessRule(new EventWaitHandleAccessRule(ownSid, EventWaitHandleRights.FullControl, AccessControlType.Allow));
+            sec.AddAccessRule(new EventWaitHandleAccessRule(new SecurityIdentifier("S-1-15-2-1"), EventWaitHandleRights.Synchronize, AccessControlType.Allow));
+            wakeEvent = EventWaitHandleAcl.Create(initialState: true, mode: EventResetMode.ManualReset, name: wakeEventName, createdNew: out _, eventSecurity: sec);
+            wakeEvent.Set();
+        } catch (Exception) {
             try {
-                pipe = NamedPipeServerStreamAcl.Create(
+                wakeEvent = new EventWaitHandle(true, EventResetMode.ManualReset, wakeEventName);
+                wakeEvent.Set();
+            } catch (Exception) { }
+        }
+    }
+
+    async Task AcceptLoop(NamedPipeServerStream? firstPipe)
+    {
+        while (!stop.IsCancellationRequested) {
+            NamedPipeServerStream? pipe = firstPipe;
+            firstPipe = null;
+            try {
+                pipe ??= NamedPipeServerStreamAcl.Create(
                     pipeName,
                     PipeDirection.InOut,
                     NamedPipeServerStream.MaxAllowedServerInstances,
@@ -63,27 +110,33 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
                     PipeOptions.Asynchronous,
                     inBufferSize: TextServiceProtocol.MaxFrameBytes,
                     outBufferSize: TextServiceProtocol.MaxFrameBytes,
-                    pipeSecurity: security);
+                    pipeSecurity: pipeSecurity);
+                Volatile.Write(ref listeningPipe, pipe);
                 await pipe.WaitForConnectionAsync(stop.Token);
-                if (!VerifyPeerUserAndPid(pipe, out uint pid)) {
+                Interlocked.CompareExchange(ref listeningPipe, null, pipe);
+                if (!VerifyPeer(pipe, out uint pid)) {
                     pipe.Dispose();
                     continue;
                 }
-                var peer = new Peer(pipe, pid);
+                long connId = Interlocked.Increment(ref nextConnId);
+                var peer = new Peer(connId, pipe, pid);
                 pipe = null;
-                peers[pid] = peer;
+                peers[connId] = peer;
                 _ = Task.Run(() => ReadPeerLoop(peer));
             } catch (OperationCanceledException) {
+                Interlocked.CompareExchange(ref listeningPipe, null, pipe);
                 pipe?.Dispose();
                 break;
             } catch (Exception) {
+                Interlocked.CompareExchange(ref listeningPipe, null, pipe);
                 pipe?.Dispose();
                 try { await Task.Delay(200, stop.Token); } catch (OperationCanceledException) { break; }
             }
         }
+        firstPipe?.Dispose();
     }
 
-    bool VerifyPeerUserAndPid(NamedPipeServerStream pipe, out uint pid)
+    bool VerifyPeer(NamedPipeServerStream pipe, out uint pid)
     {
         pid = 0;
         IntPtr proc = IntPtr.Zero;
@@ -91,11 +144,18 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
         try {
             if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out pid) || pid == 0)
                 return false;
+            if (!ProcessIdToSessionId(pid, out uint peerSession) || peerSession != ownSessionId)
+                return false;
             proc = OpenProcess(0x1000, false, pid);
             if (proc == IntPtr.Zero) return false;
             if (!OpenProcessToken(proc, 0x0008, out token) || token == IntPtr.Zero) return false;
             using var id = new WindowsIdentity(token);
-            return TextServiceProtocol.SameUserSid(ownSid.Value, id.User?.Value);
+            if (!TextServiceProtocol.SameUserSid(ownSid.Value, id.User?.Value)) return false;
+            if (ownIntegrityRid != 0) {
+                uint peerRid = ReadTokenIntegrityRid(token);
+                if (peerRid == 0 || peerRid != ownIntegrityRid) return false;
+            }
+            return true;
         } catch (Exception) {
             return false;
         } finally {
@@ -120,26 +180,24 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
                     case TextServiceMessageType.Focus when frame.Focus is { } f:
                         // Bind reported PID to verified pipe client PID so a client cannot spoof another PID.
                         var bound = f with { ProcessId = peer.Pid };
-                        focusByPid[peer.Pid] = bound;
-                        if (focusWaiters.TryGetValue(peer.Pid, out var waiter)) waiter.Set();
-                        FocusReceived?.Invoke(peer.Pid, bound);
+                        focusByConn[peer.ConnectionId] = bound;
+                        if (focusWaiters.TryGetValue(peer.ConnectionId, out var waiter)) waiter.Set();
+                        FocusReceived?.Invoke(peer.ConnectionId, bound);
                         break;
                     case TextServiceMessageType.Ack when frame.Ack is { } ack:
-                        AckReceived?.Invoke(peer.Pid, ack);
+                        AckReceived?.Invoke(peer.ConnectionId, ack);
                         break;
                     case TextServiceMessageType.Terminated when frame.Terminated is { } term:
-                        TerminatedReceived?.Invoke(peer.Pid, term);
+                        TerminatedReceived?.Invoke(peer.ConnectionId, term);
                         break;
                 }
             }
         } catch (Exception) {
         } finally {
-            if (peers.TryGetValue(peer.Pid, out var current) && ReferenceEquals(current, peer)) {
-                peers.TryRemove(peer.Pid, out _);
-                focusByPid.TryRemove(peer.Pid, out _);
-            }
+            peers.TryRemove(peer.ConnectionId, out _);
+            focusByConn.TryRemove(peer.ConnectionId, out _);
             peer.Dispose();
-            ClientDisconnected?.Invoke(peer.Pid);
+            ClientDisconnected?.Invoke(peer.ConnectionId);
         }
     }
 
@@ -154,31 +212,76 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
         return true;
     }
 
-    public TextServiceFocusReport? QueryFocus(uint pid, long hwnd, int waitMs = 100)
+    public TextServiceFocusHit? QueryFocus(uint pid, long hwnd, int waitMs = 100)
     {
-        if (pid == 0 || !peers.TryGetValue(pid, out var peer)) return null;
+        if (pid == 0 || !pipeAvailable) return null;
+        var candidates = peers.Values.Where(p => p.Pid == pid).ToArray();
+        if (candidates.Length == 0) return null;
+
         long before = Environment.TickCount64;
-        using var waiter = new ManualResetEventSlim(false);
-        focusWaiters[pid] = waiter;
+        var waiters = new (Peer Peer, ManualResetEventSlim Waiter)[candidates.Length];
         try {
-            if (WriteFrame(peer, TextServiceProtocol.EncodeQueryFocus((ulong)before)))
-                waiter.Wait(waitMs);
+            byte[] query = TextServiceProtocol.EncodeQueryFocus((ulong)before);
+            for (int i = 0; i < candidates.Length; i++) {
+                var w = new ManualResetEventSlim(false);
+                waiters[i] = (candidates[i], w);
+                focusWaiters[candidates[i].ConnectionId] = w;
+                WriteFrame(candidates[i], query);
+            }
+
+            long deadline = Environment.TickCount64 + Math.Max(1, waitMs);
+            while (true) {
+                if (TryPickBestFocus(candidates, hwnd, before, out var best, requireAllOrExact: true))
+                    return best;
+                int remaining = (int)(deadline - Environment.TickCount64);
+                if (remaining <= 0) break;
+                var handles = waiters.Where(x => !x.Waiter.IsSet).Select(x => x.Waiter.WaitHandle).ToArray();
+                if (handles.Length == 0) break;
+                WaitHandle.WaitAny(handles, Math.Min(remaining, 25));
+            }
+            return TryPickBestFocus(candidates, hwnd, before, out var finalBest, requireAllOrExact: false) ? finalBest : null;
         } finally {
-            focusWaiters.TryRemove(pid, out _);
+            foreach (var (peer, w) in waiters) {
+                focusWaiters.TryRemove(peer.ConnectionId, out _);
+                w.Dispose();
+            }
         }
-        return focusByPid.TryGetValue(pid, out var fresh) && fresh.ReceivedAtMs >= before ? fresh : null;
     }
 
-    public bool SendMark(uint pid, ulong token, uint sequence, string text)
+    bool TryPickBestFocus(Peer[] candidates, long hwnd, long before, out TextServiceFocusHit hit, bool requireAllOrExact)
     {
-        if (pid == 0 || !peers.TryGetValue(pid, out var peer)) return false;
+        hit = default;
+        TextServiceFocusHit? fallback = null;
+        int freshCount = 0;
+        foreach (var peer in candidates) {
+            if (!focusByConn.TryGetValue(peer.ConnectionId, out var report) || report.ReceivedAtMs < before)
+                continue;
+            freshCount++;
+            bool windowMatches = hwnd != 0 && report.WindowHandle == hwnd;
+            if (windowMatches && report.CanCompose) {
+                hit = new TextServiceFocusHit(peer.ConnectionId, report);
+                return true;
+            }
+            if (windowMatches && fallback == null)
+                fallback = new TextServiceFocusHit(peer.ConnectionId, report);
+            else if (fallback == null && (hwnd == 0 || report.WindowHandle == 0))
+                fallback = new TextServiceFocusHit(peer.ConnectionId, report);
+        }
+        if (requireAllOrExact && freshCount < candidates.Length) return false;
+        if (fallback is { } found) { hit = found; return true; }
+        return false;
+    }
+
+    public bool SendMark(long connectionId, ulong token, uint sequence, string text)
+    {
+        if (connectionId == 0 || !peers.TryGetValue(connectionId, out var peer)) return false;
         byte[]? frame = TextServiceProtocol.EncodeMark(token, sequence, text);
         return frame != null && WriteFrame(peer, frame);
     }
 
-    public bool SendClear(uint pid, ulong token, uint sequence)
+    public bool SendClear(long connectionId, ulong token, uint sequence)
     {
-        if (pid == 0 || !peers.TryGetValue(pid, out var peer)) return false;
+        if (connectionId == 0 || !peers.TryGetValue(connectionId, out var peer)) return false;
         return WriteFrame(peer, TextServiceProtocol.EncodeClear(token, sequence));
     }
 
@@ -196,18 +299,59 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
         }
     }
 
+    static uint ReadOwnIntegrityRid()
+    {
+        IntPtr token = IntPtr.Zero;
+        try {
+            if (!OpenProcessToken(GetCurrentProcess(), 0x0008, out token) || token == IntPtr.Zero) return 0;
+            return ReadTokenIntegrityRid(token);
+        } finally {
+            if (token != IntPtr.Zero) CloseHandle(token);
+        }
+    }
+
+    static uint ReadTokenIntegrityRid(IntPtr token)
+    {
+        GetTokenInformation(token, TokenIntegrityLevelClass, IntPtr.Zero, 0, out uint needed);
+        if (needed == 0 || needed > 4096) return 0;
+        IntPtr buf = Marshal.AllocHGlobal((int)needed);
+        try {
+            if (!GetTokenInformation(token, TokenIntegrityLevelClass, buf, needed, out _)) return 0;
+            IntPtr sid = Marshal.ReadIntPtr(buf);
+            if (sid == IntPtr.Zero) return 0;
+            IntPtr countPtr = GetSidSubAuthorityCount(sid);
+            if (countPtr == IntPtr.Zero) return 0;
+            byte count = Marshal.ReadByte(countPtr);
+            if (count == 0) return 0;
+            IntPtr ridPtr = GetSidSubAuthority(sid, (uint)(count - 1));
+            return ridPtr == IntPtr.Zero ? 0u : unchecked((uint)Marshal.ReadInt32(ridPtr));
+        } finally {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
     public void Dispose()
     {
+        pipeAvailable = false;
+        try { wakeEvent?.Reset(); } catch { }
+        try { wakeEvent?.Dispose(); } catch { }
+        wakeEvent = null;
         stop.Cancel();
+        try { Interlocked.Exchange(ref listeningPipe, null)?.Dispose(); } catch { }
         foreach (var peer in peers.Values) peer.Dispose();
         peers.Clear();
-        focusByPid.Clear();
+        focusByConn.Clear();
+        try { acceptLoop?.Wait(1000); } catch { }
         stop.Dispose();
     }
 
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool ProcessIdToSessionId(uint pid, out uint sessionId);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetNamedPipeClientProcessId(IntPtr pipe, out uint clientPid);
     [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, uint length, out uint returned);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint subAuthority);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
 }

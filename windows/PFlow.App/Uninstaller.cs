@@ -56,7 +56,7 @@ internal static class Uninstaller
                 if (!quiet) MessageBox.Show(why, Title, MessageBoxButton.OK, MessageBoxImage.Warning); else Console.Error.WriteLine(why);
                 return 1;
             }
-            TextServiceRegistration.UnregisterElevated();
+            bool textServiceRemoved = TextServiceRegistration.UnregisterElevated();
             foreach (string link in new[] { Path.Combine(Roaming, "Microsoft", "Windows", "Start Menu", "Programs", Identity.Shortcut), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), Identity.Shortcut) })
                 if (File.Exists(link)) File.Delete(link);
             using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true)) run?.DeleteValue(Identity.RunValue, false);
@@ -70,7 +70,11 @@ internal static class Uninstaller
                     try { folder.Delete(true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { later.Add(folder.FullName); }
                 }
             if (later.Count > 0) RemoveAfterExit(later);
-            if (!quiet) MessageBox.Show(UninstallEntry.Done, Title, MessageBoxButton.OK, MessageBoxImage.Information);
+            string done = textServiceRemoved
+                ? UninstallEntry.Done
+                : UninstallEntry.Done + "\n\nLive words at the cursor stayed registered without administrator permission; it does nothing without pFlow, and the next install or uninstall will remove it.";
+            if (!quiet) MessageBox.Show(done, Title, MessageBoxButton.OK, MessageBoxImage.Information);
+            else if (!textServiceRemoved) Console.Error.WriteLine("Live words at the cursor stayed registered without administrator permission; it does nothing without pFlow, and the next install or uninstall will remove it.");
             return 0;
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
             string message = "pFlow could not be removed completely: " + PrivateLog.Scrub(error.Message);

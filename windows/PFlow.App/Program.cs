@@ -49,8 +49,7 @@ internal sealed partial class Program : Application
         // Children inherit this mode: a missing optional GPU DLL must never open a Windows error box.
         NativeErrorDialogs.Suppress();
         if (InstalledCopies.RunsFromPackage(Environment.ProcessPath ?? "")) { MessageBox.Show("Install pFlow first: double-click pFlow Setup.", "pFlow by Pesh"); return 0; }
-        int regIndex = Array.IndexOf(args, TextServiceRegistration.RegisterSwitch);
-        if (regIndex >= 0) return TextServiceRegistration.RunRegisterInProcess(regIndex + 1 < args.Length ? args[regIndex + 1] : TextServiceRegistration.PayloadDllPath());
+        if (args.Contains(TextServiceRegistration.RegisterSwitch)) return TextServiceRegistration.RunRegisterInProcess();
         if (args.Contains(TextServiceRegistration.UnregisterSwitch)) return TextServiceRegistration.RunUnregisterInProcess();
         if (args.Contains(UninstallEntry.UninstallSwitch)) return Uninstaller.Run(args.Contains("--quiet"));
         var app = new Program();
@@ -283,10 +282,11 @@ internal sealed partial class Program : Application
                 live = recognizer; transcript.Begin(recognizer.SessionName);
                 bool liveOn = LiveTextModes.ShowsPreview(mode);
                 var (startOk, imeComp) = target.CheckLiveCursorStart();
-                bool serviceReg = textService.IsRegistered;
-                TextServiceFocusReport? focusReport = liveOn && serviceReg
-                    ? textService.QueryFocus(target.ProcessId, target.Foreground.ToInt64(), waitMs: 60)
+                bool serviceReg = textService?.IsRegistered == true;
+                TextServiceFocusHit? focusHit = liveOn && serviceReg
+                    ? textService!.QueryFocus(target.ProcessId, target.Foreground.ToInt64(), waitMs: 60)
                     : null;
+                TextServiceFocusReport? focusReport = focusHit?.Report;
                 var cursorFacts = new LiveCursorStartFacts(
                     LiveEnabled: liveOn,
                     ServiceRegistered: serviceReg,
@@ -304,7 +304,7 @@ internal sealed partial class Program : Application
                     ImeComposing: imeComp);
                 previewBackupActive = false;
                 var takeTarget = target;
-                var cursorSession = new LiveCursorSession(
+                var cursorSession = textService == null ? null : new LiveCursorSession(
                     textService,
                     onShowPreview: () => Dispatcher.InvokeAsync(() => {
                         if (!ReferenceEquals(live, recognizer)) return;
@@ -320,10 +320,12 @@ internal sealed partial class Program : Application
                     }),
                     onHidePreview: () => Dispatcher.InvokeAsync(() => {
                         if (ReferenceEquals(live, recognizer)) { previewBackupActive = false; preview.Clear(); }
-                    }));
+                    }),
+                    maxBytes: LiveCursorState.DefaultMaxBytes,
+                    log: InsertionLog.Record);
                 var oldCursor = Interlocked.Exchange(ref liveCursor, cursorSession);
                 oldCursor?.Dispose();
-                bool atCursor = cursorSession.BeginTake(cursorFacts);
+                bool atCursor = cursorSession != null && cursorSession.BeginTake(cursorFacts, focusHit?.ConnectionId ?? 0, focusReport?.ContextId ?? 0);
                 if (liveOn) InsertionLog.Record("live: start=" + (atCursor ? "cursor" : "preview") + " reg=" + (serviceReg ? 1 : 0) + " focus=" + (focusReport != null ? 1 : 0));
                 listening.Keep(Path.Combine(sessionDirectory, "audio.wav"), live.Append);
                 recorder = listening; listening = null;
@@ -412,7 +414,7 @@ internal sealed partial class Program : Application
                 takeLive == null ? null : token => takeLive.FinishedText((long)Math.Round(seconds * 16000), token),
                 takeCursor == null ? null : token => takeCursor.ClearBeforePasteAsync(token));
             if (takeCursor != null && LiveTextModes.ShowsPreview(takeMode))
-                InsertionLog.Record("live: end=" + (takeCursor.UsingCursor ? "cursor" : "preview") + " updates=" + takeCursor.UpdatesSent + " leftover=" + (takeCursor.LeftoverReported ? 1 : 0));
+                InsertionLog.Record("live: end=" + (takeCursor.UsingCursor ? "cursor" : "preview") + " shown=" + takeCursor.ConfirmedShownUpdates + " updates=" + takeCursor.UpdatesSent + " leftover=" + (takeCursor.LeftoverReported ? 1 : 0));
             InsertionLog.Record("take done: " + seconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, status=" + result.Status);
             outcome = result.Status;
             if (result.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, capsule.Handle, offer.Card);

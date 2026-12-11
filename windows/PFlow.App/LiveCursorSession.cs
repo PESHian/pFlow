@@ -2,8 +2,8 @@ using System.Security.Cryptography;
 
 namespace PFlow.Windows;
 
-/// Drives one take's live-at-cursor session over the TSF pipe channel.
-/// Keeps preview hidden while composing; any interruption or fault falls back to preview.
+/// Drives one take's live-at-cursor session over a single UI-thread TSF connection.
+/// Counts confirmed-shown marks, re-checks unconfirmed clears at release, and falls back to preview on any fault.
 internal sealed class LiveCursorSession : IDisposable
 {
     readonly ILiveTextChannel channel;
@@ -13,15 +13,21 @@ internal sealed class LiveCursorSession : IDisposable
     readonly Action onShowPreview;
     readonly Action<string> onUpdatePreview;
     readonly Action onHidePreview;
+    readonly Action<string>? log;
     readonly int clearTimeoutMs;
     readonly int ackTimeoutMs;
 
+    long targetConnectionId;
     uint targetPid;
     long targetWindow;
+    uint targetContextId;
     ulong takeToken;
     string lastText = "";
     int updatesSent;
+    int confirmedShownUpdates;
+    uint maxConfirmedChars;
     bool usingCursor;
+    bool anyClearConfirmed;
     bool disposed;
 
     Timer? ackTimer;
@@ -32,6 +38,8 @@ internal sealed class LiveCursorSession : IDisposable
     internal bool IsComposingActive { get { lock (sync) return state.Phase == LiveCursorPhase.Showing && state.HasMarked; } }
     internal LiveCursorPhase Phase { get { lock (sync) return state.Phase; } }
     internal int UpdatesSent { get { lock (sync) return updatesSent; } }
+    internal int ConfirmedShownUpdates { get { lock (sync) return confirmedShownUpdates; } }
+    internal uint MaxConfirmedChars { get { lock (sync) return maxConfirmedChars; } }
     internal bool LeftoverReported { get { lock (sync) return tracker.LeftoverReported; } }
 
     internal LiveCursorSession(
@@ -39,14 +47,16 @@ internal sealed class LiveCursorSession : IDisposable
         Action onShowPreview,
         Action<string> onUpdatePreview,
         Action onHidePreview,
-        int maxBytes = int.MaxValue,
+        int maxBytes = LiveCursorState.DefaultMaxBytes,
         int ackTimeoutMs = LiveCursorState.AckTimeoutMs,
-        int clearTimeoutMs = LiveCursorState.ClearTimeoutMs)
+        int clearTimeoutMs = LiveCursorState.ClearTimeoutMs,
+        Action<string>? log = null)
     {
         this.channel = channel;
         this.onShowPreview = onShowPreview;
         this.onUpdatePreview = onUpdatePreview;
         this.onHidePreview = onHidePreview;
+        this.log = log;
         this.ackTimeoutMs = ackTimeoutMs;
         this.clearTimeoutMs = clearTimeoutMs;
         state = new LiveCursorState(maxBytes);
@@ -57,21 +67,25 @@ internal sealed class LiveCursorSession : IDisposable
         channel.ClientDisconnected += OnClientDisconnected;
     }
 
-    internal bool BeginTake(LiveCursorStartFacts facts)
+    internal bool BeginTake(LiveCursorStartFacts facts, long connectionId = 0, uint contextId = 0)
     {
-        bool allowed = LiveCursorPolicy.CanShowAtCursor(facts);
+        bool allowed = LiveCursorPolicy.CanShowAtCursor(facts) && connectionId != 0;
         bool showBackup = false;
         lock (sync) {
+            targetConnectionId = allowed ? connectionId : 0;
             targetPid = facts.FrontPid;
             targetWindow = facts.FrontWindow;
+            targetContextId = contextId;
             lastText = "";
             updatesSent = 0;
+            confirmedShownUpdates = 0;
+            maxConfirmedChars = 0;
+            anyClearConfirmed = false;
             takeToken = NextTakeToken();
             tracker.BeginTake(takeToken);
 
             var actions = state.Handle(LiveCursorEvent.KeyDown(facts.LiveEnabled, allowed));
             if (actions.Contains(LiveCursorAction.SelectSource)) {
-                // Speech-category TIP is already attached in-process; enter Showing immediately.
                 state.Handle(LiveCursorEvent.Attached());
                 usingCursor = true;
             } else {
@@ -87,45 +101,38 @@ internal sealed class LiveCursorSession : IDisposable
     internal void ApplyUpdate(string text)
     {
         bool sendMark = false, sendClear = false, showBackup = false, updateBackup = false;
-        uint seq = 0, pid = 0;
+        long connId = 0;
+        uint seq = 0;
         ulong token = 0;
         int utf8Bytes = System.Text.Encoding.UTF8.GetByteCount(text);
 
         lock (sync) {
             if (disposed) return;
             lastText = text;
-            if (state.Phase == LiveCursorPhase.Showing && utf8Bytes > TextServiceProtocol.MaxMarkUtf8Bytes) {
-                // Frame cap guard: fall back cleanly to backup preview.
-                var fallback = state.Handle(LiveCursorEvent.AckTimeout());
-                sendClear = fallback.Contains(LiveCursorAction.Clear);
-                showBackup = fallback.Contains(LiveCursorAction.ShowPreview);
+            seq = tracker.EnqueueUpdate(text);
+            var actions = state.Handle(LiveCursorEvent.Update(utf8Bytes, (int)seq));
+            sendMark = actions.Contains(LiveCursorAction.Mark);
+            sendClear = actions.Contains(LiveCursorAction.Clear);
+            showBackup = actions.Contains(LiveCursorAction.ShowPreview);
+            updateBackup = actions.Contains(LiveCursorAction.UpdatePreview);
+            connId = targetConnectionId; token = takeToken;
+            if (sendMark) {
+                updatesSent++;
+                ArmAckTimerLocked();
+            } else if (sendClear) {
                 seq = tracker.NextSequence();
-                pid = targetPid; token = takeToken;
                 StopAckTimerLocked();
-            } else {
-                seq = tracker.EnqueueUpdate(text);
-                var actions = state.Handle(LiveCursorEvent.Update(utf8Bytes, (int)seq));
-                sendMark = actions.Contains(LiveCursorAction.Mark);
-                sendClear = actions.Contains(LiveCursorAction.Clear);
-                showBackup = actions.Contains(LiveCursorAction.ShowPreview);
-                updateBackup = actions.Contains(LiveCursorAction.UpdatePreview);
-                pid = targetPid; token = takeToken;
-                if (sendMark) {
-                    updatesSent++;
-                    ArmAckTimerLocked();
-                } else if (sendClear) {
-                    StopAckTimerLocked();
-                }
+                log?.Invoke("live: stop=size bytes=" + utf8Bytes);
             }
         }
 
         if (sendMark) {
             if (tracker.TryTakePending(out uint latestSeq, out string latestText)) {
-                if (!channel.SendMark(pid, token, latestSeq, latestText))
+                if (!channel.SendMark(connId, token, latestSeq, latestText))
                     HandleTransportFailure();
             }
         } else if (sendClear) {
-            channel.SendClear(pid, token, seq);
+            channel.SendClear(connId, token, seq);
         }
         if (showBackup) {
             onShowPreview();
@@ -135,38 +142,40 @@ internal sealed class LiveCursorSession : IDisposable
         }
     }
 
-    /// Synchronous hook-clear before CallNextHookEx so a mid-take key or click acts on a clean field.
+    /// Synchronous hook-clear before CallNextHookEx; if unconfirmed in time, release checks again (S4).
     internal bool OnPersonInputInHook(int timeoutMs = 150)
     {
-        uint pid, seq;
+        long connId;
+        uint seq;
         ulong token;
-        ManualResetEventSlim waiter;
+        ManualResetEventSlim? waiter;
         string snapshot;
 
         lock (sync) {
             if (disposed || state.Phase != LiveCursorPhase.Showing || state.AwaitingReleaseClear)
                 return false;
             if (!state.HasMarked) {
-                state.Handle(LiveCursorEvent.UserKeyOrClick());
+                state.Handle(LiveCursorEvent.UserKeyOrClick(clearConfirmed: true));
                 StopAckTimerLocked();
                 snapshot = lastText;
-                waiter = null!;
-                pid = 0; token = 0; seq = 0;
+                waiter = null;
+                connId = 0; token = 0; seq = 0;
             } else {
-                pid = targetPid;
+                connId = targetConnectionId;
                 token = takeToken;
                 seq = tracker.NextSequence();
                 snapshot = lastText;
                 waiter = new ManualResetEventSlim(false);
                 hookClearWait = waiter;
-                state.Handle(LiveCursorEvent.UserKeyOrClick());
+                state.Handle(LiveCursorEvent.UserKeyOrClick(clearConfirmed: false));
                 StopAckTimerLocked();
+                log?.Invoke("live: stop=hook");
             }
         }
 
         if (waiter != null) {
             try {
-                if (channel.SendClear(pid, token, seq))
+                if (channel.SendClear(connId, token, seq))
                     waiter.Wait(timeoutMs);
             } finally {
                 lock (sync) {
@@ -181,19 +190,20 @@ internal sealed class LiveCursorSession : IDisposable
         return true;
     }
 
-    /// Clears any open composition before the final paste; missing confirmation triggers refusal 6.
+    /// Clears any open or unconfirmed composition before the final paste; leftover delivers once, open timeout triggers refusal 6.
     internal async Task<LiveReleaseClear> ClearBeforePasteAsync(CancellationToken cancel)
     {
-        uint pid, seq;
+        long connId;
+        uint seq;
         ulong token;
         TaskCompletionSource<bool> tcs;
         lock (sync) {
             var actions = state.Handle(LiveCursorEvent.ReleaseReady());
             StopAckTimerLocked();
             if (!actions.Contains(LiveCursorAction.ClearAndWait))
-                return new LiveReleaseClear(actions.Contains(LiveCursorAction.RefuseComposing), tracker.LeftoverReported, false, updatesSent);
+                return new LiveReleaseClear(actions.Contains(LiveCursorAction.RefuseComposing), tracker.LeftoverReported, anyClearConfirmed, updatesSent, confirmedShownUpdates);
 
-            pid = targetPid;
+            connId = targetConnectionId;
             token = takeToken;
             seq = tracker.NextSequence();
             tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -201,7 +211,7 @@ internal sealed class LiveCursorSession : IDisposable
         }
 
         bool confirmed = false;
-        if (channel.SendClear(pid, token, seq)) {
+        if (channel.SendClear(connId, token, seq)) {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             timeoutCts.CancelAfter(clearTimeoutMs);
             try {
@@ -215,18 +225,21 @@ internal sealed class LiveCursorSession : IDisposable
         lock (sync) {
             if (ReferenceEquals(releaseClearWait, tcs)) releaseClearWait = null;
             if (confirmed) {
-                state.Handle(LiveCursorEvent.ClearConfirmed());
-                return new LiveReleaseClear(false, tracker.LeftoverReported, true, updatesSent);
+                anyClearConfirmed = true;
+                if (tracker.LeftoverReported) state.Handle(LiveCursorEvent.LeftoverReported());
+                else state.Handle(LiveCursorEvent.ClearConfirmed());
+                return new LiveReleaseClear(false, tracker.LeftoverReported, true, updatesSent, confirmedShownUpdates);
             }
             var actions = state.Handle(LiveCursorEvent.ClearTimeout());
             bool refuse = actions.Contains(LiveCursorAction.RefuseComposing);
-            return new LiveReleaseClear(refuse, tracker.LeftoverReported, false, updatesSent);
+            return new LiveReleaseClear(refuse, tracker.LeftoverReported, anyClearConfirmed && !refuse, updatesSent, confirmedShownUpdates);
         }
     }
 
     internal void CancelTake(int waitMs = 150)
     {
-        uint pid = 0, seq = 0;
+        long connId = 0;
+        uint seq = 0;
         ulong token = 0;
         bool needClear = false;
         ManualResetEventSlim? waiter = null;
@@ -239,7 +252,7 @@ internal sealed class LiveCursorSession : IDisposable
             releaseClearWait = null;
             if (actions.Contains(LiveCursorAction.Clear)) {
                 needClear = true;
-                pid = targetPid;
+                connId = targetConnectionId;
                 token = takeToken;
                 seq = tracker.NextSequence();
                 waiter = new ManualResetEventSlim(false);
@@ -249,7 +262,7 @@ internal sealed class LiveCursorSession : IDisposable
 
         if (needClear && waiter != null) {
             try {
-                if (channel.SendClear(pid, token, seq)) waiter.Wait(waitMs);
+                if (channel.SendClear(connId, token, seq)) waiter.Wait(waitMs);
             } finally {
                 lock (sync) { if (ReferenceEquals(hookClearWait, waiter)) hookClearWait = null; }
                 waiter.Dispose();
@@ -269,6 +282,7 @@ internal sealed class LiveCursorSession : IDisposable
                 releaseClearWait?.TrySetResult(false);
             showBackup = actions.Contains(LiveCursorAction.ShowPreview);
             snapshot = lastText;
+            if (showBackup) log?.Invoke("live: stop=disconnect");
         }
         if (showBackup) {
             onShowPreview();
@@ -276,66 +290,109 @@ internal sealed class LiveCursorSession : IDisposable
         }
     }
 
-    void OnFocusReceived(uint pid, TextServiceFocusReport report)
+    void OnFocusReceived(long connId, TextServiceFocusReport report)
     {
         bool needClear = false, showBackup = false;
-        uint clearPid = 0, seq = 0;
+        long clearConn = 0;
+        uint seq = 0;
         ulong token = 0;
         string snapshot = "";
 
         lock (sync) {
             if (disposed || state.Phase != LiveCursorPhase.Showing || state.AwaitingReleaseClear) return;
-            bool sameApp = pid == targetPid && (targetWindow == 0 || report.WindowHandle == 0 || report.WindowHandle == targetWindow);
-            if (sameApp && report.CanCompose) return;
-            var actions = state.Handle(LiveCursorEvent.FocusChanged());
+            bool sameConn = connId == targetConnectionId;
+            bool sameWindow = targetWindow == 0 || report.WindowHandle == 0 || report.WindowHandle == targetWindow;
+            bool sameContext = targetContextId == 0 || report.ContextId == 0 || report.ContextId == targetContextId;
+            if (sameConn && report.ProcessId == targetPid && sameWindow && sameContext && report.CanCompose) {
+                if (targetContextId == 0 && report.ContextId != 0) targetContextId = report.ContextId;
+                return;
+            }
+            var actions = state.Handle(LiveCursorEvent.FocusChanged(clearConfirmed: false));
             StopAckTimerLocked();
             needClear = actions.Contains(LiveCursorAction.Clear);
             showBackup = actions.Contains(LiveCursorAction.ShowPreview);
-            clearPid = targetPid; token = takeToken; seq = tracker.NextSequence();
+            clearConn = targetConnectionId; token = takeToken; seq = tracker.NextSequence();
             snapshot = lastText;
+            log?.Invoke($"live: stop=focus sameConn={sameConn} sameWin={sameWindow} sameCtx={sameContext} canComp={report.CanCompose} flags={(uint)report.Flags} ctx={report.ContextId}/{targetContextId}");
         }
 
-        if (needClear) channel.SendClear(clearPid, token, seq);
+        if (needClear) channel.SendClear(clearConn, token, seq);
         if (showBackup) {
             onShowPreview();
             if (!string.IsNullOrEmpty(snapshot)) onUpdatePreview(snapshot);
         }
     }
 
-    void OnAckReceived(uint pid, TextServiceAck ack)
+    void OnAckReceived(long connId, TextServiceAck ack)
     {
+        bool needClear = false, showBackup = false;
+        long clearConn = 0;
+        uint clearSeq = 0;
+        ulong token = 0;
+        string snapshot = "";
+
         lock (sync) {
-            if (disposed || pid != targetPid) return;
+            if (disposed || connId != targetConnectionId) return;
             if (!tracker.AcceptAck(ack)) return;
-            state.Handle(LiveCursorEvent.Ack((int)ack.Sequence));
-            if (state.PendingAckSeq == null) StopAckTimerLocked();
             if (ack.Cleared) {
-                if (!state.AwaitingReleaseClear) state.Handle(LiveCursorEvent.ClearConfirmed());
+                anyClearConfirmed = true;
+                if (!state.AwaitingReleaseClear) {
+                    if (ack.Leftover) state.Handle(LiveCursorEvent.LeftoverReported());
+                    else state.Handle(LiveCursorEvent.ClearConfirmed());
+                }
                 hookClearWait?.Set();
                 releaseClearWait?.TrySetResult(true);
+                return;
             }
+            if (ack.Ok && ack.Composing && ack.CharCount > 0) {
+                confirmedShownUpdates++;
+                if (ack.CharCount > maxConfirmedChars) maxConfirmedChars = ack.CharCount;
+                state.Handle(LiveCursorEvent.Ack((int)ack.Sequence));
+                if (state.PendingAckSeq == null) StopAckTimerLocked();
+                return;
+            }
+            // S3: a Mark reply without Ok|Composing (or zero chars) counts as not shown -> Stopped + preview.
+            var actions = state.Handle(LiveCursorEvent.MarkFailed());
+            StopAckTimerLocked();
+            needClear = actions.Contains(LiveCursorAction.Clear);
+            showBackup = actions.Contains(LiveCursorAction.ShowPreview);
+            clearConn = targetConnectionId; token = takeToken; clearSeq = tracker.NextSequence();
+            snapshot = lastText;
+            log?.Invoke($"live: stop=markfail flags={(uint)ack.Flags} chars={ack.CharCount}");
+        }
+
+        if (needClear) channel.SendClear(clearConn, token, clearSeq);
+        if (showBackup) {
+            onShowPreview();
+            if (!string.IsNullOrEmpty(snapshot)) onUpdatePreview(snapshot);
         }
     }
 
-    void OnTerminatedReceived(uint pid, TextServiceTerminated term)
+    void OnTerminatedReceived(long connId, TextServiceTerminated term)
     {
         bool showBackup = false;
         string snapshot = "";
         lock (sync) {
-            if (disposed || pid != targetPid) return;
+            if (disposed || connId != targetConnectionId) return;
             if (!tracker.AcceptTerminated(term)) return;
+            anyClearConfirmed = true;
             if (state.AwaitingReleaseClear) {
                 releaseClearWait?.TrySetResult(true);
                 return;
             }
             if (hookClearWait != null) {
+                if (term.Leftover) state.Handle(LiveCursorEvent.LeftoverReported());
+                else state.Handle(LiveCursorEvent.ClearConfirmed());
                 hookClearWait.Set();
                 return;
             }
-            var actions = state.Handle(LiveCursorEvent.AppEndedComposition());
+            var actions = term.Leftover
+                ? state.Handle(LiveCursorEvent.LeftoverReported())
+                : state.Handle(LiveCursorEvent.AppEndedComposition(clearConfirmed: true));
             StopAckTimerLocked();
             showBackup = actions.Contains(LiveCursorAction.ShowPreview);
             snapshot = lastText;
+            log?.Invoke("live: stop=term leftover=" + (term.Leftover ? 1 : 0));
         }
         if (showBackup) {
             onShowPreview();
@@ -343,10 +400,10 @@ internal sealed class LiveCursorSession : IDisposable
         }
     }
 
-    void OnClientDisconnected(uint pid)
+    void OnClientDisconnected(long connId)
     {
         lock (sync) {
-            if (disposed || pid != targetPid) return;
+            if (disposed || connId != targetConnectionId) return;
         }
         HandleTransportFailure();
     }
@@ -362,7 +419,8 @@ internal sealed class LiveCursorSession : IDisposable
     void OnAckTimerElapsed()
     {
         bool needClear = false, showBackup = false;
-        uint pid = 0, seq = 0;
+        long connId = 0;
+        uint seq = 0;
         ulong token = 0;
         string snapshot = "";
 
@@ -372,11 +430,12 @@ internal sealed class LiveCursorSession : IDisposable
             if (actions.Count == 0) return;
             needClear = actions.Contains(LiveCursorAction.Clear);
             showBackup = actions.Contains(LiveCursorAction.ShowPreview);
-            pid = targetPid; token = takeToken; seq = tracker.NextSequence();
+            connId = targetConnectionId; token = takeToken; seq = tracker.NextSequence();
             snapshot = lastText;
+            log?.Invoke("live: stop=acktimeout");
         }
 
-        if (needClear) channel.SendClear(pid, token, seq);
+        if (needClear) channel.SendClear(connId, token, seq);
         if (showBackup) {
             onShowPreview();
             if (!string.IsNullOrEmpty(snapshot)) onUpdatePreview(snapshot);

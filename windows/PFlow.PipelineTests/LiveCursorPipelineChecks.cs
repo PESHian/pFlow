@@ -7,38 +7,41 @@ internal static class LiveCursorPipelineChecks
     {
         public bool IsRegistered { get; set; } = true;
         public bool AutoAckMark { get; set; } = true;
+        public bool FailMarkAck { get; set; }
         public bool AutoAckClear { get; set; } = true;
         public bool ClearLeftover { get; set; }
         public List<string> Events { get; } = [];
 
-        public event Action<uint, TextServiceFocusReport>? FocusReceived;
-        public event Action<uint, TextServiceAck>? AckReceived;
-        public event Action<uint, TextServiceTerminated>? TerminatedReceived;
-        public event Action<uint>? ClientDisconnected;
+        public event Action<long, TextServiceFocusReport>? FocusReceived;
+        public event Action<long, TextServiceAck>? AckReceived;
+        public event Action<long, TextServiceTerminated>? TerminatedReceived;
+        public event Action<long>? ClientDisconnected;
 
-        public TextServiceFocusReport? QueryFocus(uint pid, long hwnd, int waitMs = 60) => null;
+        public TextServiceFocusHit? QueryFocus(uint pid, long hwnd, int waitMs = 60) => null;
 
-        public bool SendMark(uint pid, ulong token, uint sequence, string text)
+        public bool SendMark(long connId, ulong token, uint sequence, string text)
         {
-            Events.Add($"mark:{sequence}:{text.Length}");
-            if (AutoAckMark)
-                AckReceived?.Invoke(pid, new TextServiceAck(token, sequence, TextServiceAckFlags.Ok | TextServiceAckFlags.Composing, (uint)text.Length));
+            Events.Add($"mark:{connId}:{sequence}:{text.Length}");
+            if (FailMarkAck)
+                AckReceived?.Invoke(connId, new TextServiceAck(token, sequence, TextServiceAckFlags.None, 0));
+            else if (AutoAckMark)
+                AckReceived?.Invoke(connId, new TextServiceAck(token, sequence, TextServiceAckFlags.Ok | TextServiceAckFlags.Composing, (uint)text.Length));
             return true;
         }
 
-        public bool SendClear(uint pid, ulong token, uint sequence)
+        public bool SendClear(long connId, ulong token, uint sequence)
         {
-            Events.Add($"clear:{sequence}");
+            Events.Add($"clear:{connId}:{sequence}");
             if (AutoAckClear) {
                 var flags = TextServiceAckFlags.Ok | TextServiceAckFlags.Cleared | (ClearLeftover ? TextServiceAckFlags.Leftover : 0);
-                AckReceived?.Invoke(pid, new TextServiceAck(token, sequence, flags, 0));
+                AckReceived?.Invoke(connId, new TextServiceAck(token, sequence, flags, 0));
             }
             return true;
         }
 
-        public void EmitFocus(uint pid, TextServiceFocusReport r) => FocusReceived?.Invoke(pid, r);
-        public void EmitTerminated(uint pid, TextServiceTerminated t) => TerminatedReceived?.Invoke(pid, t);
-        public void EmitDisconnect(uint pid) => ClientDisconnected?.Invoke(pid);
+        public void EmitFocus(long connId, TextServiceFocusReport r) => FocusReceived?.Invoke(connId, r);
+        public void EmitTerminated(long connId, TextServiceTerminated t) => TerminatedReceived?.Invoke(connId, t);
+        public void EmitDisconnect(long connId) => ClientDisconnected?.Invoke(connId);
     }
 
     static PasteProbes CleanProbes() => new(
@@ -74,9 +77,10 @@ internal static class LiveCursorPipelineChecks
             var timeline = new List<string>();
             int previewShown = 0;
             using var cursor = new LiveCursorSession(chan, () => previewShown++, _ => { }, () => { });
-            bool atCursor = cursor.BeginTake(CleanFacts());
+            bool atCursor = cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Fictional live words");
-            Check("cursor starts active without preview", atCursor && previewShown == 0 && cursor.IsComposingActive);
+            Check("cursor starts active with confirmed shown update and no preview",
+                atCursor && previewShown == 0 && cursor.IsComposingActive && cursor.ConfirmedShownUpdates == 1);
 
             var lease = new ClipboardLease();
             ClipboardLease.NextReady = lease;
@@ -97,7 +101,7 @@ internal static class LiveCursorPipelineChecks
                     timeline.IndexOf("clear-done") >= 0
                     && timeline.IndexOf("put") > timeline.IndexOf("clear-done")
                     && timeline.IndexOf("pasted") > timeline.IndexOf("put")
-                    && chan.Events.Any(e => e.StartsWith("clear:")));
+                    && chan.Events.Any(e => e.StartsWith("clear:10:")));
             } finally {
                 InsertionTarget.ClipboardStep = null;
             }
@@ -107,7 +111,7 @@ internal static class LiveCursorPipelineChecks
         {
             var chan = new FakeLiveChannel { AutoAckClear = false };
             using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { }, clearTimeoutMs: 60);
-            cursor.BeginTake(CleanFacts());
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Still open at caret");
 
             var lease = new ClipboardLease();
@@ -129,7 +133,7 @@ internal static class LiveCursorPipelineChecks
             int previewShown = 0;
             string previewWords = "";
             using var cursor = new LiveCursorSession(chan, () => previewShown++, w => previewWords = w, () => { });
-            bool atCursor = cursor.BeginTake(CleanFacts(hasFocus: false));
+            bool atCursor = cursor.BeginTake(CleanFacts(hasFocus: false), connectionId: 0);
             cursor.ApplyUpdate("Backup preview text");
             Check("no focus report falls back to preview with zero marks",
                 !atCursor && previewShown == 1 && previewWords == "Backup preview text" && chan.Events.Count == 0);
@@ -138,20 +142,38 @@ internal static class LiveCursorPipelineChecks
             Check("backup preview delivery does not block or refuse", !clear.RefuseComposing && !clear.Cleared);
         }
 
-        // 4. Hook-first clear (Rule L5): clears synchronously inside hook, opens preview, and subsequent updates go to preview
+        // 4. S3: Mark ACK without Ok|Composing counts as not shown -> Stopped, Clear, preview opens
+        {
+            var chan = new FakeLiveChannel { FailMarkAck = true };
+            int previewShown = 0;
+            string previewWords = "";
+            using var cursor = new LiveCursorSession(chan, () => previewShown++, w => previewWords = w, () => { });
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Refused composition");
+            Check("S3 failed Mark ACK stops cursor, counts 0 confirmed shown, sends Clear, opens preview",
+                cursor.ConfirmedShownUpdates == 0
+                && cursor.Phase == LiveCursorPhase.Stopped
+                && previewShown == 1
+                && previewWords == "Refused composition"
+                && chan.Events.Any(e => e.StartsWith("clear:10:")));
+            cursor.ApplyUpdate("Later words");
+            Check("S3 subsequent updates go to preview", previewWords == "Later words" && chan.Events.Count(e => e.StartsWith("mark:")) == 1);
+        }
+
+        // 5. Hook-first clear (Rule L5) + S4 unconfirmed hook clear re-checked at release
         {
             var chan = new FakeLiveChannel();
             int previewShown = 0;
             string previewWords = "";
             using var cursor = new LiveCursorSession(chan, () => previewShown++, w => previewWords = w, () => { });
-            cursor.BeginTake(CleanFacts());
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Words before click");
             Check("before hook input: composing at cursor, preview hidden", cursor.IsComposingActive && previewShown == 0);
 
             bool intercepted = cursor.OnPersonInputInHook(150);
             Check("hook-first clear sends Clear synchronously, stops cursor mode, opens preview with prior words",
                 intercepted
-                && chan.Events.Any(e => e.StartsWith("clear:"))
+                && chan.Events.Any(e => e.StartsWith("clear:10:"))
                 && cursor.Phase == LiveCursorPhase.Stopped
                 && !cursor.IsComposingActive
                 && previewShown == 1
@@ -160,13 +182,79 @@ internal static class LiveCursorPipelineChecks
             cursor.ApplyUpdate("Words after click");
             Check("subsequent updates go to backup preview, not cursor",
                 previewWords == "Words after click" && chan.Events.Count(e => e.StartsWith("mark:")) == 1);
+            var rel = await cursor.ClearBeforePasteAsync(CancellationToken.None);
+            Check("confirmed hook clear delivers cleanly at release", !rel.RefuseComposing && rel.Cleared);
+        }
+        {
+            var chan = new FakeLiveChannel { AutoAckClear = false };
+            using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { }, clearTimeoutMs: 50);
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Busy app words");
+            cursor.OnPersonInputInHook(40);
+            var rel = await cursor.ClearBeforePasteAsync(CancellationToken.None);
+            Check("S4 unconfirmed hook clear re-checked at release and refuses composing on timeout",
+                rel.RefuseComposing && chan.Events.Count(e => e.StartsWith("clear:10:")) == 2);
+        }
+        {
+            var chan = new FakeLiveChannel { AutoAckClear = false };
+            using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { }, clearTimeoutMs: 50);
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Busy focus words");
+            chan.EmitFocus(10, new TextServiceFocusReport(500, 100, TextServiceFocusFlags.CanCompose, 2, ContextId: 2));
+            chan.AutoAckClear = true;
+            chan.ClearLeftover = true;
+            var rel = await cursor.ClearBeforePasteAsync(CancellationToken.None);
+            Check("S4 unconfirmed focus clear re-checked at release delivers once when leftover reported",
+                !rel.RefuseComposing && rel.Leftover && chan.Events.Count(e => e.StartsWith("clear:10:")) == 2);
         }
 
-        // 5. Leftover flag: still delivers once and logs word-free `live: leftover=1`
+        // 6. S2: Per-connection isolation — second UI thread disconnecting does not kill active take
+        {
+            var chan = new FakeLiveChannel();
+            int previewShown = 0;
+            using var cursor = new LiveCursorSession(chan, () => previewShown++, _ => { }, () => { });
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Main thread words");
+            chan.EmitDisconnect(11);
+            Check("S2 sibling UI thread disconnect does not stop active take",
+                cursor.Phase == LiveCursorPhase.Showing && previewShown == 0 && cursor.IsComposingActive);
+            var rel = await cursor.ClearBeforePasteAsync(CancellationToken.None);
+            Check("S2 active connection clears and delivers cleanly after sibling disconnect",
+                !rel.RefuseComposing && rel.Cleared && chan.Events.Any(e => e.StartsWith("clear:10:")));
+        }
+
+        // 7. S6: Same-window field/context change stops live cursor, clears, and opens preview
+        {
+            var chan = new FakeLiveChannel();
+            int shown = 0; string text = "";
+            using var cursor = new LiveCursorSession(chan, () => shown++, w => text = w, () => { });
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("First field words");
+            chan.EmitFocus(10, new TextServiceFocusReport(500, 100, TextServiceFocusFlags.CanCompose, 2, ContextId: 2));
+            Check("S6 same-window ContextId change clears and opens backup preview",
+                cursor.Phase == LiveCursorPhase.Stopped && shown == 1 && text == "First field words"
+                && chan.Events.Any(e => e.StartsWith("clear:10:")));
+        }
+
+        // 8. S7: Size limit clears and switches to preview even after prior Mark was ACKed
+        {
+            var chan = new FakeLiveChannel();
+            int shown = 0; string text = "";
+            using var cursor = new LiveCursorSession(chan, () => shown++, w => text = w, () => { });
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Short acked words");
+            string big = new string('x', LiveCursorState.DefaultMaxBytes + 50);
+            cursor.ApplyUpdate(big);
+            Check("S7 update past DefaultMaxBytes clears and opens preview",
+                cursor.Phase == LiveCursorPhase.Stopped && shown == 1 && text == big
+                && chan.Events.Any(e => e.StartsWith("clear:10:")));
+        }
+
+        // 9. Leftover flag: still delivers once and logs word-free `live: leftover=1`
         {
             var chan = new FakeLiveChannel { ClearLeftover = true };
             using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { });
-            cursor.BeginTake(CleanFacts());
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Stubborn words");
             var logs = new List<string>();
             var lease = new ClipboardLease();
@@ -187,36 +275,36 @@ internal static class LiveCursorPipelineChecks
                 && !logs.Any(l => l.Contains("Stubborn") || l.Contains("Final")));
         }
 
-        // 6. Cancel clears open composition cleanly
+        // 10. Cancel clears open composition cleanly
         {
             var chan = new FakeLiveChannel();
             using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { });
-            cursor.BeginTake(CleanFacts());
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Canceled words");
             cursor.CancelTake(150);
             Check("cancel clears open composition and transitions to Stopped",
-                chan.Events.Any(e => e.StartsWith("clear:")) && cursor.Phase == LiveCursorPhase.Stopped);
+                chan.Events.Any(e => e.StartsWith("clear:10:")) && cursor.Phase == LiveCursorPhase.Stopped);
         }
 
-        // 7. Focus steal, stale terminated token, and helper disconnect
+        // 11. Focus steal, stale terminated token, and helper disconnect
         {
             var chan = new FakeLiveChannel();
             int shown = 0; string text = "";
             using var cursor = new LiveCursorSession(chan, () => shown++, w => text = w, () => { });
-            cursor.BeginTake(CleanFacts());
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Before steal");
-            chan.EmitFocus(999, new TextServiceFocusReport(900, 999, TextServiceFocusFlags.CanCompose, 1));
+            chan.EmitFocus(99, new TextServiceFocusReport(900, 999, TextServiceFocusFlags.CanCompose, 1, ContextId: 5));
             Check("focus steal clears and opens backup preview", cursor.Phase == LiveCursorPhase.Stopped && shown == 1 && text == "Before steal");
         }
         {
             var chan = new FakeLiveChannel();
             int shown = 0;
             using var cursor = new LiveCursorSession(chan, () => shown++, _ => { }, () => { });
-            cursor.BeginTake(CleanFacts());
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Before disconnect");
-            chan.EmitTerminated(100, new TextServiceTerminated(1UL, 1, TextServiceAckFlags.Cleared));
+            chan.EmitTerminated(10, new TextServiceTerminated(1UL, 1, TextServiceAckFlags.Cleared));
             Check("terminated with stale token ignored", cursor.Phase == LiveCursorPhase.Showing && shown == 0);
-            chan.EmitDisconnect(100);
+            chan.EmitDisconnect(10);
             Check("helper disconnect switches to backup preview", cursor.Phase == LiveCursorPhase.Stopped && shown == 1);
         }
 

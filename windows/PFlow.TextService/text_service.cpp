@@ -1,9 +1,11 @@
 #include "protocol.h"
 #include <olectl.h>
 #include <sddl.h>
+#include <new>
 #include <string.h>
 #include <string>
 #include <vector>
+#include <deque>
 
 static HINSTANCE g_hInst = nullptr;
 static LONG g_dllRefs = 0;
@@ -34,32 +36,110 @@ static std::wstring Utf8ToWide(const uint8_t* data, size_t len) {
     return w;
 }
 
-static std::wstring BuildUserPipeName() {
+static bool GetCurrentUserSidAndSession(std::wstring& sidOut, DWORD& sessionOut) {
     HANDLE tok = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return L"";
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
     DWORD needed = 0;
     GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
-    std::wstring result;
+    bool ok = false;
     if (needed > 0) {
         std::vector<uint8_t> buf(needed);
         if (GetTokenInformation(tok, TokenUser, buf.data(), needed, &needed)) {
             auto* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
             LPWSTR sidStr = nullptr;
             if (ConvertSidToStringSidW(tu->User.Sid, &sidStr) && sidStr) {
-                DWORD sessionId = 0;
-                ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
-                wchar_t sess[16];
-                wsprintfW(sess, L"%lu", (unsigned long)sessionId);
-                result = std::wstring(L"\\\\.\\pipe\\pflow-live-v1-") + sidStr + L"-" + sess;
+                sessionOut = 0;
+                ProcessIdToSessionId(GetCurrentProcessId(), &sessionOut);
+                sidOut = sidStr;
                 LocalFree(sidStr);
+                ok = true;
             }
         }
     }
     CloseHandle(tok);
-    return result;
+    return ok;
 }
 
-static bool OverlappedWriteAll(HANDLE h, const uint8_t* data, DWORD len, DWORD timeoutMs = 1000) {
+static bool GetTokenIntegrityRid(HANDLE tok, DWORD& ridOut) {
+    DWORD needed = 0;
+    GetTokenInformation(tok, TokenIntegrityLevel, nullptr, 0, &needed);
+    if (needed == 0) return false;
+    std::vector<uint8_t> buf(needed);
+    if (!GetTokenInformation(tok, TokenIntegrityLevel, buf.data(), needed, &needed)) return false;
+    auto* tml = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buf.data());
+    if (!tml || !tml->Label.Sid) return false;
+    PUCHAR count = GetSidSubAuthorityCount(tml->Label.Sid);
+    if (!count || *count == 0) return false;
+    ridOut = *GetSidSubAuthority(tml->Label.Sid, (DWORD)(*count - 1));
+    return true;
+}
+
+static bool ReadHklmHostExe(std::wstring& outPath) {
+    std::wstring subkey = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + CLSID_PFlowTextService_STR;
+    HKEY hk = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hk) != ERROR_SUCCESS) {
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, KEY_READ, &hk) != ERROR_SUCCESS) return false;
+    }
+    DWORD type = 0, bytes = 0;
+    bool ok = false;
+    if (RegQueryValueExW(hk, PFLOW_HOST_EXE_VALUE, nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS
+        && type == REG_SZ && bytes >= sizeof(wchar_t) && bytes <= 4096) {
+        std::wstring buf(bytes / sizeof(wchar_t), L'\0');
+        if (RegQueryValueExW(hk, PFLOW_HOST_EXE_VALUE, nullptr, &type, reinterpret_cast<LPBYTE>(&buf[0]), &bytes) == ERROR_SUCCESS) {
+            size_t nul = buf.find(L'\0');
+            if (nul != std::wstring::npos) buf.resize(nul);
+            if (!buf.empty()) { outPath = std::move(buf); ok = true; }
+        }
+    }
+    RegCloseKey(hk);
+    return ok;
+}
+
+static bool VerifyServerPipe(HANDLE h) {
+    ULONG serverPid = 0;
+    if (!GetNamedPipeServerProcessId(h, &serverPid) || serverPid == 0) return false;
+
+    DWORD mySess = 0, srvSess = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &mySess)) return false;
+    if (!ProcessIdToSessionId(serverPid, &srvSess) || srvSess != mySess) return false;
+
+    HANDLE srvProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, serverPid);
+    if (!srvProc) return false;
+
+    bool ok = false;
+    HANDLE myTok = nullptr, srvTok = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &myTok)
+        && OpenProcessToken(srvProc, TOKEN_QUERY, &srvTok)) {
+        DWORD myNeed = 0, srvNeed = 0;
+        GetTokenInformation(myTok, TokenUser, nullptr, 0, &myNeed);
+        GetTokenInformation(srvTok, TokenUser, nullptr, 0, &srvNeed);
+        DWORD myIl = 0, srvIl = 0;
+        if (myNeed > 0 && srvNeed > 0 && GetTokenIntegrityRid(myTok, myIl) && GetTokenIntegrityRid(srvTok, srvIl) && myIl == srvIl) {
+            std::vector<uint8_t> myBuf(myNeed), srvBuf(srvNeed);
+            if (GetTokenInformation(myTok, TokenUser, myBuf.data(), myNeed, &myNeed)
+                && GetTokenInformation(srvTok, TokenUser, srvBuf.data(), srvNeed, &srvNeed)) {
+                auto* myU = reinterpret_cast<TOKEN_USER*>(myBuf.data());
+                auto* srvU = reinterpret_cast<TOKEN_USER*>(srvBuf.data());
+                if (EqualSid(myU->User.Sid, srvU->User.Sid)) {
+                    std::wstring expectedExe;
+                    wchar_t actualExe[1024] = {};
+                    DWORD cap = (DWORD)(sizeof(actualExe) / sizeof(actualExe[0]));
+                    if (ReadHklmHostExe(expectedExe)
+                        && QueryFullProcessImageNameW(srvProc, 0, actualExe, &cap)
+                        && _wcsicmp(actualExe, expectedExe.c_str()) == 0) {
+                        ok = true;
+                    }
+                }
+            }
+        }
+    }
+    if (srvTok) CloseHandle(srvTok);
+    if (myTok) CloseHandle(myTok);
+    CloseHandle(srvProc);
+    return ok;
+}
+
+static bool OverlappedWriteAll(HANDLE h, const uint8_t* data, DWORD len, HANDLE stopEv, DWORD timeoutMs = 400) {
     DWORD off = 0;
     while (off < len) {
         OVERLAPPED ov = {};
@@ -68,10 +148,13 @@ static bool OverlappedWriteAll(HANDLE h, const uint8_t* data, DWORD len, DWORD t
         DWORD written = 0;
         BOOL ok = WriteFile(h, data + off, len - off, &written, &ov);
         if (!ok && GetLastError() == ERROR_IO_PENDING) {
-            if (WaitForSingleObject(ov.hEvent, timeoutMs) == WAIT_OBJECT_0) {
+            HANDLE hs[2] = { ov.hEvent, stopEv };
+            DWORD w = WaitForMultipleObjects(stopEv ? 2 : 1, hs, FALSE, timeoutMs);
+            if (w == WAIT_OBJECT_0) {
                 ok = GetOverlappedResult(h, &ov, &written, FALSE);
             } else {
                 CancelIoEx(h, &ov);
+                GetOverlappedResult(h, &ov, &written, TRUE);
                 ok = FALSE;
             }
         }
@@ -82,30 +165,10 @@ static bool OverlappedWriteAll(HANDLE h, const uint8_t* data, DWORD len, DWORD t
     return true;
 }
 
-static bool OverlappedReadExact(HANDLE h, uint8_t* dst, DWORD len, HANDLE stopEv) {
-    DWORD off = 0;
-    while (off < len) {
-        OVERLAPPED ov = {};
-        ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!ov.hEvent) return false;
-        DWORD rd = 0;
-        BOOL ok = ReadFile(h, dst + off, len - off, &rd, &ov);
-        if (!ok && GetLastError() == ERROR_IO_PENDING) {
-            HANDLE hs[2] = { ov.hEvent, stopEv };
-            DWORD w = WaitForMultipleObjects(stopEv ? 2 : 1, hs, FALSE, INFINITE);
-            if (w == WAIT_OBJECT_0) {
-                ok = GetOverlappedResult(h, &ov, &rd, FALSE);
-            } else {
-                CancelIoEx(h, &ov);
-                ok = FALSE;
-            }
-        }
-        CloseHandle(ov.hEvent);
-        if (!ok || rd == 0) return false;
-        off += rd;
-    }
-    return true;
-}
+struct OutFrame {
+    uint8_t data[40];
+    uint32_t len;
+};
 
 // Display attribute: dotted underline for composing text.
 
@@ -178,7 +241,8 @@ public:
     }
     STDMETHODIMP Clone(IEnumTfDisplayAttributeInfo** ppEnum) override {
         if (!ppEnum) return E_INVALIDARG;
-        auto* c = new PFlowEnumDisplayAttr();
+        auto* c = new (std::nothrow) PFlowEnumDisplayAttr();
+        if (!c) { *ppEnum = nullptr; return E_OUTOFMEMORY; }
         c->_idx = _idx;
         *ppEnum = c;
         return S_OK;
@@ -186,7 +250,9 @@ public:
     STDMETHODIMP Next(ULONG ulCount, ITfDisplayAttributeInfo** rgInfo, ULONG* pcFetched) override {
         ULONG fetched = 0;
         while (fetched < ulCount && _idx == 0) {
-            rgInfo[fetched++] = new PFlowDisplayAttrInfo();
+            auto* info = new (std::nothrow) PFlowDisplayAttrInfo();
+            if (!info) { if (pcFetched) *pcFetched = fetched; return E_OUTOFMEMORY; }
+            rgInfo[fetched++] = info;
             _idx++;
         }
         if (pcFetched) *pcFetched = fetched;
@@ -218,11 +284,17 @@ public:
     uint64_t _activeToken = 0;
     uint32_t _lastSeq = 0;
     bool _lastTermLeftover = false;
+    uint32_t _nextContextId = 1;
+    struct CtxEntry { ITfContext* ctx; uint32_t id; };
+    CtxEntry _ctxRing[32] = {};
+    uint32_t _ctxRingPos = 0;
 
     HWND _msgWnd = nullptr;
     HANDLE _pipeThread = nullptr;
     HANDLE _stopEvent = nullptr;
+    HANDLE _outEvent = nullptr;
     HANDLE _pipe = INVALID_HANDLE_VALUE;
+    std::deque<OutFrame> _outQueue;
     CRITICAL_SECTION _cs;
     DWORD _pid = 0;
 
@@ -238,6 +310,18 @@ public:
     uint64_t _pendingClearToken = 0;
     uint32_t _pendingClearSeq = 0;
 
+    uint32_t ContextIdFor(ITfContext* ctx) {
+        if (!ctx) return 0;
+        for (int i = 0; i < 32; i++) {
+            if (_ctxRing[i].ctx == ctx && _ctxRing[i].id != 0) return _ctxRing[i].id;
+        }
+        uint32_t id = _nextContextId++;
+        if (_nextContextId == 0) _nextContextId = 1;
+        _ctxRing[_ctxRingPos] = { ctx, id };
+        _ctxRingPos = (_ctxRingPos + 1) & 31u;
+        return id;
+    }
+
     PFlowTextService() {
         InterlockedIncrement(&g_dllRefs);
         InitializeCriticalSection(&_cs);
@@ -252,25 +336,28 @@ public:
     void SendFrame(uint16_t type, const uint8_t* payload, uint32_t payloadLen) {
         uint32_t bodyLen = 4 + payloadLen;
         if (bodyLen > PFLOW_TS_MAX_FRAME) return;
-        uint8_t buf[64];
-        if (4 + bodyLen > sizeof(buf)) return; // All TIP->pFlow frames are <= 28 bytes (never text)
-        WriteU32(buf, bodyLen);
-        WriteU16(buf + 4, PFLOW_TS_PROTO_VERSION);
-        WriteU16(buf + 6, type);
-        if (payloadLen > 0) memcpy(buf + 8, payload, payloadLen);
+        OutFrame frame = {};
+        if (4 + bodyLen > sizeof(frame.data)) return;
+        WriteU32(frame.data, bodyLen);
+        WriteU16(frame.data + 4, PFLOW_TS_PROTO_VERSION);
+        WriteU16(frame.data + 6, type);
+        if (payloadLen > 0) memcpy(frame.data + 8, payload, payloadLen);
+        frame.len = 4 + bodyLen;
         EnterCriticalSection(&_cs);
-        HANDLE p = _pipe;
-        if (p != INVALID_HANDLE_VALUE) {
-            OverlappedWriteAll(p, buf, 4 + bodyLen, 400);
+        if (_pipe != INVALID_HANDLE_VALUE) {
+            if (_outQueue.size() >= 32) _outQueue.pop_front();
+            _outQueue.push_back(frame);
+            if (_outEvent) SetEvent(_outEvent);
         }
         LeaveCriticalSection(&_cs);
     }
 
-    void SendFocus(HWND hwnd, uint32_t flags) {
-        uint8_t p[16];
+    void SendFocus(HWND hwnd, uint32_t flags, uint32_t contextId) {
+        uint8_t p[20];
         WriteU64(p, (uint64_t)(uintptr_t)hwnd);
         WriteU32(p + 8, _pid);
         WriteU32(p + 12, flags);
+        WriteU32(p + 16, contextId);
         SendFrame(MSG_FOCUS, p, sizeof(p));
     }
 
@@ -320,14 +407,14 @@ public:
     // ITfDisplayAttributeProvider
     STDMETHODIMP EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo** ppEnum) override {
         if (!ppEnum) return E_INVALIDARG;
-        *ppEnum = new PFlowEnumDisplayAttr();
-        return S_OK;
+        *ppEnum = new (std::nothrow) PFlowEnumDisplayAttr();
+        return *ppEnum ? S_OK : E_OUTOFMEMORY;
     }
     STDMETHODIMP GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo** ppInfo) override {
         if (!ppInfo) return E_INVALIDARG;
         if (IsEqualGUID(guid, GUID_PFlowComposingAttr)) {
-            *ppInfo = new PFlowDisplayAttrInfo();
-            return S_OK;
+            *ppInfo = new (std::nothrow) PFlowDisplayAttrInfo();
+            return *ppInfo ? S_OK : E_OUTOFMEMORY;
         }
         *ppInfo = nullptr;
         return E_INVALIDARG;
@@ -437,13 +524,19 @@ public:
         }
         // New take token or context switch: clear any stale composition first
         if (token != _activeToken) {
-            if (_comp) ClearExistingComposition(ec, ctx, nullptr);
+            if (_comp && _compCtx == ctx) ClearExistingComposition(ec, ctx, nullptr);
+            else if (_comp && _compCtx != ctx) {
+                ScheduleClearOnContext(_compCtx);
+                SendAck(token, seq, 0, 0);
+                return;
+            }
             _activeToken = token;
             _lastSeq = 0;
             _lastTermLeftover = false;
         } else if (_comp && _compCtx != ctx) {
-            _comp->Release(); _comp = nullptr;
-            if (_compCtx) { _compCtx->Release(); _compCtx = nullptr; }
+            ScheduleClearOnContext(_compCtx);
+            SendAck(token, seq, 0, 0);
+            return;
         }
         _lastSeq = seq;
 
@@ -512,15 +605,27 @@ public:
         bool leftover = false;
         if (_comp) {
             ClearExistingComposition(ec, ctx, &leftover);
-        } else if (token == _activeToken) {
+        } else if (token == _activeToken && token != 0) {
             leftover = _lastTermLeftover;
         }
         if (token == _activeToken || token == 0) {
             _lastTermLeftover = false;
-            if (seq > _lastSeq) _lastSeq = seq;
+            if (token == 0) { _activeToken = 0; _lastSeq = 0; }
+            else if (seq > _lastSeq) _lastSeq = seq;
         }
-        uint32_t flags = ACK_OK | ACK_CLEARED | (leftover ? ACK_LEFTOVER : 0);
-        SendAck(token, seq, flags, 0);
+        if (token != 0) {
+            uint32_t flags = ACK_OK | ACK_CLEARED | (leftover ? ACK_LEFTOVER : 0);
+            SendAck(token, seq, flags, 0);
+        }
+    }
+
+    void ScheduleClearOnContext(ITfContext* ctx) {
+        if (!ctx || !_comp) return;
+        auto* es = new (std::nothrow) EditSession(this, ctx, EditOp::Clear, 0, 0, L"");
+        if (!es) return;
+        HRESULT hrSession = E_FAIL;
+        ctx->RequestEditSession(_tid, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrSession);
+        es->Release();
     }
 
     static bool ReadCompartmentDword(IUnknown* unk, REFGUID guid, DWORD* outVal) {
@@ -628,30 +733,31 @@ public:
         if (hasSel) flags |= FOCUS_HAS_SEL;
         if (otherComp) flags |= FOCUS_OTHER_COMP;
         if (ctx && !readonly && !emptyCtx && !isPassword) flags |= FOCUS_CAN_COMPOSE;
-        SendFocus(root ? root : hwnd, flags);
+        SendFocus(root ? root : hwnd, flags, ContextIdFor(ctx));
     }
 
     void ReportFocusForDoc(ITfDocumentMgr* pdim) {
         if (!pdim) {
-            SendFocus(GetForegroundWindow(), 0);
+            SendFocus(GetForegroundWindow(), 0, 0);
             return;
         }
         ITfContext* ctx = nullptr;
         if (FAILED(pdim->GetTop(&ctx)) || !ctx) {
-            SendFocus(GetForegroundWindow(), FOCUS_HAS_DOC);
+            SendFocus(GetForegroundWindow(), FOCUS_HAS_DOC, 0);
             return;
         }
-        auto* es = new EditSession(this, ctx, EditOp::QueryFocus, 0, 0, L"");
+        auto* es = new (std::nothrow) EditSession(this, ctx, EditOp::QueryFocus, 0, 0, L"");
+        if (!es) { ctx->Release(); return; }
         HRESULT hrSession = E_FAIL;
         HRESULT hr = ctx->RequestEditSession(_tid, es, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hrSession);
         if (FAILED(hr)) {
-            SendFocus(GetForegroundWindow(), FOCUS_HAS_DOC | FOCUS_HAS_CTX);
+            SendFocus(GetForegroundWindow(), FOCUS_HAS_DOC | FOCUS_HAS_CTX, ContextIdFor(ctx));
         }
         es->Release();
         ctx->Release();
     }
 
-    void OnUiMessage(UINT msg) {
+    void OnUiMessage(UINT msg, LPARAM lp) {
         if (!_tm) return;
         ITfDocumentMgr* pdim = nullptr;
         _tm->GetFocus(&pdim);
@@ -682,7 +788,8 @@ public:
             if (pdim) pdim->Release();
             if (!ctx) { SendAck(token, seq, 0, 0); return; }
 
-            auto* es = new EditSession(this, ctx, EditOp::Mark, token, seq, std::move(text));
+            auto* es = new (std::nothrow) EditSession(this, ctx, EditOp::Mark, token, seq, std::move(text));
+            if (!es) { SendAck(token, seq, 0, 0); ctx->Release(); return; }
             HRESULT hrSession = E_FAIL;
             if (FAILED(ctx->RequestEditSession(_tid, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrSession))) {
                 SendAck(token, seq, 0, 0);
@@ -693,15 +800,24 @@ public:
         }
 
         if (msg == WM_PFLOW_CLEAR) {
-            uint64_t token = 0; uint32_t seq = 0; bool run = false;
-            EnterCriticalSection(&_cs);
-            if (_hasPendingClear) {
+            bool forceClear = (lp == 1);
+            uint64_t token = 0; uint32_t seq = 0; bool run = forceClear;
+            if (!forceClear) {
+                EnterCriticalSection(&_cs);
+                if (_hasPendingClear) {
+                    _hasPendingClear = false;
+                    token = _pendingClearToken;
+                    seq = _pendingClearSeq;
+                    run = true;
+                }
+                LeaveCriticalSection(&_cs);
+            } else {
+                EnterCriticalSection(&_cs);
+                _hasPendingMark = false;
+                _pendingMarkText.clear();
                 _hasPendingClear = false;
-                token = _pendingClearToken;
-                seq = _pendingClearSeq;
-                run = true;
+                LeaveCriticalSection(&_cs);
             }
-            LeaveCriticalSection(&_cs);
             if (!run) { if (pdim) pdim->Release(); return; }
 
             ITfContext* ctx = nullptr;
@@ -710,18 +826,23 @@ public:
             if (pdim) pdim->Release();
 
             if (!_comp) {
-                uint32_t flags = ACK_OK | ACK_CLEARED | ((token == _activeToken && _lastTermLeftover) ? ACK_LEFTOVER : 0);
-                if (token == _activeToken || token == 0) _lastTermLeftover = false;
-                SendAck(token, seq, flags, 0);
+                if (!forceClear) {
+                    uint32_t flags = ACK_OK | ACK_CLEARED | ((token == _activeToken && _lastTermLeftover) ? ACK_LEFTOVER : 0);
+                    if (token == _activeToken || token == 0) _lastTermLeftover = false;
+                    SendAck(token, seq, flags, 0);
+                } else {
+                    _activeToken = 0; _lastSeq = 0; _lastTermLeftover = false;
+                }
                 if (ctx) ctx->Release();
                 return;
             }
-            if (!ctx) { SendAck(token, seq, 0, 0); return; }
+            if (!ctx) { if (!forceClear) SendAck(token, seq, 0, 0); return; }
 
-            auto* es = new EditSession(this, ctx, EditOp::Clear, token, seq, L"");
+            auto* es = new (std::nothrow) EditSession(this, ctx, EditOp::Clear, forceClear ? 0 : token, forceClear ? 0 : seq, L"");
+            if (!es) { if (!forceClear) SendAck(token, seq, 0, 0); ctx->Release(); return; }
             HRESULT hrSession = E_FAIL;
             if (FAILED(ctx->RequestEditSession(_tid, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrSession))) {
-                SendAck(token, seq, 0, 0);
+                if (!forceClear) SendAck(token, seq, 0, 0);
             }
             es->Release();
             ctx->Release();
@@ -736,7 +857,7 @@ public:
         }
         auto* self = reinterpret_cast<PFlowTextService*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (self && (msg == WM_PFLOW_MARK || msg == WM_PFLOW_CLEAR || msg == WM_PFLOW_QUERY)) {
-            self->OnUiMessage(msg);
+            self->OnUiMessage(msg, lp);
             return 0;
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -784,43 +905,138 @@ public:
         }
     }
 
+    bool DrainOutQueue(HANDLE h) {
+        while (true) {
+            OutFrame frame = {};
+            EnterCriticalSection(&_cs);
+            if (_outQueue.empty()) {
+                if (_outEvent) ResetEvent(_outEvent);
+                LeaveCriticalSection(&_cs);
+                return true;
+            }
+            frame = _outQueue.front();
+            _outQueue.pop_front();
+            LeaveCriticalSection(&_cs);
+            if (!OverlappedWriteAll(h, frame.data, frame.len, _stopEvent, 400)) return false;
+        }
+    }
+
+    bool ReadExactAndDrain(HANDLE h, uint8_t* dst, DWORD len, HANDLE readEv) {
+        DWORD off = 0;
+        while (off < len) {
+            if (!DrainOutQueue(h)) return false;
+            ResetEvent(readEv);
+            OVERLAPPED ov = {};
+            ov.hEvent = readEv;
+            DWORD rd = 0;
+            BOOL ok = ReadFile(h, dst + off, len - off, &rd, &ov);
+            if (!ok) {
+                if (GetLastError() != ERROR_IO_PENDING) return false;
+                while (true) {
+                    HANDLE hs[3] = { readEv, _stopEvent, _outEvent };
+                    DWORD w = WaitForMultipleObjects(_outEvent ? 3 : 2, hs, FALSE, INFINITE);
+                    if (w == WAIT_OBJECT_0) {
+                        ok = GetOverlappedResult(h, &ov, &rd, FALSE);
+                        break;
+                    }
+                    if (w == WAIT_OBJECT_0 + 2) {
+                        if (!DrainOutQueue(h)) {
+                            CancelIoEx(h, &ov);
+                            GetOverlappedResult(h, &ov, &rd, TRUE);
+                            return false;
+                        }
+                        continue;
+                    }
+                    CancelIoEx(h, &ov);
+                    GetOverlappedResult(h, &ov, &rd, TRUE);
+                    return false;
+                }
+            }
+            if (!ok || rd == 0) return false;
+            off += rd;
+        }
+        return true;
+    }
+
     static DWORD WINAPI PipeThreadProc(LPVOID param) {
         auto* self = static_cast<PFlowTextService*>(param);
-        std::wstring pipeName = BuildUserPipeName();
-        if (pipeName.empty()) return 0;
+        std::wstring sidStr;
+        DWORD sessionId = 0;
+        if (!GetCurrentUserSidAndSession(sidStr, sessionId)) return 0;
+        wchar_t sess[16];
+        wsprintfW(sess, L"%lu", (unsigned long)sessionId);
+        std::wstring pipeName = std::wstring(L"\\\\.\\pipe\\pflow-live-v1-") + sidStr + L"-" + sess;
+        std::wstring wakeName = std::wstring(L"Local\\pflow-live-wake-v1-") + sidStr + L"-" + sess;
+
+        HANDLE wakeEv = CreateEventW(nullptr, TRUE, FALSE, wakeName.c_str());
+        if (!wakeEv && GetLastError() == ERROR_ACCESS_DENIED) return 0;
+
+        HANDLE readEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!readEv) { if (wakeEv) CloseHandle(wakeEv); return 0; }
 
         std::vector<uint8_t> body;
         while (WaitForSingleObject(self->_stopEvent, 0) != WAIT_OBJECT_0) {
-            HANDLE h = CreateFileW(pipeName.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                                   OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+            if (wakeEv) {
+                HANDLE ws[2] = { self->_stopEvent, wakeEv };
+                if (WaitForMultipleObjects(2, ws, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) break;
+            }
+            HANDLE h = CreateFileW(
+                pipeName.c_str(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                nullptr,
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                nullptr);
             if (h == INVALID_HANDLE_VALUE) {
                 DWORD err = GetLastError();
-                // Access denied (strict AppContainer): back off quietly; preview handles it.
-                WaitForSingleObject(self->_stopEvent, err == ERROR_ACCESS_DENIED ? 15000 : 1000);
+                if (err == ERROR_ACCESS_DENIED) {
+                    WaitForSingleObject(self->_stopEvent, 30000);
+                } else {
+                    WaitForSingleObject(self->_stopEvent, 500);
+                }
                 continue;
             }
+            if (!VerifyServerPipe(h)) {
+                CloseHandle(h);
+                WaitForSingleObject(self->_stopEvent, 30000);
+                continue;
+            }
+
             EnterCriticalSection(&self->_cs);
             self->_pipe = h;
+            self->_outQueue.clear();
+            if (self->_outEvent) ResetEvent(self->_outEvent);
             LeaveCriticalSection(&self->_cs);
 
             if (self->_msgWnd) PostMessageW(self->_msgWnd, WM_PFLOW_QUERY, 0, 0);
 
             uint8_t lenBuf[4];
             while (WaitForSingleObject(self->_stopEvent, 0) != WAIT_OBJECT_0) {
-                if (!OverlappedReadExact(h, lenBuf, 4, self->_stopEvent)) break;
+                if (!self->ReadExactAndDrain(h, lenBuf, 4, readEv)) break;
                 uint32_t bodyLen = ReadU32(lenBuf);
                 if (bodyLen < 4 || bodyLen > PFLOW_TS_MAX_FRAME) break;
                 body.resize(bodyLen);
-                if (!OverlappedReadExact(h, body.data(), bodyLen, self->_stopEvent)) break;
+                if (!self->ReadExactAndDrain(h, body.data(), bodyLen, readEv)) break;
                 self->HandleFrame(body.data(), bodyLen);
             }
 
             EnterCriticalSection(&self->_cs);
             if (self->_pipe == h) self->_pipe = INVALID_HANDLE_VALUE;
+            self->_outQueue.clear();
+            if (self->_outEvent) ResetEvent(self->_outEvent);
             LeaveCriticalSection(&self->_cs);
             CloseHandle(h);
-            WaitForSingleObject(self->_stopEvent, 500);
+
+            // Clear any open composition if pFlow died or disconnected mid-take.
+            if (self->_msgWnd && WaitForSingleObject(self->_stopEvent, 0) != WAIT_OBJECT_0) {
+                PostMessageW(self->_msgWnd, WM_PFLOW_CLEAR, 0, 1);
+            }
+            WaitForSingleObject(self->_stopEvent, 250);
         }
+
+        CloseHandle(readEv);
+        if (wakeEv) CloseHandle(wakeEv);
         return 0;
     }
 
@@ -855,6 +1071,7 @@ public:
         _msgWnd = CreateWindowExW(0, L"PFlowTextServiceMsgWnd", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, g_hInst, this);
 
         _stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        _outEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         _pipeThread = CreateThread(nullptr, 0, PipeThreadProc, this, 0, nullptr);
         return S_OK;
     }
@@ -864,17 +1081,19 @@ public:
         EnterCriticalSection(&_cs);
         if (_pipe != INVALID_HANDLE_VALUE) {
             CancelIoEx(_pipe, nullptr);
-            CloseHandle(_pipe);
-            _pipe = INVALID_HANDLE_VALUE;
         }
         LeaveCriticalSection(&_cs);
         if (_pipeThread) {
-            WaitForSingleObject(_pipeThread, 1000);
+            WaitForSingleObject(_pipeThread, 2000);
             CloseHandle(_pipeThread);
             _pipeThread = nullptr;
         }
+        if (_outEvent) { CloseHandle(_outEvent); _outEvent = nullptr; }
         if (_stopEvent) { CloseHandle(_stopEvent); _stopEvent = nullptr; }
         if (_msgWnd) { DestroyWindow(_msgWnd); _msgWnd = nullptr; }
+        if (_comp && _compCtx) {
+            ScheduleClearOnContext(_compCtx);
+        }
         if (_comp) { _comp->Release(); _comp = nullptr; }
         if (_compCtx) { _compCtx->Release(); _compCtx = nullptr; }
         if (_tm) {
@@ -900,6 +1119,12 @@ public:
     STDMETHODIMP OnInitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
     STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
     STDMETHODIMP OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr*) override {
+        ITfContext* newCtx = nullptr;
+        if (pdimFocus) pdimFocus->GetTop(&newCtx);
+        if (_comp && _compCtx && _compCtx != newCtx) {
+            ScheduleClearOnContext(_compCtx);
+        }
+        if (newCtx) newCtx->Release();
         ReportFocusForDoc(pdimFocus);
         return S_OK;
     }
@@ -955,7 +1180,8 @@ public:
     }
     STDMETHODIMP CreateInstance(IUnknown* pUnkOuter, REFIID riid, void** ppv) override {
         if (pUnkOuter) return CLASS_E_NOAGGREGATION;
-        auto* tip = new PFlowTextService();
+        auto* tip = new (std::nothrow) PFlowTextService();
+        if (!tip) return E_OUTOFMEMORY;
         HRESULT hr = tip->QueryInterface(riid, ppv);
         tip->Release();
         return hr;
@@ -1004,7 +1230,8 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID) {
 
 STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID* ppv) {
     if (!IsEqualCLSID(rclsid, CLSID_PFlowTextService)) return CLASS_E_CLASSNOTAVAILABLE;
-    auto* f = new PFlowClassFactory();
+    auto* f = new (std::nothrow) PFlowClassFactory();
+    if (!f) return E_OUTOFMEMORY;
     HRESULT hr = f->QueryInterface(riid, ppv);
     f->Release();
     return hr;
