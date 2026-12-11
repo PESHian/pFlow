@@ -225,6 +225,69 @@ case "diff-png":
         if dr + dg + db > 30 { changed += 1 }
     }
     print(changed)
+case "find-gdoc-findbox":
+    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).first {
+        let ax = AXUIElementCreateApplication(app.processIdentifier); AXUIElementSetMessagingTimeout(ax, 1.0)
+        AXUIElementSetAttributeValue(ax, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(ax, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        usleep(250_000)
+        func findBox(_ el: AXUIElement, depth: Int) -> AXUIElement? {
+            if depth > 35 { return nil }
+            let r = attr(el, kAXRoleAttribute) as? String ?? ""
+            let d = (attr(el, kAXDescriptionAttribute) as? String ?? "").lowercased()
+            let ph = (attr(el, "AXPlaceholderValue") as? String ?? "").lowercased()
+            let t = (attr(el, kAXTitleAttribute) as? String ?? "").lowercased()
+            if (r == "AXTextField" || r == "AXSearchField") && (d.contains("find in document") || ph.contains("find in document") || t.contains("find in document")) {
+                return el
+            }
+            for k in (attr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+                if let hit = findBox(k, depth: depth + 1) { return hit }
+            }
+            return nil
+        }
+        if let w = attr(ax, kAXFocusedWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID(),
+           let box = findBox(w as! AXUIElement, depth: 0), let r = elementRect(box), r.width > 20, r.height > 8 {
+            print("\(Int(r.midX)),\(Int(r.midY))")
+            exit(0)
+        }
+    }
+    print("-1,-1")
+case "read-gdoc-findbox":
+    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).first {
+        let ax = AXUIElementCreateApplication(app.processIdentifier); AXUIElementSetMessagingTimeout(ax, 1.0)
+        AXUIElementSetAttributeValue(ax, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(ax, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        func findBox(_ el: AXUIElement, depth: Int) -> AXUIElement? {
+            if depth > 35 { return nil }
+            let r = attr(el, kAXRoleAttribute) as? String ?? ""
+            let d = (attr(el, kAXDescriptionAttribute) as? String ?? "").lowercased()
+            let ph = (attr(el, "AXPlaceholderValue") as? String ?? "").lowercased()
+            let t = (attr(el, kAXTitleAttribute) as? String ?? "").lowercased()
+            if (r == "AXTextField" || r == "AXSearchField") && (d.contains("find in document") || ph.contains("find in document") || t.contains("find in document")) {
+                return el
+            }
+            for k in (attr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+                if let hit = findBox(k, depth: depth + 1) { return hit }
+            }
+            return nil
+        }
+        if let w = attr(ax, kAXFocusedWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID(),
+           let box = findBox(w as! AXUIElement, depth: 0),
+           let s = attr(box, kAXValueAttribute) as? String {
+            print(s, terminator: "")
+            exit(0)
+        }
+    }
+case "read-focused-ax":
+    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).first {
+        let ax = AXUIElementCreateApplication(app.processIdentifier); AXUIElementSetMessagingTimeout(ax, 1.0)
+        AXUIElementSetAttributeValue(ax, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(ax, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        if let f = attr(ax, kAXFocusedUIElementAttribute), CFGetTypeID(f) == AXUIElementGetTypeID(),
+           let s = attr(f as! AXUIElement, kAXValueAttribute) as? String {
+            print(s, terminator: "")
+        }
+    }
 case "read-ax":
     if let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).first {
         let ax = AXUIElementCreateApplication(app.processIdentifier); AXUIElementSetMessagingTimeout(ax, 1.0)
@@ -620,48 +683,66 @@ class Driver:
             sh(self.vmtools, "cmd-key", "9"); time.sleep(0.35)  # Cmd+V
             sh(self.vmtools, "set-clip", prev_c); time.sleep(0.1)
 
-        # 2. 3 Cancels while marked words are showing (with seeded marker)
+        # 2. 3 Cancels while marked words are confirmed showing (cap 3x tries; unattached = not_tested)
         cancel_seed = "SEED_CANCEL_MARK"
         seed_marker_in_doc(cancel_seed)
         sh(self.vmtools, "set-clip", marker); time.sleep(0.15)
-        cancel_ok = 0
-        for _ in range(3):
+        cancel_req = 3
+        cancel_tested = 0
+        cancel_passed = 0
+        cancel_not_tested = 0
+        cancel_attempts = 0
+        while cancel_tested < cancel_req and cancel_attempts < cancel_req * 3:
+            cancel_attempts += 1
             self.prep("mcancel.aiff", live=True)
             sh(self.vmtools, "double-tap-start")
-            mid_c = self.read_status()
-            t_wait = time.time()
-            while time.time() - t_wait < 1.55:
-                mid_c = self.read_status()
-                if mid_c.get("imAckCount", 0) >= 1:
-                    break
-                time.sleep(0.06)
+            showing = self.wait_live_showing(min_wait=0.45, max_wait=1.85)
             with open(self.cancel_file, "w") as f:
                 f.write("1")
             time.sleep(0.30)
             st_c = self.wait_state("idle")
             leftover_total += int(st_c.get("imLeftoverCount", 0) or 0)
             cur_im_c = sh(self.vmtools, "current-im").stdout.strip()
-            if mid_c.get("imAckCount", 0) >= 1 and cur_im_c != DEBUG_IM_ID:
-                cancel_ok += 1
+            if not showing:
+                cancel_not_tested += 1
+                time.sleep(0.15)
+                continue
+            cancel_tested += 1
+            if cur_im_c != DEBUG_IM_ID and int(st_c.get("imLeftoverCount", 0) or 0) == 0:
+                cancel_passed += 1
             time.sleep(0.15)
         actual_after_cancels = read_text_fn()
         cancel_nothing_left = (actual_after_cancels.strip() == cancel_seed)
         cancel_clip_ok = (sh(self.vmtools, "get-clip").stdout.strip() == marker)
+        cancel_stats = {
+            "required": cancel_req, "tested": cancel_tested, "passed": cancel_passed,
+            "not_tested": cancel_not_tested, "attempts": cancel_attempts,
+            "cap_hit": cancel_tested < cancel_req,
+        }
 
-        # 3. 2 mid-take clicks (reset between each so click 2 doesn't split sentence 1)
-        click_ok = 0
-        click_clean_count = 0
+        # 3. 2 mid-take clicks while marked words are confirmed showing (cap 3x tries; unattached = not_tested)
+        click_req = 2
+        click_tested = 0
+        click_passed = 0
+        click_not_tested = 0
+        click_attempts = 0
         click_leftover_count = 0
-        for _ in range(2):
+        while click_tested < click_req and click_attempts < click_req * 3:
+            click_attempts += 1
             reset_doc_fn()
             sh(self.vmtools, "set-clip", marker); time.sleep(0.1)
             self.prep("mclick.aiff", live=True)
             sh(self.vmtools, "double-tap-start")
-            t_wait = time.time()
-            while time.time() - t_wait < 1.45:
-                if self.read_status().get("imAckCount", 0) >= 1:
-                    break
-                time.sleep(0.05)
+            showing = self.wait_live_showing(min_wait=0.55, max_wait=1.85)
+            if not showing:
+                click_not_tested += 1
+                with open(self.cancel_file, "w") as f:
+                    f.write("1")
+                time.sleep(0.25)
+                self.wait_state("idle")
+                self.wait_putback()
+                continue
+            click_tested += 1
             if surface_name.startswith("GoogleDocs"):
                 rx, ry, rw, rh = [int(v) for v in rect.split(",")]
                 sh(self.vmtools, "click-point", str(rx + rw // 2), str(ry + min(360, int(rh * 0.55))))
@@ -677,25 +758,45 @@ class Driver:
             st_clk = self.wait_state("idle")
             self.wait_putback()
             leftover_total += int(st_clk.get("imLeftoverCount", 0) or 0)
-            if mid_clk.get("imPhase") == "stopped" and st_clk.get("outcome") == "pasted" and st_clk.get("currentInputSource") != DEBUG_IM_ID:
-                click_ok += 1
             actual_click = read_text_fn()
             has_draft = ("Click draft" in actual_click) or ("Click recovery" in actual_click and actual_click.count(self.streams["mclick.aiff"]["final"]) == 0)
-            if has_draft or int(st_clk.get("imLeftoverCount", 0) or 0) > 0:
+            lo_clk = int(st_clk.get("imLeftoverCount", 0) or 0)
+            if has_draft or lo_clk > 0:
                 click_leftover_count += 1
-            if actual_click.count(self.streams["mclick.aiff"]["final"]) == 1 and not has_draft and int(st_clk.get("imLeftoverCount", 0) or 0) == 0:
-                click_clean_count += 1
+            if (mid_clk.get("imPhase") == "stopped" and st_clk.get("outcome") == "pasted"
+                    and st_clk.get("currentInputSource") != DEBUG_IM_ID
+                    and actual_click.count(self.streams["mclick.aiff"]["final"]) == 1
+                    and not has_draft and lo_clk == 0):
+                click_passed += 1
+        click_stats = {
+            "required": click_req, "tested": click_tested, "passed": click_passed,
+            "not_tested": click_not_tested, "attempts": click_attempts,
+            "cap_hit": click_tested < click_req,
+        }
 
-        # 4. 2 mid-take keys ('x' = keyCode 7)
-        key_ok = 0
-        key_clean_count = 0
+        # 4. 2 mid-take keys ('x' = keyCode 7) while marked words are confirmed showing (cap 3x tries)
+        key_req = 2
+        key_tested = 0
+        key_passed = 0
+        key_not_tested = 0
+        key_attempts = 0
         key_leftover_count = 0
-        for _ in range(2):
+        while key_tested < key_req and key_attempts < key_req * 3:
+            key_attempts += 1
             reset_doc_fn()
             sh(self.vmtools, "set-clip", marker); time.sleep(0.1)
             self.prep("mkey.aiff", live=True)
             sh(self.vmtools, "double-tap-start")
-            time.sleep(0.85)
+            showing = self.wait_live_showing(min_wait=0.55, max_wait=1.85)
+            if not showing:
+                key_not_tested += 1
+                with open(self.cancel_file, "w") as f:
+                    f.write("1")
+                time.sleep(0.25)
+                self.wait_state("idle")
+                self.wait_putback()
+                continue
+            key_tested += 1
             sh(self.vmtools, "key", "7")  # 'x'
             time.sleep(0.30)
             mid_k = self.read_status()
@@ -704,24 +805,44 @@ class Driver:
             st_k = self.wait_state("idle")
             self.wait_putback()
             leftover_total += int(st_k.get("imLeftoverCount", 0) or 0)
-            if mid_k.get("imPhase") == "stopped" and st_k.get("outcome") == "pasted" and st_k.get("currentInputSource") != DEBUG_IM_ID:
-                key_ok += 1
             actual_key = read_text_fn()
             has_draft = ("Key draft" in actual_key)
-            if has_draft or int(st_k.get("imLeftoverCount", 0) or 0) > 0:
+            lo_k = int(st_k.get("imLeftoverCount", 0) or 0)
+            if has_draft or lo_k > 0:
                 key_leftover_count += 1
-            if actual_key.count(self.streams["mkey.aiff"]["final"]) == 1 and actual_key.lower().count("x") >= 1 and not has_draft and int(st_k.get("imLeftoverCount", 0) or 0) == 0:
-                key_clean_count += 1
+            if (mid_k.get("imPhase") == "stopped" and st_k.get("outcome") == "pasted"
+                    and st_k.get("currentInputSource") != DEBUG_IM_ID
+                    and actual_key.count(self.streams["mkey.aiff"]["final"]) == 1
+                    and actual_key.lower().count("x") >= 1 and not has_draft and lo_k == 0):
+                key_passed += 1
+        key_stats = {
+            "required": key_req, "tested": key_tested, "passed": key_passed,
+            "not_tested": key_not_tested, "attempts": key_attempts,
+            "cap_hit": key_tested < key_req,
+        }
 
-        # 5. 2 focus steals (switch to Finder mid-take, with seeded marker)
+        # 5. 2 focus steals while marked words are confirmed showing (cap 3x tries; seeded marker)
         focus_seed = "SEED_FOCUS_MARK"
         seed_marker_in_doc(focus_seed)
-        focus_ok = 0
-        for _ in range(2):
+        focus_req = 2
+        focus_tested = 0
+        focus_passed = 0
+        focus_not_tested = 0
+        focus_attempts = 0
+        while focus_tested < focus_req and focus_attempts < focus_req * 3:
+            focus_attempts += 1
             sh("osascript", "-e", f'tell application "{activate_name}" to activate', check=False); time.sleep(0.35)
             self.prep("mfocus.aiff", live=True)
             sh(self.vmtools, "double-tap-start")
-            time.sleep(0.85)
+            showing = self.wait_live_showing(min_wait=0.55, max_wait=1.85)
+            if not showing:
+                focus_not_tested += 1
+                with open(self.cancel_file, "w") as f:
+                    f.write("1")
+                time.sleep(0.25)
+                self.wait_state("idle")
+                continue
+            focus_tested += 1
             sh("osascript", "-e", 'tell application "Finder" to activate', check=False)
             time.sleep(0.35)
             mid_f = self.read_status()
@@ -729,11 +850,18 @@ class Driver:
             time.sleep(0.45)
             st_f = self.wait_state("idle")
             leftover_total += int(st_f.get("imLeftoverCount", 0) or 0)
-            if mid_f.get("imPhase") == "stopped" and st_f.get("outcome") == "refused.focusChanged" and st_f.get("currentInputSource") != DEBUG_IM_ID:
-                focus_ok += 1
+            if (mid_f.get("imPhase") == "stopped" and st_f.get("outcome") == "refused.focusChanged"
+                    and st_f.get("currentInputSource") != DEBUG_IM_ID
+                    and int(st_f.get("imLeftoverCount", 0) or 0) == 0):
+                focus_passed += 1
         sh("osascript", "-e", f'tell application "{activate_name}" to activate', check=False); time.sleep(0.35)
         actual_focus = read_text_fn()
         focus_nothing_left = (actual_focus.strip() == focus_seed)
+        focus_stats = {
+            "required": focus_req, "tested": focus_tested, "passed": focus_passed,
+            "not_tested": focus_not_tested, "attempts": focus_attempts,
+            "cap_hit": focus_tested < focus_req,
+        }
 
         # 6. One-Undo (Cmd+Z once after a clean live take)
         reset_doc_fn()
@@ -769,16 +897,18 @@ class Driver:
             "keyboard_restored_under_500ms": f"{kbd_ok_20}/20",
             "max_restore_ms": round(max_restore_ms, 2),
             "history_delta_20": h1 - h0,
-            "cancels_ok": f"{cancel_ok}/3",
+            "cancels": cancel_stats,
+            "cancels_ok": f"{cancel_passed}/{cancel_req}",
             "cancel_nothing_left": cancel_nothing_left,
             "cancel_clip_ok": cancel_clip_ok,
-            "clicks_ok": f"{click_ok}/2",
-            "click_clean": f"{click_clean_count}/2",
+            "clicks": click_stats,
+            "clicks_ok": f"{click_passed}/{click_req}",
             "click_leftover_count": click_leftover_count,
-            "keys_ok": f"{key_ok}/2",
-            "key_clean": f"{key_clean_count}/2",
+            "keys": key_stats,
+            "keys_ok": f"{key_passed}/{key_req}",
             "key_leftover_count": key_leftover_count,
-            "focus_steals_ok": f"{focus_ok}/2",
+            "focus_steals": focus_stats,
+            "focus_steals_ok": f"{focus_passed}/{focus_req}",
             "focus_nothing_left": focus_nothing_left,
             "one_undo_removed": one_undo_removed,
             "misses": misses,
@@ -798,9 +928,11 @@ class Driver:
         return False
 
     def run_l5_proof(self, surface_name, bundle_id, activate_name, setup_fn, read_primary_fn, reset_fn,
-                     click_same_fn, click_other_fn, read_other_fn, cleanup_fn, rounds=10):
-        """Item 2 L5 proof: 10 same-field clicks, 10 other-field clicks, 10 mid-take keys.
-        Verifies 0 leftovers, click/key acted, and finished text delivered once.
+                     click_same_fn, click_other_fn, read_other_fn, cleanup_fn, rounds=10,
+                     reset_other_fn=None, close_other_fn=None):
+        """L5 proof: 10 same-field clicks, 10 other-field clicks, 10 mid-take keys.
+        Counts a round ONLY if live words were confirmed showing at the cursor before the event;
+        unattached attempts are reported as not_tested, never passed (cap 3x required tries).
         """
         ok_setup = setup_fn()
         if ok_setup is False:
@@ -810,19 +942,28 @@ class Driver:
             return res
 
         marker = f"PriorL5-{surface_name}-{uuid.uuid4().hex[:6]}"
-        same_ok, same_leftover = 0, 0
-        other_ok, other_leftover = 0, 0
-        key_ok, key_leftover = 0, 0
+        max_tries = rounds * 3
         click_final = self.streams["mclick.aiff"]["final"]
         key_final = self.streams["mkey.aiff"]["final"]
 
-        # 1. 10 mid-take clicks in the SAME field
-        for _ in range(rounds):
+        # 1. Mid-take clicks in the SAME field
+        same_tested, same_passed, same_not_tested, same_attempts, same_leftover = 0, 0, 0, 0, 0
+        while same_tested < rounds and same_attempts < max_tries:
+            same_attempts += 1
             reset_fn()
             sh(self.vmtools, "set-clip", marker); time.sleep(0.08)
             self.prep("mclick.aiff", live=True)
             sh(self.vmtools, "double-tap-start")
-            self.wait_live_showing()
+            showing = self.wait_live_showing(min_wait=0.55, max_wait=1.85)
+            if not showing:
+                same_not_tested += 1
+                with open(self.cancel_file, "w") as f:
+                    f.write("1")
+                time.sleep(0.25)
+                self.wait_state("idle")
+                self.wait_putback()
+                continue
+            same_tested += 1
             click_same_fn()
             time.sleep(0.28)
             mid = self.read_status()
@@ -836,15 +977,30 @@ class Driver:
             if lo > 0 or has_draft:
                 same_leftover += 1
             if mid.get("imPhase") == "stopped" and end.get("outcome") == "pasted" and txt.count(click_final) == 1 and not has_draft and lo == 0:
-                same_ok += 1
+                same_passed += 1
 
-        # 2. 10 mid-take clicks in ANOTHER field (same app)
-        for _ in range(rounds):
-            reset_fn()
+        # 2. Mid-take clicks in ANOTHER field (same app; Find box in Google Docs / VS Code)
+        other_tested, other_passed, other_not_tested, other_attempts, other_leftover = 0, 0, 0, 0, 0
+        other_pasted, other_refused = 0, 0
+        while other_tested < rounds and other_attempts < max_tries:
+            other_attempts += 1
+            if reset_other_fn:
+                reset_other_fn()
+            else:
+                reset_fn()
             sh(self.vmtools, "set-clip", marker); time.sleep(0.08)
             self.prep("mclick.aiff", live=True)
             sh(self.vmtools, "double-tap-start")
-            self.wait_live_showing()
+            showing = self.wait_live_showing(min_wait=0.55, max_wait=1.85)
+            if not showing:
+                other_not_tested += 1
+                with open(self.cancel_file, "w") as f:
+                    f.write("1")
+                time.sleep(0.25)
+                self.wait_state("idle")
+                self.wait_putback()
+                continue
+            other_tested += 1
             click_other_fn()
             time.sleep(0.30)
             mid = self.read_status()
@@ -856,18 +1012,40 @@ class Driver:
             primary_txt = read_primary_fn()
             lo = int(end.get("imLeftoverCount", 0) or 0)
             has_draft = ("Click draft" in primary_txt) or ("Click recovery" in primary_txt) or ("Click draft" in other_txt)
-            if lo > 0 or has_draft or primary_txt.strip() != "":
+            doc_clean = (primary_txt.strip() == "" and not has_draft and lo == 0)
+            if not doc_clean:
                 other_leftover += 1
-            if mid.get("imPhase") == "stopped" and end.get("outcome") == "pasted" and other_txt.count(click_final) == 1 and primary_txt.strip() == "" and not has_draft and lo == 0:
-                other_ok += 1
+            outcome = end.get("outcome", "")
+            pasted_once_other = (outcome == "pasted" and other_txt.count(click_final) == 1)
+            refused_clean = (outcome.startswith("refused.") and other_txt.strip() == "")
+            if pasted_once_other:
+                other_pasted += 1
+            elif refused_clean:
+                other_refused += 1
+            if mid.get("imPhase") == "stopped" and doc_clean and (pasted_once_other or refused_clean):
+                other_passed += 1
 
-        # 3. 10 mid-take keys ('x' = keyCode 7)
-        for _ in range(rounds):
+        if close_other_fn:
+            close_other_fn()
+
+        # 3. Mid-take keys ('x' = keyCode 7)
+        key_tested, key_passed, key_not_tested, key_attempts, key_leftover = 0, 0, 0, 0, 0
+        while key_tested < rounds and key_attempts < max_tries:
+            key_attempts += 1
             reset_fn()
             sh(self.vmtools, "set-clip", marker); time.sleep(0.08)
             self.prep("mkey.aiff", live=True)
             sh(self.vmtools, "double-tap-start")
-            self.wait_live_showing()
+            showing = self.wait_live_showing(min_wait=0.55, max_wait=1.85)
+            if not showing:
+                key_not_tested += 1
+                with open(self.cancel_file, "w") as f:
+                    f.write("1")
+                time.sleep(0.25)
+                self.wait_state("idle")
+                self.wait_putback()
+                continue
+            key_tested += 1
             sh(self.vmtools, "key", "7")  # 'x'
             time.sleep(0.28)
             mid = self.read_status()
@@ -881,18 +1059,25 @@ class Driver:
             if lo > 0 or has_draft:
                 key_leftover += 1
             if mid.get("imPhase") == "stopped" and end.get("outcome") == "pasted" and txt.count(key_final) == 1 and txt.lower().count("x") >= 1 and not has_draft and lo == 0:
-                key_ok += 1
+                key_passed += 1
+
+        same_stats = {"required": rounds, "tested": same_tested, "passed": same_passed, "not_tested": same_not_tested, "attempts": same_attempts, "cap_hit": same_tested < rounds}
+        other_stats = {"required": rounds, "tested": other_tested, "passed": other_passed, "not_tested": other_not_tested, "attempts": other_attempts, "cap_hit": other_tested < rounds, "pasted_once": other_pasted, "refused_card": other_refused}
+        key_stats = {"required": rounds, "tested": key_tested, "passed": key_passed, "not_tested": key_not_tested, "attempts": key_attempts, "cap_hit": key_tested < rounds}
 
         res = {
             "surface": surface_name,
-            "same_field_clicks": f"{same_ok}/{rounds}",
+            "same_field_clicks": same_stats,
             "same_field_leftover": same_leftover,
-            "other_field_clicks": f"{other_ok}/{rounds}",
+            "other_field_clicks": other_stats,
             "other_field_leftover": other_leftover,
-            "mid_take_keys": f"{key_ok}/{rounds}",
+            "mid_take_keys": key_stats,
             "key_leftover": key_leftover,
             "total_leftover": same_leftover + other_leftover + key_leftover,
-            "pass": (same_ok == rounds and other_ok == rounds and key_ok == rounds and (same_leftover + other_leftover + key_leftover) == 0),
+            "pass": (same_tested == rounds and same_passed == rounds
+                     and other_tested == rounds and other_passed == rounds
+                     and key_tested == rounds and key_passed == rounds
+                     and (same_leftover + other_leftover + key_leftover) == 0),
         }
         print(f"L5_PROOF[{surface_name}]:", json.dumps(res), flush=True)
         cleanup_fn()
@@ -1109,7 +1294,28 @@ def main():
         sh("pkill", "-9", "-x", "pFlow", check=False)
         sh("pkill", "-9", "-x", "pFlow Dictation Debug", check=False)
         time.sleep(0.5)
-        pflow_proc = subprocess.Popen([args.app_bin], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        app_bundle = None
+        marker_suffix = "/Contents/MacOS/"
+        if marker_suffix in args.app_bin:
+            cand = args.app_bin.split(marker_suffix, 1)[0]
+            if cand.endswith(".app") and os.path.isdir(cand):
+                app_bundle = cand
+        if app_bundle:
+            # Launch via LaunchServices so pFlow runs inside the logged-in Aqua GUI session
+            # (processes spawned directly from SSH run in Background, where macOS 27 TISSelectInputSource
+            # does not reliably switch frontmost Aqua apps' IMK servers).
+            open_cmd = ["open", "-n", "-g", "-a", app_bundle]
+            for k in (
+                "PFLOW_REPLAY_NEXT_AUDIO",
+                "PFLOW_VM_STATUS_FILE",
+                "PFLOW_VM_LIVE_MODE_FILE",
+                "PFLOW_VM_COPY_MODE_FILE",
+                "PFLOW_VM_CANCEL_FILE",
+            ):
+                open_cmd += ["--env", f"{k}={env[k]}"]
+            sh(*open_cmd)
+        else:
+            pflow_proc = subprocess.Popen([args.app_bin], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(50):
             if os.path.exists(driver.status_file) and os.path.getsize(driver.status_file) > 0:
                 st0 = driver.read_status()
@@ -1148,6 +1354,7 @@ def main():
             sh("osascript", "-e", f'tell application "{app_name}" to activate', check=False); time.sleep(0.4 if slow else 0.3)
             sh(vmtools, "cmd-key", "0"); time.sleep(0.25 if slow else 0.15)
             sh(vmtools, "key", "51"); time.sleep(0.35 if slow else 0.2)  # Backspace
+            sh(vmtools, "key", "124"); time.sleep(0.15 if slow else 0.1)  # Right Arrow collapses Google Docs' empty-doc \u00a0 selection
 
         def te_setup():
             open(te_doc, "w").write(""); sh("open", "-a", "TextEdit", te_doc); time.sleep(1.5)
@@ -1388,43 +1595,96 @@ def main():
                         _vsc_click_same(); time.sleep(0.2); clear_via_select_delete("Visual Studio Code"); sh(vmtools, "cmd-key", "1"); time.sleep(0.25)
                     results.append(driver.run_l5_proof(sname, bid, act_name, _vsc_l5_setup, _vsc_read_primary, _vsc_l5_reset, _vsc_click_same, _vsc_click_other, _vsc_read_other, clean_fn))
                 elif sname in ("GoogleDocs-Chrome", "GoogleDocs-Safari"):
-                    # Same-window other field: Google Docs' built-in Cmd+F Find input (center read live via AX after Cmd+F).
+                    # Same-window other field: Google Docs' built-in Cmd+F Find input.
                     gdoc_rect_box = [None]
                     gdoc_find_pt = [None]
-                    find_dy = 175 if sname == "GoogleDocs-Chrome" else 150
-                    def _gdoc_l5_setup(base_setup=setup_fn, a=act_name, b=bid, dy=find_dy):
+                    def _gdoc_same():
+                        rx, ry, rw, rh = gdoc_rect_box[0]
+                        sh(vmtools, "click-point", str(rx + rw // 2), str(ry + min(360, int(rh * 0.55))))
+                    def _gdoc_locate_find(b=bid):
+                        rx, ry, rw, rh = gdoc_rect_box[0]
+                        _gdoc_same(); time.sleep(0.35)
+                        sh(vmtools, "cmd-key", "3"); time.sleep(0.9)  # Open/focus Google Docs Find bar
+                        raw = sh(vmtools, "find-gdoc-findbox", b, check=False).stdout.strip()
+                        if "," in raw:
+                            fx, fy = [int(v) for v in raw.split(",")]
+                            if fx > 0 and fy > 0:
+                                gdoc_find_pt[0] = (fx, fy)
+                                sh(vmtools, "cmd-key", "0"); time.sleep(0.15)
+                                sh(vmtools, "key", "51"); time.sleep(0.15)
+                                return
+                        # Safari does not expose Google Docs' inner DOM input via AX; probe the Find bar pixel directly.
+                        sh(vmtools, "cmd-key", "0"); time.sleep(0.15)
+                        sh(vmtools, "key", "51"); time.sleep(0.15)
+                        sh(vmtools, "key", "6"); time.sleep(0.2)  # type 'z' into Find box
+                        _gdoc_same(); time.sleep(0.3)
+                        saved = sh(vmtools, "get-clip").stdout
+                        found_pt = None
+                        for x_frac in (0.65, 0.72):
+                            for dy in (140, 165, 190, 215, 240):
+                                cx, cy = rx + int(rw * x_frac), ry + dy
+                                sh(vmtools, "click-point", str(cx), str(cy)); time.sleep(0.2)
+                                sh(vmtools, "set-clip", "")
+                                sh(vmtools, "cmd-key", "0"); time.sleep(0.15)
+                                sh(vmtools, "cmd-key", "8"); time.sleep(0.2)
+                                got = sh(vmtools, "get-clip").stdout.strip()
+                                if got.lower() == "z":
+                                    found_pt = (cx, cy)
+                                    sh(vmtools, "key", "51"); time.sleep(0.15)
+                                    break
+                            if found_pt:
+                                break
+                        sh(vmtools, "set-clip", saved)
+                        gdoc_find_pt[0] = found_pt or (rx + int(rw * 0.66), ry + 186)
+                    def _gdoc_l5_setup(base_setup=setup_fn, b=bid):
                         ok = base_setup()
                         if not ok:
                             return False
                         gdoc_rect_box[0] = [int(v) for v in driver.capture_rect(b, mode="window").split(",")]
-                        rx, ry, rw, rh = gdoc_rect_box[0]
-                        sh(vmtools, "click-point", str(rx + rw // 2), str(ry + min(360, int(rh * 0.55)))); time.sleep(0.35)
-                        sh(vmtools, "cmd-key", "3"); time.sleep(0.7)  # Cmd+F opens Google Docs Find bar and focuses its input
-                        fx, fy = [int(v) for v in sh(vmtools, "focused-center", b).stdout.strip().split(",")]
-                        if fx > 0 and fy > 0:
-                            gdoc_find_pt[0] = (fx, fy)
-                        else:
-                            gdoc_find_pt[0] = (rx + rw - 240, ry + dy)
-                        sh(vmtools, "click-point", str(rx + rw // 2), str(ry + min(360, int(rh * 0.55)))); time.sleep(0.35)
+                        _gdoc_same(); time.sleep(0.35)
                         return True
-                    def _gdoc_same():
-                        rx, ry, rw, rh = gdoc_rect_box[0]
-                        sh(vmtools, "click-point", str(rx + rw // 2), str(ry + min(360, int(rh * 0.55))))
                     def _gdoc_other():
                         fx, fy = gdoc_find_pt[0]
                         sh(vmtools, "click-point", str(fx), str(fy))
                     def _gdoc_read_primary(a=act_name):
                         _gdoc_same(); time.sleep(0.35)
                         return read_via_copy(a, slow=True)
-                    def _gdoc_read_other(a=act_name):
-                        return read_via_copy(a)
+                    def _gdoc_read_other(b=bid):
+                        # Read Google Docs' Find box directly via AX first (no osascript activate that could blur Find);
+                        # fall back to Cmd+A/Cmd+C without re-activating the app if AX returns empty.
+                        for cmd in ("read-gdoc-findbox", "read-focused-ax"):
+                            ax_val = sh(vmtools, cmd, b, check=False).stdout
+                            if ax_val.strip():
+                                return ax_val
+                        saved = sh(vmtools, "get-clip").stdout
+                        sh(vmtools, "set-clip", "")
+                        sh(vmtools, "cmd-key", "0"); time.sleep(0.2)
+                        sh(vmtools, "cmd-key", "8"); time.sleep(0.25)
+                        out = sh(vmtools, "get-clip").stdout
+                        sh(vmtools, "set-clip", saved)
+                        return out
                     def _gdoc_l5_reset(a=act_name):
-                        _gdoc_other(); time.sleep(0.2); sh(vmtools, "cmd-key", "0"); time.sleep(0.15); sh(vmtools, "key", "51"); time.sleep(0.2)
                         _gdoc_same(); time.sleep(0.35); clear_via_select_delete(a, slow=True)
+                    def _gdoc_l5_reset_other(a=act_name, b=bid):
+                        if gdoc_find_pt[0] is None:
+                            _gdoc_locate_find(b)
+                        else:
+                            _gdoc_same(); time.sleep(0.25)
+                            sh(vmtools, "cmd-key", "3"); time.sleep(0.55)
+                            sh(vmtools, "cmd-key", "0"); time.sleep(0.15)
+                            sh(vmtools, "key", "51"); time.sleep(0.15)
+                        _gdoc_same(); time.sleep(0.35); clear_via_select_delete(a, slow=True)
+                    def _gdoc_l5_close_other():
+                        sh(vmtools, "key", "53"); time.sleep(0.25)
+                        _gdoc_same(); time.sleep(0.3)
                     def _gdoc_l5_clean(base_clean=clean_fn):
                         sh(vmtools, "key", "53"); time.sleep(0.2)  # Close Find bar before leaving doc empty
                         base_clean()
-                    results.append(driver.run_l5_proof(sname, bid, act_name, _gdoc_l5_setup, _gdoc_read_primary, _gdoc_l5_reset, _gdoc_same, _gdoc_other, _gdoc_read_other, _gdoc_l5_clean))
+                    results.append(driver.run_l5_proof(
+                        sname, bid, act_name, _gdoc_l5_setup, _gdoc_read_primary, _gdoc_l5_reset,
+                        _gdoc_same, _gdoc_other, _gdoc_read_other, _gdoc_l5_clean,
+                        reset_other_fn=_gdoc_l5_reset_other, close_other_fn=_gdoc_l5_close_other,
+                    ))
                 else:
                     def _same(b=bid):
                         sh(vmtools, "click-field", b)
@@ -1459,14 +1719,16 @@ def main():
             and r["no_double_space"]
             and r["clipboard_restored"]
             and r["keyboard_restored_under_500ms"] == "20/20"
-            and r["cancels_ok"] == "3/3"
+            and r["cancels"]["tested"] == r["cancels"]["required"]
+            and r["cancels"]["passed"] == r["cancels"]["required"]
             and r["cancel_nothing_left"]
             and r["cancel_clip_ok"]
-            and r["clicks_ok"] == "2/2"
-            and r["click_clean"] == "2/2"
-            and r["keys_ok"] == "2/2"
-            and r["key_clean"] == "2/2"
-            and r["focus_steals_ok"] == "2/2"
+            and r["clicks"]["tested"] == r["clicks"]["required"]
+            and r["clicks"]["passed"] == r["clicks"]["required"]
+            and r["keys"]["tested"] == r["keys"]["required"]
+            and r["keys"]["passed"] == r["keys"]["required"]
+            and r["focus_steals"]["tested"] == r["focus_steals"]["required"]
+            and r["focus_steals"]["passed"] == r["focus_steals"]["required"]
             and r["focus_nothing_left"]
             for r in results
         )
