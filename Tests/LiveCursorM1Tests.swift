@@ -25,11 +25,19 @@ private final class FakeMarkedClient: LiveMarkedClient {
 private final class DummyController {}
 
 private struct StateTableFile: Decodable {
-    struct Constants: Decodable {
-        let attachTimeoutMs: Int
+    struct SharedConstants: Decodable {
         let ackTimeoutMs: Int
         let clearTimeoutMs: Int
+        let l5ClearHoldMs: Int
         let maxBytes: Int
+    }
+    struct MacConstants: Decodable {
+        let attachTimeoutMs: Int
+        let maxAttachBounces: Int
+    }
+    struct Constants: Decodable {
+        let all: SharedConstants
+        let mac: MacConstants
     }
     struct Step: Decodable {
         let event: String
@@ -60,11 +68,13 @@ struct LiveCursorM1Tests {
                                "shared/live-cursor/state-table.json must be in PFlowTests resources")
         let table = try JSONDecoder().decode(StateTableFile.self, from: Data(contentsOf: url))
         #expect(table.schema == 1)
-        #expect(table.constants.attachTimeoutMs == LiveCursorState.attachTimeoutMs)
-        #expect(table.constants.ackTimeoutMs == LiveCursorState.ackTimeoutMs)
-        #expect(table.constants.clearTimeoutMs == LiveCursorState.clearTimeoutMs)
-        #expect(table.constants.maxBytes == LiveCursorState.maxBytes)
-        #expect(table.cases.count >= 20)
+        #expect(table.constants.all.ackTimeoutMs == LiveCursorState.ackTimeoutMs)
+        #expect(table.constants.all.clearTimeoutMs == LiveCursorState.clearTimeoutMs)
+        #expect(table.constants.all.l5ClearHoldMs == LiveCursorState.l5ClearHoldMs)
+        #expect(table.constants.all.maxBytes == LiveCursorState.maxBytes)
+        #expect(table.constants.mac.attachTimeoutMs == LiveCursorState.attachTimeoutMs)
+        #expect(table.constants.mac.maxAttachBounces == LiveCursorState.maxAttachBounces)
+        #expect(table.cases.count >= 30)
 
         for row in table.cases {
             var sm = LiveCursorState()
@@ -81,9 +91,12 @@ struct LiveCursorM1Tests {
                 case "appEndedComposition": event = .appEndedComposition
                 case "focusChanged": event = .focusChanged
                 case "userKeyOrClick": event = .userKeyOrClick
+                case "userKeyOrClickLeftover": event = .userKeyOrClickLeftover
+                case "userKeyOrClickUnconfirmed": event = .userKeyOrClickUnconfirmed
                 case "helperDied": event = .helperDied
                 case "releaseReady": event = .releaseReady
                 case "clearConfirmed": event = .clearConfirmed
+                case "clearLeftover": event = .clearLeftover
                 case "clearTimeout": event = .clearTimeout
                 case "cancel": event = .cancel
                 default:
@@ -188,12 +201,14 @@ struct LiveCursorM1Tests {
             // Unknown take -> clear not ok.
             #expect(!core.clear(takeID: "wrong-take").ok)
             // Marked on sticky client -> clear reports ok=false with remaining markedLength.
+            let stickyCore = InputMethodHelperCore()
+            _ = stickyCore.begin(takeID: "t6-sticky", bundle: "com.apple.Notes", after: 61.0)
             let sticky = FakeMarkedClient(bundle: "com.apple.Notes")
             sticky.stickMarkedOnClear = true
             let cid = ObjectIdentifier(DummyController())
-            _ = core.activated(controller: cid, client: sticky, at: 60.02)
-            _ = core.mark(takeID: "t6", text: "Sticky words")
-            let res = core.clear(takeID: "t6")
+            _ = stickyCore.activated(controller: cid, client: sticky, at: 61.02)
+            _ = stickyCore.mark(takeID: "t6-sticky", text: "Sticky words")
+            let res = stickyCore.clear(takeID: "t6-sticky")
             #expect(!res.ok && res.markedLength == 12)
         }
     }
@@ -676,7 +691,7 @@ struct LiveCursorM1Tests {
             link.sendOverride = { [weak link] msg in
                 if msg.kind == .clear {
                     DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(10)) {
-                        link?.signalTapClearIfWaiting(takeID: msg.take, ok: true, markedLength: 0)
+                        link?.signalTapClearIfWaiting(takeID: msg.take, outcome: .cleared)
                     }
                 }
                 return true
@@ -716,7 +731,7 @@ struct LiveCursorM1Tests {
             link.sendOverride = { [weak link] msg in
                 if msg.kind == .clear {
                     DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(10)) {
-                        link?.signalTapClearIfWaiting(takeID: msg.take, ok: false, markedLength: 5)
+                        link?.signalTapClearIfWaiting(takeID: msg.take, outcome: .appKept(markedLength: 5))
                     }
                 }
                 return true
@@ -743,12 +758,13 @@ struct LiveCursorM1Tests {
     // MARK: 11. Pinned helper peer requirement refuses unsigned and differently signed callers
 
     @Test func pinnedServerRequirementRefusesUnsignedAndDifferentlySignedCallers() throws {
-        // Requirement string rules
+        // Requirement string rules (fictional team ID only; never embed a real team ID in tests).
+        let fakeTeam = "TESTTEAM01"
         let relTeamStr = InputMethodWire.serverRequirementString(
-            isRelease: true, appIdentifier: "com.pesh.pflow", developerTeam: "6RUPRL4PGP", selfLeafCertSHA1: nil
+            isRelease: true, appIdentifier: "com.pesh.pflow", developerTeam: fakeTeam, selfLeafCertSHA1: nil
         )
         #expect(relTeamStr?.contains("identifier \"com.pesh.pflow\"") == true)
-        #expect(relTeamStr?.contains("subject.OU] = \"6RUPRL4PGP\"") == true)
+        #expect(relTeamStr?.contains("subject.OU] = \"\(fakeTeam)\"") == true)
 
         let relLeafStr = InputMethodWire.serverRequirementString(
             isRelease: true, appIdentifier: "com.pesh.pflow", developerTeam: "", selfLeafCertSHA1: String(repeating: "a", count: 40)
@@ -764,7 +780,7 @@ struct LiveCursorM1Tests {
             isRelease: false, appIdentifier: InputMethodWire.debugAppIdentifier, developerTeam: "", selfLeafCertSHA1: nil
         ))
         let releaseReq = try #require(InputMethodWire.pinnedServerRequirement(
-            isRelease: true, appIdentifier: InputMethodWire.releaseAppIdentifier, developerTeam: "6RUPRL4PGP", selfLeafCertSHA1: nil
+            isRelease: true, appIdentifier: InputMethodWire.releaseAppIdentifier, developerTeam: fakeTeam, selfLeafCertSHA1: nil
         ))
 
         // Running Debug test host passes Debug requirement and FAILS Release requirement.
@@ -875,5 +891,217 @@ struct LiveCursorM1Tests {
         )
         #expect(KeyboardRestore.restore(preferred: nil, environment: abcEnv) == KeyboardRestore.abcSourceID)
         #expect(enabledABC && abcPicked == KeyboardRestore.abcSourceID)
+    }
+
+    // MARK: 13. No mark after clear on either client or helper (Finding 1)
+
+    @Test func markAfterClearIsBlockedOnBothClientAndHelper() async throws {
+        // Helper side: once clear(takeID:) runs, any subsequent mark for that take is ignored
+        // (and stale/duplicate seq is ignored too), while clear(takeID:) stays re-callable.
+        do {
+            let core = InputMethodHelperCore()
+            let controller = DummyController()
+            let cid = ObjectIdentifier(controller)
+            let client = FakeMarkedClient(bundle: "com.google.Chrome")
+            _ = core.begin(takeID: "t-race", bundle: "com.google.Chrome", after: 100)
+            _ = core.activated(controller: cid, client: client, at: 100.01)
+            #expect(core.mark(takeID: "t-race", text: "First words", seq: 1).ok)
+            // Stale seq is rejected.
+            #expect(!core.mark(takeID: "t-race", text: "Stale words", seq: 1).ok)
+            #expect(core.mark(takeID: "t-race", text: "Second words", seq: 2).ok)
+            #expect(core.clear(takeID: "t-race").ok)
+            #expect(client.currentMarked.isEmpty)
+            // Mark arriving after clear MUST be ignored and never touch client.setMarked.
+            let late = core.mark(takeID: "t-race", text: "Late in-flight words", seq: 3)
+            #expect(!late.ok && late.markedLength == 0)
+            #expect(client.currentMarked.isEmpty)
+            #expect(client.markedHistory == ["First words", "Second words", ""])
+            // Release re-check clear remains callable and confirms cleared.
+            #expect(core.clear(takeID: "t-race").ok)
+        }
+
+        // Client side: while clearBeforeUserInputSync is waiting on the tap thread (before
+        // finishTapUserInput runs on MainActor), updateText() MUST NOT emit another `.mark`.
+        do {
+            let link = InputMethodLink()
+            var currentSource = "com.apple.keylayout.US"
+            var fallbackTexts: [String] = []
+            let sentLock = NSLock()
+            var sentKinds: [InputMethodWire.Message.Kind] = []
+            let clearSent = DispatchSemaphore(value: 0)
+
+            link.hooks.isEnabled = { true }
+            link.hooks.currentSourceID = { currentSource }
+            link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
+            link.hooks.restoreKeyboard = { pref in currentSource = pref ?? "com.apple.keylayout.ABC"; return true }
+            link.hooks.saveRestoreSource = { _ in }
+            link.hooks.clearRestoreSource = {}
+            link.hooks.launchHelper = {}
+            link.hooks.tapClearTimeoutMs = 150
+            link.hooks.watchdogDelay = .seconds(60)
+            link.onFallbackToPreview = { fallbackTexts.append($0) }
+            link.sendOverride = { [weak link] msg in
+                sentLock.withLock { sentKinds.append(msg.kind) }
+                if msg.kind == .clear {
+                    clearSent.signal()
+                    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(40)) {
+                        link?.signalTapClearIfWaiting(takeID: msg.take, outcome: .cleared)
+                    }
+                }
+                return true
+            }
+
+            _ = link.beginTake(takeID: "t-inflight", liveEnabled: true, allowed: true, targetBundleID: "com.google.Chrome")
+            link.receive(.init(.attached, take: "t-inflight", bundle: "com.google.Chrome"))
+            link.updateText("First phrase")
+            #expect(link.isShowingMarkedForTap)
+
+            // Start tap clear on background thread; wait until `.clear` has been claimed & sent.
+            let tapFinished: Task<Void, Never> = Task.detached {
+                _ = link.clearBeforeUserInputSync(kind: "click", keyCode: nil)
+            }
+            let sentOK = await Task.detached { clearSent.wait(timeout: .now() + .seconds(1)) == .success }.value
+            #expect(sentOK)
+
+            // MainActor update arrives WHILE `.clear` is in flight!
+            link.updateText("In-flight update that must not re-mark")
+            await tapFinished.value
+            try await Task.sleep(for: .milliseconds(30))
+
+            let kinds = sentLock.withLock { sentKinds }
+            let clearIndex = try #require(kinds.firstIndex(of: .clear))
+            let marksAfterClear = kinds[(clearIndex + 1)...].filter { $0 == .mark }
+            #expect(marksAfterClear.isEmpty, "no .mark may ever be sent after .clear is requested")
+            #expect(fallbackTexts.contains("In-flight update that must not re-mark"))
+            #expect(!link.isShowingMarkedForTap)
+            link.endTake(clearMarked: false)
+        }
+    }
+
+    // MARK: 14. Unconfirmed tap clear re-checks at release (Finding 3)
+
+    @Test func unconfirmedTapClearRechecksAtReleaseWithUnifiedRule() async throws {
+        enum ReleaseReply { case cleared, appKept, noAnswer }
+
+        func runCase(_ reply: ReleaseReply) async throws -> (InjectionOutcome, Int, Int) {
+            let link = InputMethodLink()
+            var currentSource = "com.apple.keylayout.US"
+            var pasteCount = 0
+            let clearCalls = NSLock()
+            var clearCount = 0
+
+            link.hooks.isEnabled = { true }
+            link.hooks.currentSourceID = { currentSource }
+            link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
+            link.hooks.restoreKeyboard = { pref in currentSource = pref ?? "com.apple.keylayout.ABC"; return true }
+            link.hooks.saveRestoreSource = { _ in }
+            link.hooks.clearRestoreSource = {}
+            link.hooks.launchHelper = {}
+            link.hooks.tapClearTimeoutMs = 30
+            link.hooks.clearTimeout = .milliseconds(80)
+            link.hooks.watchdogDelay = .seconds(60)
+            link.sendOverride = { [weak link] msg in
+                if msg.kind == .mark {
+                    DispatchQueue.main.async {
+                        link?.receive(.init(.marked, take: msg.take, seq: msg.seq, ok: true, markedLength: msg.text?.count ?? 0))
+                    }
+                } else if msg.kind == .clear {
+                    let n = clearCalls.withLock { clearCount += 1; return clearCount }
+                    if n == 1 {
+                        // First clear (from L5 tap) gets NO answer within 30 ms.
+                        return true
+                    }
+                    // Second clear (re-check at release) answers per test case.
+                    switch reply {
+                    case .cleared:
+                        DispatchQueue.main.async {
+                            link?.receive(.init(.cleared, take: msg.take, ok: true, markedLength: 0))
+                        }
+                    case .appKept:
+                        DispatchQueue.main.async {
+                            link?.receive(.init(.cleared, take: msg.take, ok: false, markedLength: 6))
+                        }
+                    case .noAnswer:
+                        break
+                    }
+                }
+                return true
+            }
+
+            let board = NSPasteboard(name: .init("pflow.m1.unconf.\(UUID())"))
+            defer { board.releaseGlobally() }
+            _ = PasteboardSnapshot.writeText("prior copy", to: board)
+            let injector = TextInjector(pasteboard: board, spacing: CaretSpacing())
+            injector.keysHeld = { false }
+            injector.sendPaste = { pasteCount += 1; return true }
+            injector.pasteFactsProvider = { keys, clip in
+                DeliveryFacts(keyDownApp: 1, frontApp: 1, keysStillHeld: keys, clipboardUnavailable: clip)
+            }
+
+            _ = link.beginTake(takeID: "t-unconf", liveEnabled: true, allowed: true, targetBundleID: "com.google.Chrome")
+            link.receive(.init(.attached, take: "t-unconf", bundle: "com.google.Chrome"))
+            link.updateText("Unconfirmed tap")
+            try await Task.sleep(for: .milliseconds(20))
+
+            let confirmed = await withCheckedContinuation { cont in
+                DispatchQueue.global().async {
+                    cont.resume(returning: link.clearBeforeUserInputSync(kind: "click", keyCode: nil))
+                }
+            }
+            #expect(!confirmed)
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(link.metrics.leftoverCount == 0, "no answer at tap must NOT log leftover before release re-check")
+
+            let outcome = await injector.deliver("Unconfirmed tap.", formatted: nil) {
+                await link.prepareForDelivery()
+            }
+            #expect(clearCalls.withLock { clearCount } == 2, "release must ask helper again after unconfirmed tap clear")
+            return (outcome, pasteCount, link.metrics.leftoverCount)
+        }
+
+        // A: release re-check answers cleared -> 1 paste, 0 leftovers.
+        let (outA, pastesA, leftA) = try await runCase(.cleared)
+        #expect(outA == .pasted && pastesA == 1 && leftA == 0)
+
+        // B: release re-check answers app kept words -> 1 paste, leftover=1.
+        let (outB, pastesB, leftB) = try await runCase(.appKept)
+        #expect(outB == .pasted && pastesB == 1 && leftB == 1)
+
+        // C: release re-check gets no answer -> Refusal 6 (.composing), 0 pastes.
+        let (outC, pastesC, leftC) = try await runCase(.noAnswer)
+        guard case .refused(let decC) = outC else {
+            Issue.record("Expected Refusal 6 (.composing), got \(outC)")
+            return
+        }
+        #expect(decC.refusal == .composing && pastesC == 0 && leftC == 0)
+    }
+
+    // MARK: 15. PersonInput tap holds ONLY when live words are showing (Finding 2)
+
+    @Test func personInputDoesNotHoldOrBlockOnMainWhenNotShowingLiveWords() async {
+        let input = PersonInput(isTrusted: { true })
+        let preClearCount = NSLock()
+        var preClears = 0
+        input.isLiveWordsShowing = { false }
+        input.beforeUserInput = { _, _ in
+            preClearCount.withLock { preClears += 1 }
+        }
+        input.setCachedOwnWindowRectsForTesting([CGRect(x: 0, y: 0, width: 100, height: 100)])
+
+        // Clicks on a background thread while live words are NOT showing never invoke beforeUserInput
+        // and use the lock-protected own-window rect cache without blocking on MainActor.
+        await Task.detached {
+            input.record(keyCode: nil, clickPoint: CGPoint(x: 200, y: 200))
+            input.record(keyCode: 0)
+        }.value
+        #expect(preClearCount.withLock { preClears } == 0)
+
+        // When live words ARE showing, clicks outside pFlow's window and keys invoke beforeUserInput.
+        input.isLiveWordsShowing = { true }
+        input.record(keyCode: nil, clickPoint: CGPoint(x: 50, y: 50)) // inside own window -> skipped
+        #expect(preClearCount.withLock { preClears } == 0)
+        input.record(keyCode: nil, clickPoint: CGPoint(x: 200, y: 200)) // outside own window -> cleared
+        input.record(keyCode: 0) // key -> cleared
+        #expect(preClearCount.withLock { preClears } == 2)
     }
 }

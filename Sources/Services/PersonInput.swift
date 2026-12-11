@@ -17,22 +17,18 @@ final class PersonInput: @unchecked Sendable {
     let spacing = CaretSpacing()
     /// Returns screen rects (top-left primary-display CGEvent coordinates) of pFlow's visible windows.
     /// Clicks inside pFlow's own capsule/card do not reset the spacing fact.
-    var ownVisibleWindowRects: () -> [CGRect] = {
-        DispatchQueue.main.syncIfNeeded {
-            guard let primaryHeight = (NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main)?.frame.height else {
-                return []
-            }
-            return NSApp.windows
-                .filter { $0.isVisible && !$0.ignoresMouseEvents }
-                .map { CGRect(x: $0.frame.minX, y: primaryHeight - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height) }
-        }
-    }
+    /// Uses a lock-protected cache updated on the main thread so the event tap NEVER blocks on `main.sync`.
+    var ownVisibleWindowRects: () -> [CGRect] = { [] }
+
+    /// Lock-only fast check: true ONLY while live marked words are showing for an active take.
+    /// When false, the event tap passes every click and key through immediately with zero main-thread hop.
+    var isLiveWordsShowing: () -> Bool = { false }
 
     var launcherForTesting: ((PersonInput) -> Void)?
     var healthForTesting: (() -> Bool)?
     /// Fired synchronously on the event-tap thread BEFORE a real user key-down or click
     /// (outside pFlow's own windows) is passed through untouched to the target app (L5).
-    /// Must never block the main thread and must return within 150 ms.
+    /// Called ONLY while `isLiveWordsShowing()` is true. Must never block main thread and returns within 150 ms.
     var beforeUserInput: ((String, Int64?) -> Void)?
     /// Fired on main queue on real user key-down or click outside pFlow's own windows (L5).
     var onUserInput: ((String, Int64?) -> Void)?
@@ -41,8 +37,81 @@ final class PersonInput: @unchecked Sendable {
     private let isTrusted: () -> Bool
     private(set) var followsTrust: Bool?
 
+    private let workQueue = DispatchQueue(label: "pflow.person-input.work", qos: .userInteractive)
+    private var cachedOwnWindowRects: [CGRect] = []
+    private var windowObservers: [NSObjectProtocol] = []
+
+    #if DEBUG
+    private var idleTapLatenciesUs: [Double] = []
+    private var liveTapLatenciesUs: [Double] = []
+    func tapLatencySummaryUs() -> (idleCount: Int, idleMedianUs: Double, idleMaxUs: Double, liveCount: Int, liveMedianUs: Double, liveMaxUs: Double) {
+        lock.withLock {
+            func stats(_ xs: [Double]) -> (Int, Double, Double) {
+                guard !xs.isEmpty else { return (0, 0, 0) }
+                let s = xs.sorted()
+                return (s.count, s[s.count / 2], s.last ?? 0)
+            }
+            let a = stats(idleTapLatenciesUs)
+            let b = stats(liveTapLatenciesUs)
+            return (a.0, a.1, a.2, b.0, b.1, b.2)
+        }
+    }
+    func resetTapLatencySamples() {
+        lock.withLock {
+            idleTapLatenciesUs.removeAll()
+            liveTapLatenciesUs.removeAll()
+        }
+    }
+    #endif
+
     init(isTrusted: @escaping () -> Bool = { AXIsProcessTrusted() }) {
         self.isTrusted = isTrusted
+        self.ownVisibleWindowRects = { [weak self] in
+            self?.cachedOwnWindowRectsSnapshot() ?? []
+        }
+        installOwnWindowRectObservers()
+    }
+
+    private func installOwnWindowRectObservers() {
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.didMoveNotification,
+            NSWindow.didResizeNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.willCloseNotification,
+        ]
+        for name in names {
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.refreshOwnWindowRectsOnMain()
+            }
+            windowObservers.append(obs)
+        }
+    }
+
+    func refreshOwnWindowRectsOnMain() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.refreshOwnWindowRectsOnMain() }
+            return
+        }
+        guard let app = NSApp,
+              let primaryHeight = (NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main)?.frame.height else {
+            lock.withLock { cachedOwnWindowRects = [] }
+            return
+        }
+        let rects = app.windows
+            .filter { $0.isVisible && !$0.ignoresMouseEvents }
+            .map { CGRect(x: $0.frame.minX, y: primaryHeight - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height) }
+        lock.withLock { cachedOwnWindowRects = rects }
+    }
+
+    func cachedOwnWindowRectsSnapshot() -> [CGRect] {
+        lock.withLock { cachedOwnWindowRects }
+    }
+
+    func setCachedOwnWindowRectsForTesting(_ rects: [CGRect]) {
+        lock.withLock { cachedOwnWindowRects = rects }
     }
     private var tap: CFMachPort?
     private var runLoop: CFRunLoop?
@@ -79,6 +148,7 @@ final class PersonInput: @unchecked Sendable {
 
     func start() {
         guard isTrusted() else { return }
+        refreshOwnWindowRectsOnMain()
         let current = lock.withLock { state }
         if current == .starting || (current == .on && watching) { return }
         if current == .on { stop() }
@@ -115,10 +185,12 @@ final class PersonInput: @unchecked Sendable {
     func overrideWatching(_ value: Bool?) { lock.withLock { watchingOverride = value } }
 
     /// Records one key press or click for composition tracking and spacing classification (character dropped immediately).
+    /// When `runPreClear` is false, the event tap already handled any synchronous L5 pre-clear.
     func record(keyCode: Int64?, flags: CGEventFlags = [], typedChar: Character? = nil,
-                clickCommits: Bool = true, clickPoint: CGPoint? = nil, at time: UInt64 = PersonInput.now()) {
+                clickCommits: Bool = true, clickPoint: CGPoint? = nil, at time: UInt64 = PersonInput.now(),
+                runPreClear: Bool = true) {
         if let keyCode {
-            beforeUserInput?("key", keyCode)
+            if runPreClear, isLiveWordsShowing() { beforeUserInput?("key", keyCode) }
             let shortcut = !flags.intersection([.maskCommand, .maskControl]).isEmpty
             lock.withLock { tracker.key(keyCode, shortcut: shortcut, at: time) }
             spacing.onKeyDown(keyCode: keyCode,
@@ -135,11 +207,11 @@ final class PersonInput: @unchecked Sendable {
                 let ownRects = ownVisibleWindowRects()
                 outsideOwnWindow = !CaretSpacing.clickInOwnWindow(clickPoint, ownVisibleWindows: ownRects)
                 if outsideOwnWindow {
-                    beforeUserInput?("click", nil)
+                    if runPreClear, isLiveWordsShowing() { beforeUserInput?("click", nil) }
                     spacing.onClick()
                 }
             } else {
-                beforeUserInput?("click", nil)
+                if runPreClear, isLiveWordsShowing() { beforeUserInput?("click", nil) }
                 spacing.onClick()
             }
             if outsideOwnWindow, let notify = onUserInput {
@@ -225,28 +297,65 @@ final class PersonInput: @unchecked Sendable {
         return CaretSpacing.singleTypedChar(count: length, chars: text)
     }
 
-    private func handle(_ type: CGEventType, _ event: CGEvent) {
+    /// Hot-path event tap callback. Holds the event ONLY while live words are actively showing
+    /// (`isLiveWordsShowing() == true`); at every other time passes the event through immediately
+    /// with zero main-thread hop and zero `CGWindowListCopyWindowInfo` call on the tap thread.
+    func handleTapEvent(_ type: CGEventType, _ event: CGEvent) {
+        #if DEBUG
+        let t0 = Self.now()
+        #endif
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let tap = lock.withLock({ self.tap }) { CGEvent.tapEnable(tap: tap, enable: true) }
-            record(keyCode: nil)
+            workQueue.async { [weak self] in self?.record(keyCode: nil, runPreClear: false) }
         case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
             guard event.getIntegerValueField(.eventSourceUserData) != SyntheticKeys.marker else { return }
+            let liveShowing = isLiveWordsShowing()
             if type == .keyDown {
                 let time = Self.now()
                 let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+                let flags = event.flags
                 let char = Self.typedChar(from: event)
-                record(keyCode: keyCode, flags: event.flags, typedChar: char, at: time)
-                DispatchQueue.main.async { [weak self] in
-                    self?.stampSource(at: time, source: Self.selectedInputMethodID() ?? "")
+                if liveShowing {
+                    beforeUserInput?("key", keyCode)
+                }
+                workQueue.async { [weak self] in
+                    self?.record(keyCode: keyCode, flags: flags, typedChar: char, at: time, runPreClear: false)
+                    DispatchQueue.main.async { [weak self] in
+                        self?.stampSource(at: time, source: Self.selectedInputMethodID() ?? "")
+                    }
                 }
             } else {
                 let point = event.location
-                record(keyCode: nil, clickCommits: clickCommits(at: point), clickPoint: point)
+                if liveShowing {
+                    let ownRects = cachedOwnWindowRectsSnapshot()
+                    if !CaretSpacing.clickInOwnWindow(point, ownVisibleWindows: ownRects) {
+                        beforeUserInput?("click", nil)
+                    }
+                }
+                workQueue.async { [weak self] in
+                    guard let self else { return }
+                    let commits = self.clickCommits(at: point)
+                    self.record(keyCode: nil, clickCommits: commits, clickPoint: point, runPreClear: false)
+                }
             }
+            #if DEBUG
+            let elapsedUs = Double(Self.now() &- t0) / 1000.0
+            lock.withLock {
+                if liveShowing {
+                    if liveTapLatenciesUs.count < 500 { liveTapLatenciesUs.append(elapsedUs) }
+                } else {
+                    if idleTapLatenciesUs.count < 500 { idleTapLatenciesUs.append(elapsedUs) }
+                }
+            }
+            #endif
         default:
             break
         }
+    }
+
+    private func handle(_ type: CGEventType, _ event: CGEvent) {
+        handleTapEvent(type, event)
     }
 
     /// Modifiers that block synthetic ⌘V: Shift, Control, Option, Command (matching Windows).

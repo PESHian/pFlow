@@ -112,7 +112,7 @@ final class Link {
 
         case .mark:
             guard let id = message.take, let text = message.text else { return }
-            let result = core.mark(takeID: id, text: text)
+            let result = core.mark(takeID: id, text: text, seq: message.seq ?? 0)
             send(.init(.marked, take: id, seq: message.seq, ok: result.ok, markedLength: result.markedLength))
 
         case .clear:

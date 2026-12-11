@@ -124,6 +124,35 @@ case "click-point":
     CGEvent(mouseEventSource: sharedSource, mouseType: .leftMouseDown, mouseCursorPosition: c, mouseButton: .left)!.post(tap: .cghidEventTap)
     usleep(40_000)
     CGEvent(mouseEventSource: sharedSource, mouseType: .leftMouseUp, mouseCursorPosition: c, mouseButton: .left)!.post(tap: .cghidEventTap)
+case "focused-center":
+    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).first {
+        let ax = AXUIElementCreateApplication(app.processIdentifier); AXUIElementSetMessagingTimeout(ax, 1.0)
+        AXUIElementSetAttributeValue(ax, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        if let f = attr(ax, kAXFocusedUIElementAttribute), CFGetTypeID(f) == AXUIElementGetTypeID(),
+           let r = elementRect(f as! AXUIElement) {
+            print("\(Int(r.midX)),\(Int(r.midY))")
+            exit(0)
+        }
+    }
+    print("0,0")
+case "fast-click":
+    let c = CGPoint(x: Double(args[2])!, y: Double(args[3])!)
+    let holdUs = UInt32((args.count > 4 ? Int(args[4]) : nil) ?? 15) * 1000
+    CGEvent(mouseEventSource: sharedSource, mouseType: .leftMouseDown, mouseCursorPosition: c, mouseButton: .left)!.post(tap: .cghidEventTap)
+    usleep(holdUs)
+    CGEvent(mouseEventSource: sharedSource, mouseType: .leftMouseUp, mouseCursorPosition: c, mouseButton: .left)!.post(tap: .cghidEventTap)
+case "fast-drag":
+    let p1 = CGPoint(x: Double(args[2])!, y: Double(args[3])!)
+    let p2 = CGPoint(x: Double(args[4])!, y: Double(args[5])!)
+    CGEvent(mouseEventSource: sharedSource, mouseType: .leftMouseDown, mouseCursorPosition: p1, mouseButton: .left)!.post(tap: .cghidEventTap)
+    usleep(12_000)
+    for step in 1...4 {
+        let f = Double(step) / 4.0
+        let pt = CGPoint(x: p1.x + (p2.x - p1.x) * f, y: p1.y + (p2.y - p1.y) * f)
+        CGEvent(mouseEventSource: sharedSource, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)!.post(tap: .cghidEventTap)
+        usleep(8_000)
+    }
+    CGEvent(mouseEventSource: sharedSource, mouseType: .leftMouseUp, mouseCursorPosition: p2, mouseButton: .left)!.post(tap: .cghidEventTap)
 case "set-clip":
     let pb = NSPasteboard.general; pb.clearContents(); pb.setString(args[2], forType: .string)
 case "get-clip":
@@ -758,6 +787,16 @@ class Driver:
         cleanup_fn()
         return summary
 
+    def wait_live_showing(self, min_wait=0.65, max_wait=1.7):
+        """Wait until live words are acknowledged on screen (imAckCount >= 1) and at least min_wait elapsed."""
+        t0 = time.time()
+        while time.time() - t0 < max_wait:
+            st = self.read_status()
+            if (time.time() - t0) >= min_wait and int(st.get("imAckCount", 0) or 0) >= 1 and st.get("imPhase") == "showing":
+                return True
+            time.sleep(0.05)
+        return False
+
     def run_l5_proof(self, surface_name, bundle_id, activate_name, setup_fn, read_primary_fn, reset_fn,
                      click_same_fn, click_other_fn, read_other_fn, cleanup_fn, rounds=10):
         """Item 2 L5 proof: 10 same-field clicks, 10 other-field clicks, 10 mid-take keys.
@@ -783,7 +822,7 @@ class Driver:
             sh(self.vmtools, "set-clip", marker); time.sleep(0.08)
             self.prep("mclick.aiff", live=True)
             sh(self.vmtools, "double-tap-start")
-            time.sleep(0.85)
+            self.wait_live_showing()
             click_same_fn()
             time.sleep(0.28)
             mid = self.read_status()
@@ -805,7 +844,7 @@ class Driver:
             sh(self.vmtools, "set-clip", marker); time.sleep(0.08)
             self.prep("mclick.aiff", live=True)
             sh(self.vmtools, "double-tap-start")
-            time.sleep(0.85)
+            self.wait_live_showing()
             click_other_fn()
             time.sleep(0.30)
             mid = self.read_status()
@@ -828,7 +867,7 @@ class Driver:
             sh(self.vmtools, "set-clip", marker); time.sleep(0.08)
             self.prep("mkey.aiff", live=True)
             sh(self.vmtools, "double-tap-start")
-            time.sleep(0.85)
+            self.wait_live_showing()
             sh(self.vmtools, "key", "7")  # 'x'
             time.sleep(0.28)
             mid = self.read_status()
@@ -1349,25 +1388,31 @@ def main():
                         _vsc_click_same(); time.sleep(0.2); clear_via_select_delete("Visual Studio Code"); sh(vmtools, "cmd-key", "1"); time.sleep(0.25)
                     results.append(driver.run_l5_proof(sname, bid, act_name, _vsc_l5_setup, _vsc_read_primary, _vsc_l5_reset, _vsc_click_same, _vsc_click_other, _vsc_read_other, clean_fn))
                 elif sname in ("GoogleDocs-Chrome", "GoogleDocs-Safari"):
-                    # Same-window other field: Google Docs' built-in Cmd+F Find input (rx + rw - 240, ry + 175 in Chrome / 150 in Safari).
+                    # Same-window other field: Google Docs' built-in Cmd+F Find input (center read live via AX after Cmd+F).
                     gdoc_rect_box = [None]
+                    gdoc_find_pt = [None]
                     find_dy = 175 if sname == "GoogleDocs-Chrome" else 150
-                    def _gdoc_l5_setup(base_setup=setup_fn, a=act_name, b=bid):
+                    def _gdoc_l5_setup(base_setup=setup_fn, a=act_name, b=bid, dy=find_dy):
                         ok = base_setup()
                         if not ok:
                             return False
                         gdoc_rect_box[0] = [int(v) for v in driver.capture_rect(b, mode="window").split(",")]
                         rx, ry, rw, rh = gdoc_rect_box[0]
                         sh(vmtools, "click-point", str(rx + rw // 2), str(ry + min(360, int(rh * 0.55)))); time.sleep(0.35)
-                        sh(vmtools, "cmd-key", "3"); time.sleep(0.6)  # Cmd+F opens Google Docs Find bar
+                        sh(vmtools, "cmd-key", "3"); time.sleep(0.7)  # Cmd+F opens Google Docs Find bar and focuses its input
+                        fx, fy = [int(v) for v in sh(vmtools, "focused-center", b).stdout.strip().split(",")]
+                        if fx > 0 and fy > 0:
+                            gdoc_find_pt[0] = (fx, fy)
+                        else:
+                            gdoc_find_pt[0] = (rx + rw - 240, ry + dy)
                         sh(vmtools, "click-point", str(rx + rw // 2), str(ry + min(360, int(rh * 0.55)))); time.sleep(0.35)
                         return True
                     def _gdoc_same():
                         rx, ry, rw, rh = gdoc_rect_box[0]
                         sh(vmtools, "click-point", str(rx + rw // 2), str(ry + min(360, int(rh * 0.55))))
-                    def _gdoc_other(dy=find_dy):
-                        rx, ry, rw, rh = gdoc_rect_box[0]
-                        sh(vmtools, "click-point", str(rx + rw - 240), str(ry + dy))
+                    def _gdoc_other():
+                        fx, fy = gdoc_find_pt[0]
+                        sh(vmtools, "click-point", str(fx), str(fy))
                     def _gdoc_read_primary(a=act_name):
                         _gdoc_same(); time.sleep(0.35)
                         return read_via_copy(a, slow=True)
@@ -1426,7 +1471,7 @@ def main():
             for r in results
         )
         backups_ok = True if backups is None else all(v["pass"] for v in backups.values())
-        print("M1_OVERALL:", json.dumps({"all_surfaces_ok": all_surfaces_ok, "backups_ok": backups_ok}), flush=True)
+        print("M1_OVERALL:", json.dumps({"all_surfaces_ok": all_surfaces_ok, "backups_ok": backups_ok, "tapLatency": driver.read_status().get("tapLatency")}), flush=True)
         if not (all_surfaces_ok and backups_ok):
             sys.exit(1)
     finally:

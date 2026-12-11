@@ -290,6 +290,13 @@ final class AppState {
                     "imInterruptedReason": im.interruptedReason ?? "",
                     "imLeftoverCount": im.leftoverCount,
                     "imAttachBounces": im.attachBounces,
+                    "tapLatency": {
+                        let t = PersonInput.shared.tapLatencySummaryUs()
+                        return [
+                            "idleCount": t.idleCount, "idleMedianUs": round(t.idleMedianUs * 10) / 10, "idleMaxUs": round(t.idleMaxUs * 10) / 10,
+                            "liveCount": t.liveCount, "liveMedianUs": round(t.liveMedianUs * 10) / 10, "liveMaxUs": round(t.liveMaxUs * 10) / 10,
+                        ]
+                    }(),
                     "currentInputSource": InputMethodInstall.currentSourceID() ?? "",
                 ]
                 if let data = try? JSONSerialization.data(withJSONObject: payload) {
@@ -324,8 +331,8 @@ final class AppState {
 
     func setupInputMethod() {
         InputMethodLink.shared.setActivationKey(activationKey)
-        if let front = NSWorkspace.shared.frontmostApplication {
-            WebAppAccessibility.enable(front)
+        PersonInput.shared.isLiveWordsShowing = {
+            InputMethodLink.shared.isShowingMarkedForTap
         }
         PersonInput.shared.beforeUserInput = { kind, keyCode in
             InputMethodLink.shared.clearBeforeUserInputSync(kind: kind, keyCode: keyCode)

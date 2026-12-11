@@ -162,20 +162,36 @@ final class InputMethodLink: LiveCursorProviding {
     /// Lock-protected state shared between MainActor, `PersonInput`'s event-tap thread,
     /// and the socket `readLoop` thread so L5 can synchronously clear marked text (<=150 ms)
     /// before Chromium/Electron sees a click or key-down — without ever blocking MainActor.
+    enum TapClearOutcome: Equatable {
+        case cleared
+        case appKept(markedLength: Int)
+        case noAnswer
+    }
+
     private struct TapClearState {
         var peerFD: Int32 = -1
         var activeTakeID: String?
+        /// Set the moment a clear is requested for a take (by tap, release, cancel, or stop).
+        /// Once set, no further `.mark` messages can ever be sent for this take.
+        var clearedTakeID: String?
         var showingMarked = false
         var waitingTakeID: String?
-        var clearResult: (ok: Bool, markedLength: Int)?
+        var clearResult: TapClearOutcome?
         var clearSem: DispatchSemaphore?
         var activationKey: ActivationKey = .rightCommand
-        var tapClearTimeoutMs: Int = 150
+        var tapClearTimeoutMs: Int = LiveCursorState.l5ClearHoldMs
         var sendSyncOverride: ((InputMethodWire.Message) -> Bool)?
     }
 
     private nonisolated let tapLock = NSLock()
+    private nonisolated let sendLock = NSLock()
     private nonisolated(unsafe) var tapState = TapClearState()
+    private nonisolated(unsafe) var livePeerFD: Int32 = -1
+
+    /// Zero-hop lock read for `PersonInput`'s event tap: true ONLY while live words are showing.
+    nonisolated var isShowingMarkedForTap: Bool {
+        tapLock.withLock { tapState.showingMarked }
+    }
 
     var hooks = Hooks() {
         didSet {
@@ -228,7 +244,6 @@ final class InputMethodLink: LiveCursorProviding {
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             let bundle = app?.bundleIdentifier
             MainActor.assumeIsolated {
-                if let app { WebAppAccessibility.enable(app) }
                 self?.frontmostAppChanged(bundleID: bundle)
             }
         }
@@ -246,6 +261,12 @@ final class InputMethodLink: LiveCursorProviding {
         self.beginSent = false
         self.previousSource = nil
         self.metrics = LiveCursorMetrics()
+        tapLock.withLock {
+            tapState.clearedTakeID = nil
+            tapState.waitingTakeID = nil
+            tapState.clearResult = nil
+            tapState.clearSem = nil
+        }
 
         let effectiveAllowed = allowed && targetBundleID != nil && hooks.isEnabled()
         if liveEnabled && !effectiveAllowed {
@@ -259,8 +280,14 @@ final class InputMethodLink: LiveCursorProviding {
     }
 
     func updateText(_ text: String) {
-        guard takeID != nil else { return }
+        guard let activeTake = takeID else { return }
         latestText = text
+        // If the event tap already claimed a clear for this take before MainActor processed
+        // finishTapUserInput, never send another `.mark`; route straight to backup preview.
+        if tapLock.withLock({ tapState.clearedTakeID == activeTake }) {
+            onFallbackToPreview?(latestText)
+            return
+        }
         seq += 1
         let actions = state.handle(.update(bytes: text.utf8.count, seq: seq))
         metrics.phase = state.phase
@@ -272,10 +299,12 @@ final class InputMethodLink: LiveCursorProviding {
         guard let activeTake = takeID else { return true }
         let actions = state.handle(.releaseReady)
         metrics.phase = state.phase
-        syncTapState()
         if actions.contains(.clearAndWait) {
+            markTakeCleared(activeTake)
+            syncTapState()
             return await waitForClearConfirmation(takeID: activeTake)
         }
+        syncTapState()
         execute(actions)
         finishTakeSession(activeTake)
         return !actions.contains(.refuseComposing)
@@ -286,6 +315,7 @@ final class InputMethodLink: LiveCursorProviding {
             if sourceSelected { restoreKeyboardNow() }
             return
         }
+        markTakeCleared(activeTake)
         let actions = state.handle(.cancel)
         metrics.phase = state.phase
         syncTapState()
@@ -303,13 +333,20 @@ final class InputMethodLink: LiveCursorProviding {
         tapLock.withLock { tapState.activationKey = key }
     }
 
+    private func markTakeCleared(_ take: String) {
+        tapLock.withLock {
+            tapState.clearedTakeID = take
+            tapState.showingMarked = false
+        }
+    }
+
     private func syncTapState() {
         let active = takeID
-        let showing = (state.phase == .showing && state.hasMarked && !state.awaitingReleaseClear)
+        let baseShowing = (state.phase == .showing && state.hasMarked && !state.awaitingReleaseClear)
         let fd = peer
         tapLock.withLock {
             tapState.activeTakeID = active
-            tapState.showingMarked = showing
+            tapState.showingMarked = baseShowing && (tapState.clearedTakeID != active)
             tapState.peerFD = fd
         }
     }
@@ -319,17 +356,19 @@ final class InputMethodLink: LiveCursorProviding {
     /// Waits at most 150 ms for `.cleared` from the helper (signaled directly by `readLoop`).
     @discardableResult
     nonisolated func clearBeforeUserInputSync(kind: String, keyCode: Int64?) -> Bool {
-        let claimed: (take: String, fd: Int32, sem: DispatchSemaphore, timeoutMs: Int, sendFn: ((InputMethodWire.Message) -> Bool)?)? = tapLock.withLock {
-            guard tapState.showingMarked, let take = tapState.activeTakeID else { return nil }
+        let claimed: (take: String, sem: DispatchSemaphore, timeoutMs: Int, sendFn: ((InputMethodWire.Message) -> Bool)?)? = tapLock.withLock {
+            guard tapState.showingMarked, let take = tapState.activeTakeID, tapState.clearedTakeID != take else { return nil }
             if kind == "key", let keyCode, !tapState.activationKey.isModifier, Int64(tapState.activationKey.keyCode) == keyCode {
                 return nil
             }
+            // The moment a clear is requested, no further `.mark` may be sent for this take.
+            tapState.clearedTakeID = take
             tapState.showingMarked = false
             tapState.waitingTakeID = take
             tapState.clearResult = nil
             let sem = DispatchSemaphore(value: 0)
             tapState.clearSem = sem
-            return (take, tapState.peerFD, sem, tapState.tapClearTimeoutMs, tapState.sendSyncOverride)
+            return (take, sem, tapState.tapClearTimeoutMs, tapState.sendSyncOverride)
         }
         guard let claimed else { return false }
 
@@ -337,18 +376,16 @@ final class InputMethodLink: LiveCursorProviding {
         let sent: Bool
         if let sendFn = claimed.sendFn {
             sent = sendFn(msg)
-        } else if claimed.fd >= 0 {
-            sent = InputMethodWire.send(msg, on: claimed.fd)
         } else {
-            sent = false
+            sent = sendOnLiveFD(msg)
         }
 
         if sent {
             _ = claimed.sem.wait(timeout: .now() + .milliseconds(claimed.timeoutMs))
         }
 
-        let result: (ok: Bool, markedLength: Int)? = tapLock.withLock {
-            let r = tapState.clearResult
+        let outcome: TapClearOutcome = tapLock.withLock {
+            let r = tapState.clearResult ?? .noAnswer
             if tapState.waitingTakeID == claimed.take {
                 tapState.waitingTakeID = nil
                 tapState.clearSem = nil
@@ -356,33 +393,37 @@ final class InputMethodLink: LiveCursorProviding {
             return r
         }
 
-        let confirmed = (result?.ok == true)
-        let leftoverLen = result?.markedLength ?? -1
         DispatchQueue.main.async { [weak self] in
-            self?.finishTapUserInput(kind: kind, takeID: claimed.take, confirmed: confirmed, leftoverLen: leftoverLen)
+            self?.finishTapUserInput(kind: kind, takeID: claimed.take, outcome: outcome)
         }
-        return confirmed
+        return outcome == .cleared
     }
 
     /// Signals a waiting `clearBeforeUserInputSync` directly from `readLoop` (or tests)
     /// without going through MainActor.
-    nonisolated func signalTapClearIfWaiting(takeID: String?, ok: Bool, markedLength: Int) {
+    nonisolated func signalTapClearIfWaiting(takeID: String?, outcome: TapClearOutcome) {
         tapLock.withLock {
             guard let waiting = tapState.waitingTakeID, takeID == nil || waiting == takeID else { return }
-            tapState.clearResult = (ok, markedLength)
+            tapState.clearResult = outcome
             tapState.clearSem?.signal()
         }
     }
 
-    private func finishTapUserInput(kind: String, takeID clearedTake: String, confirmed: Bool, leftoverLen: Int) {
+    private func finishTapUserInput(kind: String, takeID clearedTake: String, outcome: TapClearOutcome) {
         guard self.takeID == clearedTake else { return }
-        if !confirmed {
-            metrics.leftoverCount += 1
-            ReasonLog.noteLine("live-cursor: leftover=1 reason=\(kind) marked=\(leftoverLen)")
-        }
         guard state.phase == .showing || state.armed else { return }
         metrics.interruptedReason = kind
-        let actions = state.handle(.userKeyOrClick)
+        let event: LiveCursorState.Event
+        switch outcome {
+        case .cleared:
+            event = .userKeyOrClick
+        case let .appKept(markedLen):
+            event = .userKeyOrClickLeftover
+            ReasonLog.noteLine("live-cursor: leftover=1 reason=\(kind) marked=\(markedLen)")
+        case .noAnswer:
+            event = .userKeyOrClickUnconfirmed
+        }
+        let actions = state.handle(event)
         metrics.phase = state.phase
         syncTapState()
         execute(actions, skipClear: true)
@@ -429,7 +470,21 @@ final class InputMethodLink: LiveCursorProviding {
                 metrics.phase = state.phase
                 syncTapState()
                 if actions.contains(.restoreSource) { restoreKeyboardNow() }
-                resolveClearWait(true)
+                if actions.contains(.deliver) { resolveClearWait(true) }
+            } else {
+                let actions = state.handle(.clearLeftover)
+                metrics.phase = state.phase
+                syncTapState()
+                if actions.contains(.recordLeftover) {
+                    metrics.leftoverCount += 1
+                    ReasonLog.noteLine("live-cursor: leftover=1 reason=release marked=\(message.markedLength ?? -1)")
+                }
+                if actions.contains(.restoreSource) { restoreKeyboardNow() }
+                if actions.contains(.deliver) {
+                    resolveClearWait(true)
+                } else if actions.contains(.refuseComposing) {
+                    resolveClearWait(false)
+                }
             }
 
         case .interrupted:
@@ -465,8 +520,10 @@ final class InputMethodLink: LiveCursorProviding {
     /// Fallback L5 hook from `PersonInput` for apps/events where `clearBeforeUserInputSync`
     /// did not already stop the take (e.g., while armed before any mark).
     func userInputObserved(kind: String, keyCode: Int64?, activationKey: ActivationKey) {
-        guard takeID != nil, state.phase == .showing || state.armed else { return }
+        guard let active = takeID, state.phase == .showing || state.armed else { return }
+        if tapLock.withLock({ tapState.clearedTakeID == active }) { return }
         if let keyCode, !activationKey.isModifier, Int64(activationKey.keyCode) == keyCode { return }
+        markTakeCleared(active)
         metrics.interruptedReason = kind
         let actions = state.handle(.userKeyOrClick)
         metrics.phase = state.phase
@@ -476,7 +533,7 @@ final class InputMethodLink: LiveCursorProviding {
 
     func helperDisconnected() {
         connected = false
-        signalTapClearIfWaiting(takeID: nil, ok: false, markedLength: -1)
+        signalTapClearIfWaiting(takeID: nil, outcome: .noAnswer)
         guard takeID != nil else {
             syncTapState()
             return
@@ -507,9 +564,14 @@ final class InputMethodLink: LiveCursorProviding {
             case .mark:
                 sendMark()
             case .clear:
-                if !skipClear, let activeTake = takeID {
-                    _ = transmit(.init(.clear, take: activeTake))
+                if let activeTake = takeID {
+                    markTakeCleared(activeTake)
+                    if !skipClear {
+                        _ = transmit(.init(.clear, take: activeTake))
+                    }
                 }
+            case .recordLeftover:
+                metrics.leftoverCount += 1
             case .restoreSource:
                 restoreKeyboardNow()
             case .showPreview:
@@ -558,6 +620,11 @@ final class InputMethodLink: LiveCursorProviding {
 
     private func sendMark() {
         guard let activeTake = takeID else { return }
+        // Atomic check against tap clear claim: once clear is requested, never send another mark.
+        guard tapLock.withLock({ tapState.clearedTakeID != activeTake }) else {
+            onFallbackToPreview?(latestText)
+            return
+        }
         let currentSeq = seq
         metrics.updateCount += 1
         let sent = transmit(.init(.mark, take: activeTake, text: latestText, seq: currentSeq))
@@ -773,14 +840,25 @@ final class InputMethodLink: LiveCursorProviding {
         thread.start()
     }
 
+    private nonisolated func sendOnLiveFD(_ message: InputMethodWire.Message) -> Bool {
+        sendLock.withLock {
+            guard livePeerFD >= 0 else { return false }
+            return InputMethodWire.send(message, on: livePeerFD)
+        }
+    }
+
     private func transmit(_ message: InputMethodWire.Message) -> Bool {
         if let sendOverride { return sendOverride(message) }
-        guard peer >= 0 else { return false }
-        return InputMethodWire.send(message, on: peer)
+        return sendOnLiveFD(message)
     }
 
     private func adopt(_ fd: Int32) {
-        if peer >= 0, peer != fd { close(peer) }
+        let oldFD: Int32 = sendLock.withLock {
+            let old = livePeerFD
+            livePeerFD = fd
+            return old
+        }
+        if oldFD >= 0, oldFD != fd { close(oldFD) }
         peer = fd
         connected = true
         syncTapState()
@@ -798,15 +876,29 @@ final class InputMethodLink: LiveCursorProviding {
             guard let messages = InputMethodWire.unframe(&pending) else { break }
             for message in messages {
                 if message.kind == .cleared {
-                    signalTapClearIfWaiting(takeID: message.take, ok: message.ok == true, markedLength: message.markedLength ?? 0)
+                    let outcome: TapClearOutcome = (message.ok == true)
+                        ? .cleared
+                        : .appKept(markedLength: message.markedLength ?? 0)
+                    signalTapClearIfWaiting(takeID: message.take, outcome: outcome)
                 }
                 DispatchQueue.main.async { [weak self] in self?.receive(message) }
             }
         }
-        signalTapClearIfWaiting(takeID: nil, ok: false, markedLength: -1)
+        signalTapClearIfWaiting(takeID: nil, outcome: .noAnswer)
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.peer == fd else { close(fd); return }
-            close(fd)
+            guard let self else { close(fd); return }
+            let closedCurrent: Bool = self.sendLock.withLock {
+                if self.livePeerFD == fd {
+                    self.livePeerFD = -1
+                    close(fd)
+                    return true
+                }
+                return false
+            }
+            if !closedCurrent {
+                close(fd)
+                return
+            }
             self.peer = -1
             self.helperDisconnected()
             ReasonLog.note("input method disconnected")

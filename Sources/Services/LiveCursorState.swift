@@ -5,8 +5,10 @@ import Foundation
 /// so Windows C# can port the exact same transitions and test rows.
 struct LiveCursorState: Equatable {
     static let attachTimeoutMs = 1800
+    static let maxAttachBounces = 3
     static let ackTimeoutMs = 1000
     static let clearTimeoutMs = 500
+    static let l5ClearHoldMs = 150
     static let maxBytes = 3500
 
     enum Phase: String, Equatable, Codable {
@@ -20,6 +22,7 @@ struct LiveCursorState: Equatable {
         case mark
         case clear
         case clearAndWait
+        case recordLeftover
         case restoreSource
         case showPreview
         case updatePreview
@@ -38,9 +41,12 @@ struct LiveCursorState: Equatable {
         case appEndedComposition
         case focusChanged
         case userKeyOrClick
+        case userKeyOrClickLeftover
+        case userKeyOrClickUnconfirmed
         case helperDied
         case releaseReady
         case clearConfirmed
+        case clearLeftover
         case clearTimeout
         case cancel
     }
@@ -152,6 +158,38 @@ struct LiveCursorState: Equatable {
             }
             return []
 
+        case .userKeyOrClickLeftover:
+            guard !awaitingReleaseClear else { return [] }
+            if phase == .showing {
+                phase = .stopped
+                hasMarked = false
+                unconfirmedComposition = false
+                pendingAckSeq = nil
+                return [.recordLeftover, .restoreSource, .showPreview]
+            }
+            if phase == .off, armed {
+                armed = false
+                phase = .stopped
+                return [.restoreSource, .showPreview]
+            }
+            return []
+
+        case .userKeyOrClickUnconfirmed:
+            guard !awaitingReleaseClear else { return [] }
+            if phase == .showing {
+                phase = .stopped
+                unconfirmedComposition = hasMarked
+                hasMarked = false
+                pendingAckSeq = nil
+                return [.restoreSource, .showPreview]
+            }
+            if phase == .off, armed {
+                armed = false
+                phase = .stopped
+                return [.restoreSource, .showPreview]
+            }
+            return []
+
         case .helperDied:
             helperDead = true
             if awaitingReleaseClear {
@@ -212,6 +250,22 @@ struct LiveCursorState: Equatable {
             }
             if unconfirmedComposition {
                 unconfirmedComposition = false
+            }
+            return []
+
+        case .clearLeftover:
+            if awaitingReleaseClear {
+                let wasStopped = (phase == .stopped)
+                awaitingReleaseClear = false
+                hasMarked = false
+                unconfirmedComposition = false
+                pendingAckSeq = nil
+                phase = .stopped
+                return wasStopped ? [.recordLeftover, .restoreSource, .deliver] : [.recordLeftover, .restoreSource, .refuseComposing]
+            }
+            if unconfirmedComposition {
+                unconfirmedComposition = false
+                return [.recordLeftover]
             }
             return []
 

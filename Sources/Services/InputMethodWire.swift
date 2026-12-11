@@ -379,6 +379,8 @@ final class InputMethodHelperCore {
     private var lastActivation: Activation?
     private(set) var hasMarked = false
     private var interrupted = false
+    private var cleared = false
+    private var lastMarkSeq = 0
 
     var hasActiveTake: Bool { takeID != nil }
 
@@ -391,6 +393,8 @@ final class InputMethodHelperCore {
         boundClient = nil
         hasMarked = false
         interrupted = false
+        cleared = false
+        lastMarkSeq = 0
         if let last = lastActivation, last.at >= after, last.client.bundle == bundle {
             boundController = last.controller
             boundClient = last.client
@@ -446,10 +450,12 @@ final class InputMethodHelperCore {
         return .interrupted(takeID: takeID, reason: "deactivated")
     }
 
-    func mark(takeID: String, text: String) -> (ok: Bool, markedLength: Int) {
-        guard self.takeID == takeID, !interrupted, let client = boundClient else {
+    func mark(takeID: String, text: String, seq: Int = 0) -> (ok: Bool, markedLength: Int) {
+        guard self.takeID == takeID, !interrupted, !cleared, let client = boundClient else {
             return (false, 0)
         }
+        if seq > 0 && seq <= lastMarkSeq { return (false, client.markedLength) }
+        if seq > 0 { lastMarkSeq = seq }
         client.setMarked(text)
         hasMarked = !text.isEmpty
         return (true, client.markedLength)
@@ -457,6 +463,7 @@ final class InputMethodHelperCore {
 
     func clear(takeID: String) -> (ok: Bool, markedLength: Int) {
         guard self.takeID == takeID else { return (false, 0) }
+        cleared = true
         guard let client = boundClient else {
             let wasMarked = hasMarked
             hasMarked = false
@@ -518,6 +525,8 @@ final class InputMethodHelperCore {
         boundClient = nil
         hasMarked = false
         interrupted = false
+        cleared = false
+        lastMarkSeq = 0
     }
 
     static let orphanDelay: TimeInterval = 3.0
