@@ -323,10 +323,9 @@ internal sealed class LiveCursorSession : IDisposable
             bool sameConn = connId == targetConnectionId;
             bool sameWindow = targetWindow == 0 || report.WindowHandle == 0 || report.WindowHandle == targetWindow;
             bool sameContext = targetContextId == 0 || report.ContextId == 0 || report.ContextId == targetContextId;
-            // Query replies and on-connect reports from other UI threads are not real focus changes.
-            if ((report.FromQuery || report.OnConnect) && !sameConn && (targetWindow == 0 || report.WindowHandle != targetWindow))
-                return;
-            if (sameConn && report.ProcessId == targetPid && sameWindow && sameContext && report.CanCompose) {
+            // A thread without keyboard focus cannot stop an active take.
+            if (!sameConn && !report.HasFocus) return;
+            if (sameConn && report.HasFocus && report.ProcessId == targetPid && sameWindow && sameContext && report.CanCompose) {
                 if (targetContextId == 0 && report.ContextId != 0) targetContextId = report.ContextId;
                 return;
             }

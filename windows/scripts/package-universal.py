@@ -79,6 +79,23 @@ def pe(path):
     return struct.unpack_from('<H', data, start + 4)[0], imports
 
 
+def dependent_load_flags(path):
+    data = path.read_bytes()
+    start = struct.unpack_from('<I', data, 60)[0]
+    optional = start + 24
+    is64 = struct.unpack_from('<H', data, optional)[0] == 0x20b
+    directories = optional + (112 if is64 else 96)
+    rva, _ = struct.unpack_from('<II', data, directories + 10 * 8)
+    if not rva:
+        return 0
+    table = optional + struct.unpack_from('<H', data, start + 20)[0]
+    for i in range(struct.unpack_from('<H', data, start + 6)[0]):
+        _, address, size, pointer = struct.unpack_from('<IIII', data, table + 40 * i + 8)
+        if address <= rva < address + size:
+            return struct.unpack_from('<H', data, pointer + (rva - address) + (0x56 if is64 else 0x36))[0]
+    return 0
+
+
 # W6: only the release is ever packaged, checked before anything is written. pFlow Dev (any build without
 # build-windows.ps1 -Release) runs beside the installed pFlow under its own names and would install a copy that
 # never registers or updates itself.
@@ -162,14 +179,16 @@ for architecture, machine in machines.items():
     ts_dst = stage / 'shared' / 'text-service' / ('win-' + architecture)
     if not ts_dst.exists():
         shutil.copytree(ts_src, ts_dst)
-    helper = ts_dst / 'pFlowTextServiceHelper.exe'
+    stub_exe = ts_dst / 'pFlowTextServiceSetup.exe'
     sha_txt = ts_dst / 'sha256.txt'
-    assert helper.is_file() and sha_txt.is_file(), f'missing text-service helper ({architecture})'
+    assert stub_exe.is_file() and sha_txt.is_file(), f'missing text-service setup stub ({architecture})'
+    assert not (ts_dst / 'pFlowTextServiceHelper.exe').exists(), 'uninstall helper belongs inside setup stub resources'
     assert re.fullmatch(r'[a-f0-9]{64}', sha_txt.read_text().strip()), f'invalid text-service sha256.txt ({architecture})'
-    actual, imports = pe(helper)
-    assert actual == machine, helper.name
+    actual, imports = pe(stub_exe)
+    assert actual == machine, stub_exe.name
+    assert dependent_load_flags(stub_exe) == 0x800, f'missing LOAD_LIBRARY_SEARCH_SYSTEM32 on {stub_exe.name}'
     for dependency in imports:
-        assert dependency in system_dlls or dependency.startswith(('api-ms-win-', 'ext-ms-win-')), (helper.name, dependency)
+        assert dependency in system_dlls or dependency.startswith(('api-ms-win-', 'ext-ms-win-')), (stub_exe.name, dependency)
 model = stage / 'shared/models/ggml-small.bin'
 assert model.stat().st_size == 487601967
 assert sha(model) == '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
@@ -245,6 +264,7 @@ if args.setup_stub:
     stub = args.setup_stub.read_bytes()
     machine, _ = pe(args.setup_stub)
     assert machine == 0x14c, 'the setup program must be x86 so it runs on every Windows'
+    assert dependent_load_flags(args.setup_stub) == 0x800, 'setup stub must enforce LOAD_LIBRARY_SEARCH_SYSTEM32'
     assert stub[:2] == b'MZ' and len(stub) < 200 * 1024 * 1024
     setup = args.output / f'pFlow-Setup-{version}-testing.exe'
     with open(setup, 'xb') as out:

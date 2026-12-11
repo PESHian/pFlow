@@ -258,6 +258,7 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
             if (!focusByConn.TryGetValue(peer.ConnectionId, out var report) || report.ReceivedAtMs < before)
                 continue;
             freshCount++;
+            if (!report.HasFocus) continue;
             bool windowMatches = hwnd != 0 && report.WindowHandle == hwnd;
             if (windowMatches && report.CanCompose) {
                 hit = new TextServiceFocusHit(peer.ConnectionId, report);

@@ -70,7 +70,7 @@ internal static class Uninstaller
                     try { folder.Delete(true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { later.Add(folder.FullName); }
                 }
             if (later.Count > 0) RemoveAfterExit(later);
-            const string stayedNote = "Live words at the cursor stayed registered without administrator permission; it does nothing without pFlow, and running pFlow Setup again will replace or remove it.";
+            const string stayedNote = "Live words at the cursor stayed registered without administrator permission; it does nothing without pFlow, and installing pFlow and uninstalling again with administrator permission will remove it.";
             string done = textServiceRemoved ? UninstallEntry.Done : UninstallEntry.Done + "\n\n" + stayedNote;
             if (!quiet) MessageBox.Show(done, Title, MessageBoxButton.OK, MessageBoxImage.Information);
             else if (!textServiceRemoved) Console.Error.WriteLine(stayedNote);

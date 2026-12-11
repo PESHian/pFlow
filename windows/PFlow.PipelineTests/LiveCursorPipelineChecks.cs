@@ -296,7 +296,7 @@ internal static class LiveCursorPipelineChecks
             using var cursor = new LiveCursorSession(chan, () => shown++, w => text = w, () => { });
             cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Before steal");
-            chan.EmitFocus(99, new TextServiceFocusReport(900, 999, TextServiceFocusFlags.CanCompose, 1, ContextId: 5));
+            chan.EmitFocus(99, new TextServiceFocusReport(900, 999, TextServiceFocusFlags.CanCompose | TextServiceFocusFlags.HasFocus, 1, ContextId: 5));
             Check("focus steal clears and opens backup preview", cursor.Phase == LiveCursorPhase.Stopped && shown == 1 && text == "Before steal");
         }
         {
@@ -311,24 +311,23 @@ internal static class LiveCursorPipelineChecks
             Check("helper disconnect switches to backup preview", cursor.Phase == LiveCursorPhase.Stopped && shown == 1);
         }
 
-        // 12. N3: multi-UI-thread Explorer-style process — late FromQuery and mid-take OnConnect from sibling threads do not stop the take
+        // 12. R2 (N3): multi-UI-thread process — unfocused sibling/new threads never stop the take; real focus change always does
         {
             var chan = new FakeLiveChannel();
             int shown = 0;
             using var cursor = new LiveCursorSession(chan, () => shown++, _ => { }, () => { });
             cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Explorer rename text");
-            // Late query reply from a sibling UI thread (different window or hwnd=0, CanCompose=false)
-            chan.EmitFocus(11, new TextServiceFocusReport(600, 100, TextServiceFocusFlags.FromQuery, 2, ContextId: 9));
-            chan.EmitFocus(12, new TextServiceFocusReport(0, 100, TextServiceFocusFlags.FromQuery, 3, ContextId: 0));
-            // Mid-take OnConnect report from a newly connected UI thread
-            chan.EmitFocus(13, new TextServiceFocusReport(700, 100, TextServiceFocusFlags.OnConnect, 4, ContextId: 12));
-            Check("N3 late FromQuery and OnConnect from sibling UI threads do not stop active take",
+            // Unfocused sibling reply and new window thread starting mid-take (HasFocus=false, even with same/other/0 hwnd)
+            chan.EmitFocus(11, new TextServiceFocusReport(600, 100, TextServiceFocusFlags.None, 2, ContextId: 9));
+            chan.EmitFocus(12, new TextServiceFocusReport(0, 100, TextServiceFocusFlags.None, 3, ContextId: 0));
+            chan.EmitFocus(13, new TextServiceFocusReport(500, 100, TextServiceFocusFlags.HasDoc, 4, ContextId: 12));
+            Check("R2 unfocused sibling and new window thread starting mid-take do not stop active take",
                 cursor.Phase == LiveCursorPhase.Showing && shown == 0 && cursor.IsComposingActive);
 
-            // Real focus change (neither FromQuery nor OnConnect) from another UI thread DOES stop the take
-            chan.EmitFocus(11, new TextServiceFocusReport(600, 100, TextServiceFocusFlags.CanCompose, 5, ContextId: 9));
-            Check("N3 real focus change from sibling UI thread stops take and opens preview",
+            // Real focus change (another thread now holds keyboard focus: HasFocus=true) ALWAYS stops the take
+            chan.EmitFocus(11, new TextServiceFocusReport(600, 100, TextServiceFocusFlags.HasFocus | TextServiceFocusFlags.CanCompose, 5, ContextId: 9));
+            Check("R2 real focus change (HasFocus=true on another thread) stops take and opens preview",
                 cursor.Phase == LiveCursorPhase.Stopped && shown == 1 && chan.Events.Any(e => e.StartsWith("clear:10:")));
         }
         {
@@ -336,10 +335,10 @@ internal static class LiveCursorPipelineChecks
             int shown = 0;
             using var cursor = new LiveCursorSession(chan, () => shown++, _ => { }, () => { });
             cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
-            cursor.ApplyUpdate("Target window query");
-            // Query reply for the TARGET window on another connection DOES stop the take
-            chan.EmitFocus(11, new TextServiceFocusReport(500, 100, TextServiceFocusFlags.FromQuery, 2, ContextId: 2));
-            Check("N3 FromQuery for target window on another connection stops active take",
+            cursor.ApplyUpdate("Target thread focus loss");
+            // Target thread itself losing keyboard focus (HasFocus=false on same connection) stops the take
+            chan.EmitFocus(10, new TextServiceFocusReport(500, 100, TextServiceFocusFlags.HasDoc, 2, ContextId: 1));
+            Check("R2 target thread losing keyboard focus stops active take",
                 cursor.Phase == LiveCursorPhase.Stopped && shown == 1);
         }
 

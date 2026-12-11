@@ -92,8 +92,7 @@ enum PFlowFocusFlags : uint32_t {
     FOCUS_HAS_SEL      = 1u << 4,
     FOCUS_OTHER_COMP   = 1u << 5,
     FOCUS_READONLY     = 1u << 6,
-    FOCUS_FROM_QUERY   = 1u << 7,
-    FOCUS_ON_CONNECT   = 1u << 8,
+    FOCUS_HAS_FOCUS    = 1u << 7,
 };
 
 enum PFlowAckFlags : uint32_t {

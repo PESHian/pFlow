@@ -137,17 +137,17 @@ internal static class LiveCursorChecks
             && TextServiceProtocol.ValidFrameLength(TextServiceProtocol.MaxFrameBytes)
             && !TextServiceProtocol.ValidFrameLength(TextServiceProtocol.MaxFrameBytes + 1));
 
-        // Decode Focus (24 bytes with ContextId and FromQuery/OnConnect tags)
+        // Decode Focus (24 bytes with ContextId and HasFocus flag)
         var focusBody = new byte[24];
         BinaryPrimitives.WriteUInt16LittleEndian(focusBody.AsSpan(0, 2), TextServiceProtocol.Version);
         BinaryPrimitives.WriteUInt16LittleEndian(focusBody.AsSpan(2, 2), (ushort)TextServiceMessageType.Focus);
         BinaryPrimitives.WriteUInt64LittleEndian(focusBody.AsSpan(4, 8), 0x1234UL);
         BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(12, 4), 777u);
-        BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(16, 4), (uint)(TextServiceFocusFlags.HasDoc | TextServiceFocusFlags.HasCtx | TextServiceFocusFlags.CanCompose | TextServiceFocusFlags.FromQuery));
+        BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(16, 4), (uint)(TextServiceFocusFlags.HasDoc | TextServiceFocusFlags.HasCtx | TextServiceFocusFlags.CanCompose | TextServiceFocusFlags.HasFocus));
         BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(20, 4), 42u);
-        Check("Focus frame decodes cleanly with ContextId and FromQuery", TextServiceProtocol.TryDecodeBody(focusBody, 500, out var decodedFocus)
+        Check("Focus frame decodes cleanly with ContextId and HasFocus", TextServiceProtocol.TryDecodeBody(focusBody, 500, out var decodedFocus)
             && decodedFocus.Type == TextServiceMessageType.Focus
-            && decodedFocus.Focus is { WindowHandle: 0x1234, ProcessId: 777, CanCompose: true, IsPassword: false, ContextId: 42, FromQuery: true, OnConnect: false });
+            && decodedFocus.Focus is { WindowHandle: 0x1234, ProcessId: 777, CanCompose: true, IsPassword: false, ContextId: 42, HasFocus: true });
 
         // Wrong version rejected
         focusBody[0] = 99;

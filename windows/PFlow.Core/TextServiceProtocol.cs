@@ -14,8 +14,7 @@ public enum TextServiceFocusFlags : uint
     HasSelection = 1u << 4,
     OtherComposing = 1u << 5,
     ReadOnly = 1u << 6,
-    FromQuery = 1u << 7,
-    OnConnect = 1u << 8
+    HasFocus = 1u << 7
 }
 
 [Flags]
@@ -45,8 +44,7 @@ public readonly record struct TextServiceFocusReport(long WindowHandle, uint Pro
     public bool HasSelection => (Flags & TextServiceFocusFlags.HasSelection) != 0;
     public bool OtherComposing => (Flags & TextServiceFocusFlags.OtherComposing) != 0;
     public bool ReadOnly => (Flags & TextServiceFocusFlags.ReadOnly) != 0;
-    public bool FromQuery => (Flags & TextServiceFocusFlags.FromQuery) != 0;
-    public bool OnConnect => (Flags & TextServiceFocusFlags.OnConnect) != 0;
+    public bool HasFocus => (Flags & TextServiceFocusFlags.HasFocus) != 0;
 }
 
 public readonly record struct TextServiceFocusHit(long ConnectionId, TextServiceFocusReport Report);
@@ -261,8 +259,8 @@ public static class TextServiceInstallPolicy
     public const string CtfTipSubKey = @"SOFTWARE\Microsoft\CTF\TIP\{6B7E52C4-3D1A-4A8F-9C22-8F01B4D7A101}";
     public const string ShaValueName = "Sha256";
     public const string ProtocolVersionValueName = "ProtocolVersion";
+    public const string SetupStubFileName = "pFlowTextServiceSetup.exe";
     public const string HelperFileName = "pFlowTextServiceHelper.exe";
-    public const string HelperRegisterArg = "--register";
     public const string HelperUnregisterArg = "--unregister";
 
     public static bool IsValidProgramFilesPath(string? path)

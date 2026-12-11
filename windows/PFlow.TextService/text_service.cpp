@@ -430,7 +430,7 @@ public:
         STDMETHODIMP DoEditSession(TfEditCookie ec) override {
             if (_op == EditOp::Mark) _tip->DoMark(ec, _ctx, _token, _seq, _text);
             else if (_op == EditOp::Clear) _tip->DoClear(ec, _ctx, _token, _seq);
-            else if (_op == EditOp::QueryFocus) _tip->DoQueryFocus(ec, _ctx, _seq);
+            else if (_op == EditOp::QueryFocus) _tip->DoQueryFocus(ec, _ctx);
             return S_OK;
         }
     };
@@ -646,7 +646,7 @@ public:
         return ok;
     }
 
-    void DoQueryFocus(TfEditCookie ec, ITfContext* ctx, uint32_t extraFlags) {
+    void DoQueryFocus(TfEditCookie ec, ITfContext* ctx) {
         // Never reads document text. Reports window, process, and capability/scope bits only.
         TF_STATUS st = {};
         if (ctx) ctx->GetStatus(&st);
@@ -713,42 +713,55 @@ public:
             }
         }
 
-        HWND hwnd = nullptr;
+        HWND viewHwnd = nullptr;
         if (ctx) {
             ITfContextView* view = nullptr;
             if (SUCCEEDED(ctx->GetActiveView(&view)) && view) {
-                view->GetWnd(&hwnd);
+                view->GetWnd(&viewHwnd);
                 view->Release();
             }
         }
-        if (!hwnd) hwnd = GetFocus();
-        HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : GetForegroundWindow();
+        bool hasFocus = false;
+        HWND root = ThreadFocusWindow(viewHwnd, hasFocus);
 
-        uint32_t flags = FOCUS_HAS_DOC | (ctx ? FOCUS_HAS_CTX : 0) | extraFlags;
+        uint32_t flags = FOCUS_HAS_DOC | (ctx ? FOCUS_HAS_CTX : 0) | (hasFocus ? FOCUS_HAS_FOCUS : 0);
         if (readonly) flags |= FOCUS_READONLY;
         if (isPassword) flags |= FOCUS_IS_PASSWORD;
         if (hasSel) flags |= FOCUS_HAS_SEL;
         if (otherComp) flags |= FOCUS_OTHER_COMP;
         if (ctx && !readonly && !emptyCtx && !isPassword) flags |= FOCUS_CAN_COMPOSE;
-        SendFocus(root ? root : hwnd, flags, ContextIdFor(ctx));
+        SendFocus(root, flags, ContextIdFor(ctx));
     }
 
-    void ReportFocusForDoc(ITfDocumentMgr* pdim, uint32_t extraFlags) {
+    static HWND ThreadFocusWindow(HWND viewHwnd, bool& hasFocus) {
+        HWND focus = GetFocus();
+        hasFocus = (focus != nullptr);
+        HWND own = viewHwnd ? viewHwnd : focus;
+        if (!own) return nullptr;
+        HWND root = GetAncestor(own, GA_ROOT);
+        return root ? root : own;
+    }
+
+    void ReportFocusForDoc(ITfDocumentMgr* pdim) {
+        bool hasFocus = false;
         if (!pdim) {
-            SendFocus(GetForegroundWindow(), extraFlags, 0);
+            HWND root = ThreadFocusWindow(nullptr, hasFocus);
+            SendFocus(root, hasFocus ? FOCUS_HAS_FOCUS : 0, 0);
             return;
         }
         ITfContext* ctx = nullptr;
         if (FAILED(pdim->GetTop(&ctx)) || !ctx) {
-            SendFocus(GetForegroundWindow(), FOCUS_HAS_DOC | extraFlags, 0);
+            HWND root = ThreadFocusWindow(nullptr, hasFocus);
+            SendFocus(root, FOCUS_HAS_DOC | (hasFocus ? FOCUS_HAS_FOCUS : 0), 0);
             return;
         }
-        auto* es = new (std::nothrow) EditSession(this, ctx, EditOp::QueryFocus, 0, extraFlags, L"");
+        auto* es = new (std::nothrow) EditSession(this, ctx, EditOp::QueryFocus, 0, 0, L"");
         if (!es) { ctx->Release(); return; }
         HRESULT hrSession = E_FAIL;
         HRESULT hr = ctx->RequestEditSession(_tid, es, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hrSession);
         if (FAILED(hr)) {
-            SendFocus(GetForegroundWindow(), FOCUS_HAS_DOC | FOCUS_HAS_CTX | extraFlags, ContextIdFor(ctx));
+            HWND root = ThreadFocusWindow(nullptr, hasFocus);
+            SendFocus(root, FOCUS_HAS_DOC | FOCUS_HAS_CTX | (hasFocus ? FOCUS_HAS_FOCUS : 0), ContextIdFor(ctx));
         }
         es->Release();
         ctx->Release();
@@ -760,7 +773,7 @@ public:
         _tm->GetFocus(&pdim);
 
         if (msg == WM_PFLOW_QUERY) {
-            ReportFocusForDoc(pdim, lp == 1 ? FOCUS_ON_CONNECT : FOCUS_FROM_QUERY);
+            ReportFocusForDoc(pdim);
             if (pdim) pdim->Release();
             return;
         }
@@ -1011,7 +1024,7 @@ public:
             if (self->_outEvent) ResetEvent(self->_outEvent);
             LeaveCriticalSection(&self->_cs);
 
-            if (self->_msgWnd) PostMessageW(self->_msgWnd, WM_PFLOW_QUERY, 0, 1);
+            if (self->_msgWnd) PostMessageW(self->_msgWnd, WM_PFLOW_QUERY, 0, 0);
 
             uint8_t lenBuf[4];
             while (WaitForSingleObject(self->_stopEvent, 0) != WAIT_OBJECT_0) {
@@ -1127,7 +1140,7 @@ public:
             ScheduleClearOnContext(_compCtx, false);
         }
         if (newCtx) newCtx->Release();
-        ReportFocusForDoc(pdimFocus, 0);
+        ReportFocusForDoc(pdimFocus);
         return S_OK;
     }
     STDMETHODIMP OnPushContext(ITfContext*) override { return S_OK; }

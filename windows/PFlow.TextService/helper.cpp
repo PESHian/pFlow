@@ -1,70 +1,19 @@
-#ifndef UNICODE
-#define UNICODE
-#endif
-#ifndef _UNICODE
-#define _UNICODE
-#endif
-#define WIN32_LEAN_AND_MEAN
 #include "protocol.h"
-#include "embedded_dlls.h"
 #include <aclapi.h>
-#include <bcrypt.h>
 #include <sddl.h>
 #include <objbase.h>
 #include <string>
 #include <vector>
+#ifdef PFLOW_INSTALL_STUB
+#include <bcrypt.h>
+#endif
 
 typedef HRESULT (STDAPICALLTYPE *DllRegFn)();
-
-static bool Sha256Hex(const uint8_t* data, size_t len, std::wstring& hexOut) {
-    BCRYPT_ALG_HANDLE alg = nullptr;
-    BCRYPT_HASH_HANDLE hash = nullptr;
-    bool ok = false;
-    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0) {
-        DWORD objLen = 0, cb = 0;
-        if (BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&objLen, sizeof(objLen), &cb, 0) == 0 && objLen > 0) {
-            std::vector<uint8_t> obj(objLen);
-            if (BCryptCreateHash(alg, &hash, obj.data(), objLen, nullptr, 0, 0) == 0) {
-                uint8_t digest[32] = {};
-                if (BCryptHashData(hash, const_cast<PUCHAR>(data), (ULONG)len, 0) == 0
-                    && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0) {
-                    static const wchar_t kHex[] = L"0123456789abcdef";
-                    hexOut.resize(64);
-                    for (int i = 0; i < 32; i++) {
-                        hexOut[i * 2] = kHex[digest[i] >> 4];
-                        hexOut[i * 2 + 1] = kHex[digest[i] & 0xF];
-                    }
-                    ok = true;
-                }
-                BCryptDestroyHash(hash);
-            }
-        }
-        BCryptCloseAlgorithmProvider(alg, 0);
-    }
-    return ok;
-}
-
-static bool FileSha256Hex(const std::wstring& path, std::wstring& hexOut) {
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER sz = {};
-    bool ok = false;
-    if (GetFileSizeEx(f, &sz) && sz.QuadPart > 0 && sz.QuadPart <= 16 * 1024 * 1024) {
-        std::vector<uint8_t> buf((size_t)sz.QuadPart);
-        DWORD rd = 0;
-        if (ReadFile(f, buf.data(), (DWORD)buf.size(), &rd, nullptr) && rd == buf.size()) {
-            ok = Sha256Hex(buf.data(), buf.size(), hexOut);
-        }
-    }
-    CloseHandle(f);
-    return ok;
-}
 
 static bool IsSidMatchWellKnown(PSID sid, WELL_KNOWN_SID_TYPE kind) {
     BYTE buf[SECURITY_MAX_SID_SIZE];
     DWORD sz = sizeof(buf);
-    if (!CreateWellKnownSid(kind, nullptr, buf, &sz)) return false;
-    return EqualSid(sid, buf) != FALSE;
+    return CreateWellKnownSid(kind, nullptr, buf, &sz) && EqualSid(sid, buf) != FALSE;
 }
 
 static bool IsTrustedOwnerSid(PSID owner, bool allowTrustedInstaller) {
@@ -97,56 +46,6 @@ static bool IsNotReparsePoint(const std::wstring& path) {
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 }
 
-static bool ApplyProtectedAcl(const std::wstring& path, bool isDir) {
-    BYTE adminsBuf[SECURITY_MAX_SID_SIZE], systemBuf[SECURITY_MAX_SID_SIZE], usersBuf[SECURITY_MAX_SID_SIZE];
-    DWORD s1 = sizeof(adminsBuf), s2 = sizeof(systemBuf), s3 = sizeof(usersBuf);
-    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adminsBuf, &s1)) return false;
-    if (!CreateWellKnownSid(WinLocalSystemSid, nullptr, systemBuf, &s2)) return false;
-    if (!CreateWellKnownSid(WinBuiltinUsersSid, nullptr, usersBuf, &s3)) return false;
-    PSID appPkg = nullptr;
-    if (!ConvertStringSidToSidW(L"S-1-15-2-1", &appPkg) || !appPkg) return false;
-
-    DWORD inherit = isDir ? (CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE) : NO_INHERITANCE;
-    EXPLICIT_ACCESS_W ea[4] = {};
-    ea[0].grfAccessPermissions = FILE_ALL_ACCESS;
-    ea[0].grfAccessMode = SET_ACCESS;
-    ea[0].grfInheritance = inherit;
-    ea[0].Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    ea[0].Trustee.ptstrName = (LPWSTR)adminsBuf;
-
-    ea[1].grfAccessPermissions = FILE_ALL_ACCESS;
-    ea[1].grfAccessMode = SET_ACCESS;
-    ea[1].grfInheritance = inherit;
-    ea[1].Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    ea[1].Trustee.ptstrName = (LPWSTR)systemBuf;
-
-    ea[2].grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-    ea[2].grfAccessMode = SET_ACCESS;
-    ea[2].grfInheritance = inherit;
-    ea[2].Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    ea[2].Trustee.ptstrName = (LPWSTR)usersBuf;
-
-    ea[3].grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-    ea[3].grfAccessMode = SET_ACCESS;
-    ea[3].grfInheritance = inherit;
-    ea[3].Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    ea[3].Trustee.ptstrName = (LPWSTR)appPkg;
-
-    PACL dacl = nullptr;
-    bool ok = false;
-    if (SetEntriesInAclW(4, ea, nullptr, &dacl) == ERROR_SUCCESS && dacl) {
-        DWORD res = SetNamedSecurityInfoW(
-            const_cast<LPWSTR>(path.c_str()),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            adminsBuf, nullptr, dacl, nullptr);
-        ok = (res == ERROR_SUCCESS);
-        LocalFree(dacl);
-    }
-    LocalFree(appPkg);
-    return ok;
-}
-
 static bool ReadHklmProgramFiles(std::wstring& outPath) {
     HKEY hk = nullptr;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0, KEY_READ | KEY_WOW64_64KEY, &hk) != ERROR_SUCCESS)
@@ -171,7 +70,6 @@ static bool ReadHklmProgramFiles(std::wstring& outPath) {
     return ok;
 }
 
-// Verify every directory component of ProgramFilesDir is not a reparse point and is trusted-owned.
 static bool VerifyProgramFilesChain(const std::wstring& pfDir) {
     size_t pos = 3;
     while (pos <= pfDir.size()) {
@@ -201,18 +99,100 @@ static bool DeleteTrustedTree(const std::wstring& dir, bool allowRebootQueue) {
                 else DeleteFileW(child.c_str());
             } else if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
                 DeleteTrustedTree(child, allowRebootQueue);
-            } else {
-                if (!DeleteFileW(child.c_str()) && allowRebootQueue) {
-                    MoveFileExW(child.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-                }
+            } else if (!DeleteFileW(child.c_str()) && allowRebootQueue) {
+                MoveFileExW(child.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
             }
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
-    if (!RemoveDirectoryW(dir.c_str()) && allowRebootQueue) {
+    if (!RemoveDirectoryW(dir.c_str()) && allowRebootQueue)
         MoveFileExW(dir.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-    }
     return true;
+}
+
+static HRESULT InvokeDllEntry(const std::wstring& dllPath, const char* entry) {
+    HMODULE mod = LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!mod) return HRESULT_FROM_WIN32(GetLastError());
+    auto fn = reinterpret_cast<DllRegFn>(GetProcAddress(mod, entry));
+    HRESULT hr = fn ? fn() : HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+    FreeLibrary(mod);
+    return hr;
+}
+
+#ifdef PFLOW_INSTALL_STUB
+
+static bool Sha256Hex(const uint8_t* data, size_t len, std::wstring& hexOut) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    bool ok = false;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0) {
+        DWORD objLen = 0, cb = 0;
+        if (BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&objLen, sizeof(objLen), &cb, 0) == 0 && objLen > 0) {
+            std::vector<uint8_t> obj(objLen);
+            if (BCryptCreateHash(alg, &hash, obj.data(), objLen, nullptr, 0, 0) == 0) {
+                uint8_t digest[32] = {};
+                if (BCryptHashData(hash, const_cast<PUCHAR>(data), (ULONG)len, 0) == 0
+                    && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0) {
+                    static const wchar_t kHex[] = L"0123456789abcdef";
+                    hexOut.resize(64);
+                    for (int i = 0; i < 32; i++) {
+                        hexOut[i * 2] = kHex[digest[i] >> 4];
+                        hexOut[i * 2 + 1] = kHex[digest[i] & 0xF];
+                    }
+                    ok = true;
+                }
+                BCryptDestroyHash(hash);
+            }
+        }
+        BCryptCloseAlgorithmProvider(alg, 0);
+    }
+    return ok;
+}
+
+static bool LoadResourceBytes(WORD id, const uint8_t*& ptr, size_t& len) {
+    HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_RCDATA);
+    if (!res) return false;
+    DWORD sz = SizeofResource(nullptr, res);
+    HGLOBAL mem = LoadResource(nullptr, res);
+    const void* locked = mem ? LockResource(mem) : nullptr;
+    if (!locked || sz == 0) return false;
+    ptr = static_cast<const uint8_t*>(locked);
+    len = sz;
+    return true;
+}
+
+static bool ApplyProtectedAcl(const std::wstring& path, bool isDir) {
+    BYTE adminsBuf[SECURITY_MAX_SID_SIZE], systemBuf[SECURITY_MAX_SID_SIZE], usersBuf[SECURITY_MAX_SID_SIZE];
+    DWORD s1 = sizeof(adminsBuf), s2 = sizeof(systemBuf), s3 = sizeof(usersBuf);
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adminsBuf, &s1)) return false;
+    if (!CreateWellKnownSid(WinLocalSystemSid, nullptr, systemBuf, &s2)) return false;
+    if (!CreateWellKnownSid(WinBuiltinUsersSid, nullptr, usersBuf, &s3)) return false;
+    PSID appPkg = nullptr;
+    if (!ConvertStringSidToSidW(L"S-1-15-2-1", &appPkg) || !appPkg) return false;
+
+    DWORD inherit = isDir ? (CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE) : NO_INHERITANCE;
+    EXPLICIT_ACCESS_W ea[4] = {};
+    PSID sids[4] = { adminsBuf, systemBuf, usersBuf, appPkg };
+    DWORD perms[4] = { FILE_ALL_ACCESS, FILE_ALL_ACCESS, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE };
+    for (int i = 0; i < 4; i++) {
+        ea[i].grfAccessPermissions = perms[i];
+        ea[i].grfAccessMode = SET_ACCESS;
+        ea[i].grfInheritance = inherit;
+        ea[i].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        ea[i].Trustee.ptstrName = (LPWSTR)sids[i];
+    }
+
+    PACL dacl = nullptr;
+    bool ok = false;
+    if (SetEntriesInAclW(4, ea, nullptr, &dacl) == ERROR_SUCCESS && dacl) {
+        ok = SetNamedSecurityInfoW(
+            const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            adminsBuf, nullptr, dacl, nullptr) == ERROR_SUCCESS;
+        LocalFree(dacl);
+    }
+    LocalFree(appPkg);
+    return ok;
 }
 
 static bool EnsureTrustedAdminDir(const std::wstring& dir) {
@@ -227,73 +207,50 @@ static bool EnsureTrustedAdminDir(const std::wstring& dir) {
     if (GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES) {
         if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
     }
-    if (!IsNotReparsePoint(dir)) return false;
-    return ApplyProtectedAcl(dir, true);
+    return IsNotReparsePoint(dir) && ApplyProtectedAcl(dir, true);
 }
 
-static HRESULT InvokeDllEntry(const std::wstring& dllPath, const char* entry) {
-    HMODULE mod = LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!mod) return HRESULT_FROM_WIN32(GetLastError());
-    auto fn = reinterpret_cast<DllRegFn>(GetProcAddress(mod, entry));
-    HRESULT hr = fn ? fn() : HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
-    FreeLibrary(mod);
-    return hr;
+static bool WriteLockedFile(const std::wstring& path, const uint8_t* bytes, size_t len) {
+    DWORD a = GetFileAttributesW(path.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES && ((a & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || !HasTrustedOwner(path, false)))
+        DeleteFileW(path.c_str());
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        // Already loaded DLL at the exact same content-addressed path cannot be overwritten; keep if trusted.
+        return a != INVALID_FILE_ATTRIBUTES && IsNotReparsePoint(path) && HasTrustedOwner(path, false) && ApplyProtectedAcl(path, false);
+    }
+    DWORD wr = 0;
+    BOOL wrote = WriteFile(f, bytes, (DWORD)len, &wr, nullptr);
+    CloseHandle(f);
+    if (!wrote || wr != len || !IsNotReparsePoint(path) || !ApplyProtectedAcl(path, false)) {
+        DeleteFileW(path.c_str());
+        return false;
+    }
+    return true;
 }
 
-static bool IsUnderPrefix(const std::wstring& path, const std::wstring& root) {
-    if (path.find(L"..") != std::wstring::npos) return false;
-    std::wstring p = root;
-    if (!p.empty() && p.back() != L'\\') p += L'\\';
-    return path.size() > p.size() && _wcsnicmp(path.c_str(), p.c_str(), p.size()) == 0;
-}
-
-static int DoRegister() {
+static int DoInstall() {
     std::wstring pfDir;
     if (!ReadHklmProgramFiles(pfDir) || !VerifyProgramFilesChain(pfDir)) return 10;
 
-#if defined(__aarch64__)
-    const uint8_t* bytes = kPFlowDllArm64; size_t len = kPFlowDllArm64Len; const wchar_t* expectedSha = kPFlowShaArm64;
-#elif defined(__x86_64__)
-    const uint8_t* bytes = kPFlowDllX64; size_t len = kPFlowDllX64Len; const wchar_t* expectedSha = kPFlowShaX64;
-#else
-    const uint8_t* bytes = kPFlowDllX86; size_t len = kPFlowDllX86Len; const wchar_t* expectedSha = kPFlowShaX86;
-#endif
+    const uint8_t *dllBytes = nullptr, *uninstBytes = nullptr;
+    size_t dllLen = 0, uninstLen = 0;
+    if (!LoadResourceBytes(101, dllBytes, dllLen) || !LoadResourceBytes(102, uninstBytes, uninstLen)) return 11;
 
-    std::wstring memSha;
-    if (!Sha256Hex(bytes, len, memSha) || _wcsicmp(memSha.c_str(), expectedSha) != 0) return 11;
+    std::wstring dllSha;
+    if (!Sha256Hex(dllBytes, dllLen, dllSha)) return 11;
 
     std::wstring appRoot = pfDir + L"\\pFlow";
     std::wstring tsRoot = appRoot + L"\\TextService";
-    std::wstring verDir = tsRoot + L"\\" + memSha.substr(0, 12);
+    std::wstring verDir = tsRoot + L"\\" + dllSha.substr(0, 12);
     std::wstring targetDll = verDir + L"\\pFlowTextService.dll";
+    std::wstring targetHelper = appRoot + L"\\pFlowTextServiceHelper.exe";
 
     if (!EnsureTrustedAdminDir(appRoot)) return 12;
     if (!EnsureTrustedAdminDir(tsRoot)) return 13;
     if (!EnsureTrustedAdminDir(verDir)) return 14;
-
-    DWORD existing = GetFileAttributesW(targetDll.c_str());
-    if (existing != INVALID_FILE_ATTRIBUTES) {
-        if ((existing & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || !HasTrustedOwner(targetDll, false))
-            DeleteFileW(targetDll.c_str());
-    }
-
-    std::wstring diskSha;
-    if (!FileSha256Hex(targetDll, diskSha) || _wcsicmp(diskSha.c_str(), expectedSha) != 0) {
-        HANDLE f = CreateFileW(targetDll.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (f == INVALID_HANDLE_VALUE) return 15;
-        DWORD wr = 0;
-        BOOL wrote = WriteFile(f, bytes, (DWORD)len, &wr, nullptr);
-        CloseHandle(f);
-        if (!wrote || wr != len) { DeleteFileW(targetDll.c_str()); return 16; }
-    }
-    if (!IsNotReparsePoint(targetDll) || !ApplyProtectedAcl(targetDll, false)) {
-        DeleteFileW(targetDll.c_str());
-        return 17;
-    }
-    if (!FileSha256Hex(targetDll, diskSha) || _wcsicmp(diskSha.c_str(), expectedSha) != 0) {
-        DeleteFileW(targetDll.c_str());
-        return 18;
-    }
+    if (!WriteLockedFile(targetHelper, uninstBytes, uninstLen)) return 15;
+    if (!WriteLockedFile(targetDll, dllBytes, dllLen)) return 16;
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HRESULT hr = InvokeDllEntry(targetDll, "DllRegisterServer");
@@ -305,13 +262,12 @@ static int DoRegister() {
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, clsidKey.c_str(), 0, nullptr, 0, KEY_WRITE | KEY_WOW64_64KEY, nullptr, &hk, nullptr) != ERROR_SUCCESS)
         return 21;
     DWORD proto = PFLOW_TS_PROTO_VERSION;
-    LONG r1 = RegSetValueExW(hk, L"Sha256", 0, REG_SZ, reinterpret_cast<const BYTE*>(memSha.c_str()), (DWORD)((memSha.size() + 1) * sizeof(wchar_t)));
+    LONG r1 = RegSetValueExW(hk, L"Sha256", 0, REG_SZ, reinterpret_cast<const BYTE*>(dllSha.c_str()), (DWORD)((dllSha.size() + 1) * sizeof(wchar_t)));
     LONG r2 = RegSetValueExW(hk, L"ProtocolVersion", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&proto), sizeof(proto));
     RegDeleteValueW(hk, L"HostExe");
     RegCloseKey(hk);
     if (r1 != ERROR_SUCCESS || r2 != ERROR_SUCCESS) return 22;
 
-    // Sweep older hash folders strictly inside the admin-owned TextService folder.
     WIN32_FIND_DATAW fd = {};
     HANDLE h = FindFirstFileW((tsRoot + L"\\*").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
@@ -325,6 +281,21 @@ static int DoRegister() {
         FindClose(h);
     }
     return 0;
+}
+
+int wmain(int argc, wchar_t**) {
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (argc != 1) return 2;
+    return DoInstall();
+}
+
+#else
+
+static bool IsUnderPrefix(const std::wstring& path, const std::wstring& root) {
+    if (path.find(L"..") != std::wstring::npos) return false;
+    std::wstring p = root;
+    if (!p.empty() && p.back() != L'\\') p += L'\\';
+    return path.size() > p.size() && _wcsnicmp(path.c_str(), p.c_str(), p.size()) == 0;
 }
 
 static int DoUnregister() {
@@ -355,9 +326,8 @@ static int DoUnregister() {
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, clsidKey.c_str());
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, tipKey.c_str());
 
-    if (GetFileAttributesW(tsRoot.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (GetFileAttributesW(tsRoot.c_str()) != INVALID_FILE_ATTRIBUTES)
         DeleteTrustedTree(tsRoot, true);
-    }
     std::wstring selfHelper = appRoot + L"\\pFlowTextServiceHelper.exe";
     if (GetFileAttributesW(selfHelper.c_str()) != INVALID_FILE_ATTRIBUTES && IsNotReparsePoint(selfHelper) && HasTrustedOwner(selfHelper, false)) {
         if (!DeleteFileW(selfHelper.c_str()))
@@ -372,8 +342,8 @@ static int DoUnregister() {
 
 int wmain(int argc, wchar_t** argv) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (argc != 2) return 2;
-    if (wcscmp(argv[1], L"--register") == 0) return DoRegister();
-    if (wcscmp(argv[1], L"--unregister") == 0) return DoUnregister();
-    return 2;
+    if (argc != 2 || wcscmp(argv[1], L"--unregister") != 0) return 2;
+    return DoUnregister();
 }
+
+#endif
