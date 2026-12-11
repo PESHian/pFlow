@@ -242,20 +242,12 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         return ctrl != IntPtr.Zero ? ctrl : front != IntPtr.Zero ? front : foreground;
     }
 
-    async Task WaitAfterPaste(IntPtr app, Action<bool> setBusy, Func<bool>? stopEarly = null)
+    async Task WaitAfterPaste(IntPtr app, Action<bool> setBusy)
     {
-        for (int elapsed = 0; elapsed < 300; elapsed += 50) {
-            if (stopEarly?.Invoke() == true) { setBusy(false); return; }
-            await Task.Delay(50);
-        }
+        await Task.Delay(300);
         bool busy = !Answers(app, ClipboardReturn.AnswerMs);
         setBusy(busy);
-        if (!busy) {
-            for (int elapsed = 0; elapsed < 500; elapsed += 50) {
-                if (stopEarly?.Invoke() == true) return;
-                await Task.Delay(50);
-            }
-        }
+        if (!busy) await Task.Delay(500);
     }
 
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);

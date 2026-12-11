@@ -41,13 +41,8 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern uint EnumClipboardFormats(uint format);
     [DllImport("user32.dll", SetLastError = true)] internal static extern IntPtr GetClipboardData(uint format);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetClipboardFormatName(uint format, System.Text.StringBuilder name, int length);
-    [DllImport("user32.dll", SetLastError = true)] internal static extern IntPtr SetClipboardData(uint format, IntPtr data);
+    [DllImport("user32.dll")] internal static extern IntPtr SetClipboardData(uint format, IntPtr data);
     [DllImport("user32.dll")] internal static extern uint GetClipboardSequenceNumber();
-    [DllImport("user32.dll")] internal static extern IntPtr GetClipboardOwner();
-    [DllImport("user32.dll")] internal static extern IntPtr GetOpenClipboardWindow();
-    [DllImport("user32.dll")] internal static extern IntPtr GetThreadDesktop(uint threadId);
-    [DllImport("user32.dll")] internal static extern bool SetThreadDesktop(IntPtr desktop);
-    [DllImport("kernel32.dll")] internal static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern uint RegisterClipboardFormat(string name);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetLogicalProcessorInformationEx(int relationship, IntPtr buffer, ref uint length);
     /// One entry per physical core (a core's second hyperthread is not counted): its efficiency
