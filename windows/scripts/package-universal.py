@@ -92,7 +92,7 @@ def dependent_load_flags(path):
     for i in range(struct.unpack_from('<H', data, start + 6)[0]):
         _, address, size, pointer = struct.unpack_from('<IIII', data, table + 40 * i + 8)
         if address <= rva < address + size:
-            return struct.unpack_from('<H', data, pointer + (rva - address) + (0x56 if is64 else 0x36))[0]
+            return struct.unpack_from('<H', data, pointer + (rva - address) + (0x4e if is64 else 0x36))[0]
     return 0
 
 
