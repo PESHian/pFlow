@@ -1,6 +1,10 @@
 #pragma once
+#ifndef UNICODE
 #define UNICODE
+#endif
+#ifndef _UNICODE
 #define _UNICODE
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <msctf.h>
@@ -70,7 +74,6 @@ static const IID PFLOW_IID_ITfInputScope = {
 // Wire frame: uint32 bodyBytes (4..8192) + uint16 version (1) + uint16 type + payload.
 static const uint16_t PFLOW_TS_PROTO_VERSION = 1;
 static const uint32_t PFLOW_TS_MAX_FRAME = 8192;
-static const wchar_t* PFLOW_HOST_EXE_VALUE = L"HostExe";
 
 enum PFlowMsgType : uint16_t {
     MSG_FOCUS      = 1,  // TIP -> pFlow: [u64 hwnd][u32 pid][u32 flags][u32 contextId]
@@ -89,6 +92,8 @@ enum PFlowFocusFlags : uint32_t {
     FOCUS_HAS_SEL      = 1u << 4,
     FOCUS_OTHER_COMP   = 1u << 5,
     FOCUS_READONLY     = 1u << 6,
+    FOCUS_FROM_QUERY   = 1u << 7,
+    FOCUS_ON_CONNECT   = 1u << 8,
 };
 
 enum PFlowAckFlags : uint32_t {

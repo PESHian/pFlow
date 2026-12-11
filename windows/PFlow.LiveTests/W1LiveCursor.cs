@@ -23,6 +23,11 @@ internal static partial class Program
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int nCmdShow);
     [DllImport("user32.dll", EntryPoint = "GetGUIThreadInfo")] static extern bool W1GetGUIThreadInfo(uint threadId, ref W1GuiThreadInfo info);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref W1Point pt);
+    delegate bool W1EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll", EntryPoint = "EnumWindows")] static extern bool W1EnumWindows(W1EnumWindowsProc proc, IntPtr lParam);
+    [DllImport("user32.dll", EntryPoint = "IsWindowVisible")] static extern bool W1IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)] static extern int W1GetClassName(IntPtr hwnd, System.Text.StringBuilder sb, int cap);
+    static string W1ClassName(IntPtr hwnd) { var sb = new System.Text.StringBuilder(128); int n = W1GetClassName(hwnd, sb, sb.Capacity); return n > 0 ? sb.ToString() : ""; }
     [StructLayout(LayoutKind.Sequential)] struct W1Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct W1Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct W1GuiThreadInfo
@@ -91,6 +96,7 @@ internal static partial class Program
         if (appArg == "stress") { await RunStress(); return; }
         if (appArg == "pipe-refusal") { await RunPipeRefusal(); return; }
         if (appArg == "sizelimit") { await RunSizeLimit(); return; }
+        if (appArg == "helper-checks") { await RunHelperChecks(); return; }
 
         string assets = Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "pFlow", "engine"))
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "pFlow")
@@ -141,11 +147,7 @@ internal static partial class Program
 
         KeyboardHook.PersonTag = PersonTag;
         using var keys = new KeyboardHook(onTrigger, "rightAlt") { Enabled = true };
-        using var spacingWatch = new SpacingWatch(
-            (vk, ctrl, alt, win, typed) => caretSpacing.OnKeyDown(vk, ctrl, alt, win, typed),
-            () => caretSpacing.OnClick(),
-            keys.IsActivationKey,
-            () => ((LiveCursorSession?)typeof(PFlow.Windows.Program).GetField("liveCursor", AppFields)!.GetValue(app))?.OnPersonInputInHook(150));
+        using var spacingWatch = app.CreateSpacingWatch(keys.IsActivationKey);
 
         foreach (var (name, val) in new (string, object)[] {
             ("store", store), ("whisper", whisper), ("textModel", textModel),
@@ -780,6 +782,74 @@ internal static partial class Program
                 }
             }
 
+            // 8. Explorer (N3 multi-UI-thread process): file rename box + address bar
+            if (appArg is "all" or "explorer") {
+                Console.WriteLine("=== W1 APP: Explorer (rename box + address bar) ===");
+                string expDir = Path.Combine(directory, "explorer-test");
+                Directory.CreateDirectory(expDir);
+                string targetFile = Path.Combine(expDir, "w1-sample.txt");
+                File.WriteAllText(targetFile, "x");
+                var existingExp = new HashSet<IntPtr>();
+                W1EnumWindows((h, _) => { if (W1IsWindowVisible(h) && W1ClassName(h) == "CabinetWClass") existingExp.Add(h); return true; }, IntPtr.Zero);
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{expDir}\"") { UseShellExecute = true });
+                IntPtr expWin = IntPtr.Zero;
+                for (int i = 0; i < 60 && expWin == IntPtr.Zero; i++) {
+                    await Task.Delay(200);
+                    W1EnumWindows((h, _) => {
+                        if (!existingExp.Contains(h) && W1IsWindowVisible(h) && W1ClassName(h) == "CabinetWClass") {
+                            expWin = h;
+                            return false;
+                        }
+                        return true;
+                    }, IntPtr.Zero);
+                }
+                Check("Explorer window opened", expWin != IntPtr.Zero);
+                try {
+                    ShowWindow(expWin, 3); await Task.Delay(600);
+                    await Front(expWin, "Explorer"); await Task.Delay(400);
+
+                    // 8a. Explorer address bar (Alt+D -> Backspace to clear selection -> live dictation)
+                    await Front(expWin, "Explorer address bar");
+                    Keys(0x12, 0x44); // Alt+D focuses address bar edit control
+                    await Task.Delay(400);
+                    Native.Send(Native.Key(0x08), Native.Key(0x08, true)); // Backspace clears selected path so L2 sees no selection
+                    await Task.Delay(400);
+                    var rAddr = await RunRealAppTake("explorer-addressbar", expWin, wavLong, true, LiveTextModes.Show);
+                    bool addrClip = DocsRead() == marker;
+                    string addrText = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
+                    Console.WriteLine($"W1_EXPLORER addressbar cursor={rAddr.StartedCursor} shown={rAddr.ConfirmedShown} chars={rAddr.MaxChars} preview={rAddr.PreviewShown} prompt={rAddr.PromptShown} exact={DocsMatch.Exact(addrText, rAddr.FinalText, true)} clip={addrClip}");
+                    Native.Send(Native.Key(0x1B), Native.Key(0x1B, true)); // Esc dismisses address bar edit
+                    await Task.Delay(300);
+                    Check("Explorer address bar: live at cursor stayed Showing (N3) and delivered cleanly",
+                        rAddr.StartedCursor && rAddr.ConfirmedShown > 0 && !rAddr.PreviewShown && !rAddr.PromptShown && rAddr.HistoryAdded
+                        && DocsMatch.Exact(addrText, rAddr.FinalText, true) && addrClip);
+
+                    // 8b. Explorer file rename box (click item list -> Home -> F2 -> Backspace -> live dictation)
+                    await DocsClipboard(marker);
+                    await Front(expWin, "Explorer rename box");
+                    ClickWindowCenter(expWin, 0.45, 0.35);
+                    await Task.Delay(300);
+                    Native.Send(Native.Key(0x24), Native.Key(0x24, true)); // Home selects first file in folder
+                    await Task.Delay(250);
+                    Native.Send(Native.Key(0x71), Native.Key(0x71, true)); // F2 opens inline rename Edit control
+                    await Task.Delay(400);
+                    Native.Send(Native.Key(0x08), Native.Key(0x08, true)); // Backspace clears selected filename stem so L2 sees no selection
+                    await Task.Delay(400);
+                    var rRename = await RunRealAppTake("explorer-rename", expWin, wavLong, true, LiveTextModes.Show);
+                    bool renameClip = DocsRead() == marker;
+                    string renameText = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
+                    Console.WriteLine($"W1_EXPLORER renamebox cursor={rRename.StartedCursor} shown={rRename.ConfirmedShown} chars={rRename.MaxChars} preview={rRename.PreviewShown} prompt={rRename.PromptShown} exact={DocsMatch.Exact(renameText, rRename.FinalText, true)} clip={renameClip}");
+                    Native.Send(Native.Key(0x1B), Native.Key(0x1B, true)); // Esc cancels rename so temp file stays clean
+                    await Task.Delay(300);
+                    Check("Explorer rename box: live at cursor stayed Showing (N3) and delivered cleanly",
+                        rRename.StartedCursor && rRename.ConfirmedShown > 0 && !rRename.PreviewShown && !rRename.PromptShown && rRename.HistoryAdded
+                        && DocsMatch.Exact(renameText, rRename.FinalText, true) && renameClip);
+                } finally {
+                    PostMessage(expWin, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                    await Task.Delay(400);
+                }
+            }
+
             Console.WriteLine("W1_PASSLINE_ALL_OK");
         } finally {
             WaveRecorder.TestAudioPcm = null;
@@ -790,6 +860,87 @@ internal static partial class Program
             capsule.Close();
             if (original != null) await DocsClipboard(original);
         }
+    }
+
+    /// K1/K2/N2/N4/M2 checks on the real installed Setup output and helper binary.
+    static async Task RunHelperChecks()
+    {
+        Console.WriteLine("=== W1 HELPER, ACL, REGISTRY & POST-KILL IDLE CHECKS ===");
+        string? pf = TextServiceRegistration.ReadProgramFilesDir();
+        Check("N2 ProgramFilesDir read from 64-bit HKLM", pf != null && TextServiceInstallPolicy.IsValidProgramFilesPath(pf));
+        string appRoot = TextServiceInstallPolicy.AppRoot(pf!);
+        string helper = TextServiceInstallPolicy.HelperPath(pf!);
+        string localTs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "pFlow", "text-service");
+
+        Check("K2 helper exists in Program Files and no text-service in LocalAppData",
+            File.Exists(helper) && !Directory.Exists(localTs));
+        Check("K2 TextServiceRegistration.IsRegistered() true", TextServiceRegistration.IsRegistered());
+
+        using (var hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine,
+            Environment.Is64BitOperatingSystem ? Microsoft.Win32.RegistryView.Registry64 : Microsoft.Win32.RegistryView.Registry32))
+        using (var clsid = hklm.OpenSubKey(TextServiceInstallPolicy.ClsidSubKey))
+        using (var inproc = hklm.OpenSubKey(TextServiceInstallPolicy.InprocSubKey)) {
+            string? regDll = inproc?.GetValue(null) as string;
+            object? proto = clsid?.GetValue(TextServiceInstallPolicy.ProtocolVersionValueName);
+            object? hostExe = clsid?.GetValue("HostExe");
+            Check("N4 HKLM HostExe is absent and ProtocolVersion matches",
+                hostExe == null && proto is int p && p == TextServiceProtocol.Version
+                && TextServiceInstallPolicy.IsUnderTrustedRoot(regDll, TextServiceInstallPolicy.MachineRoot(pf!)));
+            var dirAcl = new DirectoryInfo(appRoot).GetAccessControl();
+            var helperAcl = new FileInfo(helper).GetAccessControl();
+            var dllAcl = new FileInfo(regDll!).GetAccessControl();
+            var admins = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+            Check("K2 protected admin ACLs on Program Files\\pFlow, helper, and DLL",
+                dirAcl.AreAccessRulesProtected && admins.Equals(dirAcl.GetOwner(typeof(System.Security.Principal.SecurityIdentifier)))
+                && helperAcl.AreAccessRulesProtected && admins.Equals(helperAcl.GetOwner(typeof(System.Security.Principal.SecurityIdentifier)))
+                && dllAcl.AreAccessRulesProtected && admins.Equals(dllAcl.GetOwner(typeof(System.Security.Principal.SecurityIdentifier))));
+        }
+
+        // Helper refuses any path or unexpected arguments with exit code 2
+        foreach (string badArgs in new[] { @"--register C:\evil.dll", @"C:\evil.dll", "--bogus", "" }) {
+            using var p = Process.Start(new ProcessStartInfo(helper, badArgs) { UseShellExecute = false, CreateNoWindow = true })!;
+            p.WaitForExit(10000);
+            Check($"K2 helper rejects '{badArgs}' with exit 2 (got {p.ExitCode})", p.HasExited && p.ExitCode == 2);
+        }
+
+        // M2: zero polling after pFlow.exe is force-killed (Notepad CPU stays ~0 ms over 3 s)
+        string installedExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "pFlow", "pFlow.exe");
+        Check("installed pFlow.exe exists", File.Exists(installedExe));
+        foreach (var p in Process.GetProcessesByName("pFlow")) { try { p.Kill(true); p.WaitForExit(3000); } catch { } }
+        foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(true); p.WaitForExit(3000); } catch { } }
+
+        string dir = Path.Combine(root, "w1-idle-" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(dir);
+        string npFile = Path.Combine(dir, "idle.txt");
+        File.WriteAllText(npFile, "");
+
+        var pflowProc = Process.Start(new ProcessStartInfo(installedExe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installedExe) })!;
+        await Task.Delay(2500);
+        Process.Start(new ProcessStartInfo("notepad.exe", $"\"{npFile}\"") { UseShellExecute = false });
+        Process? npProc = null;
+        for (int i = 0; i < 40 && npProc == null; i++) {
+            await Task.Delay(200);
+            npProc = Process.GetProcessesByName("Notepad").FirstOrDefault(x => x.MainWindowHandle != IntPtr.Zero);
+        }
+        Check("M2 Notepad started while installed pFlow.exe running", npProc != null);
+        try {
+            await Task.Delay(1500);
+            // Force-kill pFlow.exe without clean Dispose() so wake event would stay signaled unless add-on resets it.
+            if (!pflowProc.HasExited) { pflowProc.Kill(true); pflowProc.WaitForExit(5000); }
+            await Task.Delay(1200);
+            npProc!.Refresh();
+            var cpuBefore = npProc.TotalProcessorTime;
+            await Task.Delay(3000);
+            npProc.Refresh();
+            double cpuDeltaMs = (npProc.TotalProcessorTime - cpuBefore).TotalMilliseconds;
+            Console.WriteLine($"W1_IDLE_AFTER_KILL notepad_cpu_delta_ms={cpuDeltaMs:F1}");
+            Check($"M2 Notepad idle after pFlow force-kill (cpuDelta={cpuDeltaMs:F1} ms < 50 ms)", cpuDeltaMs < 50.0);
+        } finally {
+            try { if (!pflowProc.HasExited) pflowProc.Kill(true); } catch { }
+            foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(true); } catch { } }
+        }
+
+        Console.WriteLine("W1_HELPER_CHECKS_OK");
     }
 
     /// Item 8 (S7): Measures a real long live composition in Notepad past DefaultMaxBytes (3500 bytes).

@@ -22,6 +22,5 @@
     <Content Include="Licenses/*"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="../engine/$(RuntimeIdentifier)/*" Link="engine/%(Filename)%(Extension)"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="../text-engine/$(RuntimeIdentifier)/*" Link="text-engine/%(Filename)%(Extension)"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="../text-service/$(RuntimeIdentifier)/*" Link="text-service/%(Filename)%(Extension)"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
   </ItemGroup>
 </Project>

@@ -94,7 +94,7 @@ for architecture, machine in machines.items():
     source = args.artifacts / 'payloads' / ('win-' + architecture)
     dest = stage / 'payloads' / source.name
     shutil.copytree(source, dest)
-    required = ['pFlow.exe', 'engine/whisper-cli.exe', 'engine/pflow-whisper.exe', 'text-service/pFlowTextService.dll']
+    required = ['pFlow.exe', 'engine/whisper-cli.exe', 'engine/pflow-whisper.exe']
     if architecture == 'x64':
         required.extend(['engine/pflow-whisper-avx.exe', 'engine/pflow-whisper-avx2.exe', 'engine/pflow-whisper-vulkan.exe'])  # chosen at run time on processors with AVX2 (SpeechEngine.Choose)
     for name in required:
@@ -131,7 +131,7 @@ for architecture, machine in machines.items():
         companion.unlink()
     if architecture == 'x86':
         assert not (dest / 'text-engine').exists()
-    for directory in ('engine', 'text-engine', 'parakeet-engine', 'text-service'):
+    for directory in ('engine', 'text-engine', 'parakeet-engine'):
         folder = dest / directory
         if not folder.exists():
             continue
@@ -152,12 +152,24 @@ for architecture, machine in machines.items():
         assert (dest / 'parakeet-engine/sherpa-onnx-c-api.dll').is_file()
     for name in ('pFlow.dll', 'PFlow.Core.dll'):
         assert sha(dest / name) == sha(source / name), 'Do not change tested application assemblies'
-    ts_hashes = (scripts.parent / 'PFlow.Core/TextServiceHashes.cs').read_text()
-    ts_key = {'x64': 'X64', 'x86': 'X86', 'arm64': 'Arm64'}[architecture]
-    ts_match = re.search(rf'public const string {ts_key} = "([a-f0-9]{{64}})";', ts_hashes)
-    assert ts_match and sha(dest / 'text-service/pFlowTextService.dll') == ts_match.group(1), f'text-service hash mismatch ({architecture})'
+    assert not (dest / 'text-service').exists(), 'text-service helper belongs in shared/, not in per-user payloads'
 
 shutil.copytree(args.artifacts / 'shared', stage / 'shared')
+for architecture, machine in machines.items():
+    ts_src = args.artifacts / 'shared' / 'text-service' / ('win-' + architecture)
+    if not ts_src.exists():
+        ts_src = scripts.parent / 'text-service' / ('win-' + architecture)
+    ts_dst = stage / 'shared' / 'text-service' / ('win-' + architecture)
+    if not ts_dst.exists():
+        shutil.copytree(ts_src, ts_dst)
+    helper = ts_dst / 'pFlowTextServiceHelper.exe'
+    sha_txt = ts_dst / 'sha256.txt'
+    assert helper.is_file() and sha_txt.is_file(), f'missing text-service helper ({architecture})'
+    assert re.fullmatch(r'[a-f0-9]{64}', sha_txt.read_text().strip()), f'invalid text-service sha256.txt ({architecture})'
+    actual, imports = pe(helper)
+    assert actual == machine, helper.name
+    for dependency in imports:
+        assert dependency in system_dlls or dependency.startswith(('api-ms-win-', 'ext-ms-win-')), (helper.name, dependency)
 model = stage / 'shared/models/ggml-small.bin'
 assert model.stat().st_size == 487601967
 assert sha(model) == '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'

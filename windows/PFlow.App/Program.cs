@@ -49,8 +49,6 @@ internal sealed partial class Program : Application
         // Children inherit this mode: a missing optional GPU DLL must never open a Windows error box.
         NativeErrorDialogs.Suppress();
         if (InstalledCopies.RunsFromPackage(Environment.ProcessPath ?? "")) { MessageBox.Show("Install pFlow first: double-click pFlow Setup.", "pFlow by Pesh"); return 0; }
-        if (args.Contains(TextServiceRegistration.RegisterSwitch)) return TextServiceRegistration.RunRegisterInProcess();
-        if (args.Contains(TextServiceRegistration.UnregisterSwitch)) return TextServiceRegistration.RunUnregisterInProcess();
         if (args.Contains(UninstallEntry.UninstallSwitch)) return Uninstaller.Run(args.Contains("--quiet"));
         var app = new Program();
         // An older copy left by an install elsewhere gives way; a copy of this version or newer stays,
@@ -61,6 +59,13 @@ internal sealed partial class Program : Application
         app.Startup += (_, _) => app.Start(args);
         return app.Run();
     }
+    internal SpacingWatch CreateSpacingWatch(Func<Native.HookKey, bool>? isActivationKey) =>
+        new(
+            (vk, ctrl, alt, win, typed) => caretSpacing.OnKeyDown(vk, ctrl, alt, win, typed),
+            () => caretSpacing.OnClick(),
+            isActivationKey,
+            () => Volatile.Read(ref liveCursor)?.OnPersonInputInHook(LiveCursorState.L5ClearHoldMs));
+
     void Start(string[] args)
     {
         try {
@@ -96,11 +101,7 @@ internal sealed partial class Program : Application
             keyboard = new KeyboardHook(OnTrigger, store.Preferences.ActivationKey) { Enabled = store.Preferences.Enabled };
             textService = new TextServiceHost();
             textService.Start();
-            spacingWatch = new SpacingWatch(
-                (vk, ctrl, alt, win, typed) => caretSpacing.OnKeyDown(vk, ctrl, alt, win, typed),
-                () => caretSpacing.OnClick(),
-                keyboard.IsActivationKey,
-                () => Volatile.Read(ref liveCursor)?.OnPersonInputInHook(150));
+            spacingWatch = CreateSpacingWatch(keyboard.IsActivationKey);
             foreach (var floating in new Window[] { capsule, preview, prompt }) floating.SourceInitialized += (sender, _) => {
                 var w = (Window)sender!;
                 IntPtr h = new WindowInteropHelper(w).Handle;

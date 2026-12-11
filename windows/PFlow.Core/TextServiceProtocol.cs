@@ -13,7 +13,9 @@ public enum TextServiceFocusFlags : uint
     IsPassword = 1u << 3,
     HasSelection = 1u << 4,
     OtherComposing = 1u << 5,
-    ReadOnly = 1u << 6
+    ReadOnly = 1u << 6,
+    FromQuery = 1u << 7,
+    OnConnect = 1u << 8
 }
 
 [Flags]
@@ -43,6 +45,8 @@ public readonly record struct TextServiceFocusReport(long WindowHandle, uint Pro
     public bool HasSelection => (Flags & TextServiceFocusFlags.HasSelection) != 0;
     public bool OtherComposing => (Flags & TextServiceFocusFlags.OtherComposing) != 0;
     public bool ReadOnly => (Flags & TextServiceFocusFlags.ReadOnly) != 0;
+    public bool FromQuery => (Flags & TextServiceFocusFlags.FromQuery) != 0;
+    public bool OnConnect => (Flags & TextServiceFocusFlags.OnConnect) != 0;
 }
 
 public readonly record struct TextServiceFocusHit(long ConnectionId, TextServiceFocusReport Report);
@@ -88,8 +92,8 @@ public static class TextServiceProtocol
     public static string PipeName(string userSid, uint sessionId) =>
         $"pflow-live-v1-{userSid}-{sessionId}";
 
-    public static string WakeEventName(string userSid, uint sessionId) =>
-        $"Local\\pflow-live-wake-v1-{userSid}-{sessionId}";
+    public static string WakeEventName(string userSid, uint sessionId, uint integrityRid) =>
+        $"Local\\pflow-live-wake-v1-{userSid}-{sessionId}-{integrityRid}";
 
     public static bool SameUserSid(string? expectedSid, string? actualSid) =>
         !string.IsNullOrWhiteSpace(expectedSid)
@@ -248,7 +252,7 @@ public sealed class LiveChannelTracker
     }
 }
 
-/// Pure registration/update check: enforces trusted root, compiled-in SHA-256, and HostExe match.
+/// Pure registration/update check: enforces 64-bit ProgramFilesDir root, protocol version, and SHA-256.
 public static class TextServiceInstallPolicy
 {
     public const string Clsid = "{6B7E52C4-3D1A-4A8F-9C22-8F01B4D7A101}";
@@ -256,7 +260,30 @@ public static class TextServiceInstallPolicy
     public const string InprocSubKey = ClsidSubKey + @"\InprocServer32";
     public const string CtfTipSubKey = @"SOFTWARE\Microsoft\CTF\TIP\{6B7E52C4-3D1A-4A8F-9C22-8F01B4D7A101}";
     public const string ShaValueName = "Sha256";
-    public const string HostExeValueName = "HostExe";
+    public const string ProtocolVersionValueName = "ProtocolVersion";
+    public const string HelperFileName = "pFlowTextServiceHelper.exe";
+    public const string HelperRegisterArg = "--register";
+    public const string HelperUnregisterArg = "--unregister";
+
+    public static bool IsValidProgramFilesPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string p = path.Trim();
+        if (p.Length < 4 || p.Contains("..", StringComparison.Ordinal) || p.Contains('/', StringComparison.Ordinal))
+            return false;
+        char drive = p[0];
+        bool asciiLetter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
+        return asciiLetter && p[1] == ':' && p[2] == '\\';
+    }
+
+    public static string AppRoot(string programFilesDir) =>
+        programFilesDir.TrimEnd('\\') + @"\pFlow";
+
+    public static string MachineRoot(string programFilesDir) =>
+        AppRoot(programFilesDir) + @"\TextService";
+
+    public static string HelperPath(string programFilesDir) =>
+        AppRoot(programFilesDir) + @"\" + HelperFileName;
 
     public static bool MatchesCompiledHash(string? actualSha256, string? expectedSha256)
     {
@@ -275,6 +302,17 @@ public static class TextServiceInstallPolicy
         return normPath.StartsWith(normRoot, StringComparison.OrdinalIgnoreCase);
     }
 
+    public static bool IsUsableRegistration(
+        bool registered,
+        string? registeredDllPath,
+        bool registeredFileExists,
+        string trustedRoot,
+        uint registeredProtocolVersion) =>
+        registered
+        && registeredFileExists
+        && registeredProtocolVersion == TextServiceProtocol.Version
+        && IsUnderTrustedRoot(registeredDllPath, trustedRoot);
+
     public static bool NeedsRegistration(
         bool registered,
         string? registeredDllPath,
@@ -282,15 +320,13 @@ public static class TextServiceInstallPolicy
         string? registeredSha256,
         string expectedSha256,
         string trustedRoot,
-        string? registeredHostExe = null,
-        string? expectedHostExe = null)
+        uint registeredProtocolVersion = TextServiceProtocol.Version,
+        bool helperExists = true)
     {
-        if (!registered || string.IsNullOrWhiteSpace(registeredDllPath) || !registeredFileExists) return true;
-        if (!IsUnderTrustedRoot(registeredDllPath, trustedRoot)) return true;
-        if (!MatchesCompiledHash(registeredSha256, expectedSha256)) return true;
-        if (!string.IsNullOrWhiteSpace(expectedHostExe)
-            && !string.Equals(registeredHostExe?.Trim(), expectedHostExe.Trim(), StringComparison.OrdinalIgnoreCase))
+        if (!IsUsableRegistration(registered, registeredDllPath, registeredFileExists, trustedRoot, registeredProtocolVersion))
             return true;
+        if (!helperExists) return true;
+        if (!MatchesCompiledHash(registeredSha256, expectedSha256)) return true;
         return false;
     }
 

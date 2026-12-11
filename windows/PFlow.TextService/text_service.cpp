@@ -36,30 +36,6 @@ static std::wstring Utf8ToWide(const uint8_t* data, size_t len) {
     return w;
 }
 
-static bool GetCurrentUserSidAndSession(std::wstring& sidOut, DWORD& sessionOut) {
-    HANDLE tok = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
-    DWORD needed = 0;
-    GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
-    bool ok = false;
-    if (needed > 0) {
-        std::vector<uint8_t> buf(needed);
-        if (GetTokenInformation(tok, TokenUser, buf.data(), needed, &needed)) {
-            auto* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
-            LPWSTR sidStr = nullptr;
-            if (ConvertSidToStringSidW(tu->User.Sid, &sidStr) && sidStr) {
-                sessionOut = 0;
-                ProcessIdToSessionId(GetCurrentProcessId(), &sessionOut);
-                sidOut = sidStr;
-                LocalFree(sidStr);
-                ok = true;
-            }
-        }
-    }
-    CloseHandle(tok);
-    return ok;
-}
-
 static bool GetTokenIntegrityRid(HANDLE tok, DWORD& ridOut) {
     DWORD needed = 0;
     GetTokenInformation(tok, TokenIntegrityLevel, nullptr, 0, &needed);
@@ -74,24 +50,27 @@ static bool GetTokenIntegrityRid(HANDLE tok, DWORD& ridOut) {
     return true;
 }
 
-static bool ReadHklmHostExe(std::wstring& outPath) {
-    std::wstring subkey = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + CLSID_PFlowTextService_STR;
-    HKEY hk = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hk) != ERROR_SUCCESS) {
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), 0, KEY_READ, &hk) != ERROR_SUCCESS) return false;
-    }
-    DWORD type = 0, bytes = 0;
+static bool GetCurrentUserSidSessionAndIl(std::wstring& sidOut, DWORD& sessionOut, DWORD& ilOut) {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
+    DWORD needed = 0;
+    GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
     bool ok = false;
-    if (RegQueryValueExW(hk, PFLOW_HOST_EXE_VALUE, nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS
-        && type == REG_SZ && bytes >= sizeof(wchar_t) && bytes <= 4096) {
-        std::wstring buf(bytes / sizeof(wchar_t), L'\0');
-        if (RegQueryValueExW(hk, PFLOW_HOST_EXE_VALUE, nullptr, &type, reinterpret_cast<LPBYTE>(&buf[0]), &bytes) == ERROR_SUCCESS) {
-            size_t nul = buf.find(L'\0');
-            if (nul != std::wstring::npos) buf.resize(nul);
-            if (!buf.empty()) { outPath = std::move(buf); ok = true; }
+    if (needed > 0 && GetTokenIntegrityRid(tok, ilOut)) {
+        std::vector<uint8_t> buf(needed);
+        if (GetTokenInformation(tok, TokenUser, buf.data(), needed, &needed)) {
+            auto* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
+            LPWSTR sidStr = nullptr;
+            if (ConvertSidToStringSidW(tu->User.Sid, &sidStr) && sidStr) {
+                sessionOut = 0;
+                ProcessIdToSessionId(GetCurrentProcessId(), &sessionOut);
+                sidOut = sidStr;
+                LocalFree(sidStr);
+                ok = true;
+            }
         }
     }
-    RegCloseKey(hk);
+    CloseHandle(tok);
     return ok;
 }
 
@@ -120,16 +99,7 @@ static bool VerifyServerPipe(HANDLE h) {
                 && GetTokenInformation(srvTok, TokenUser, srvBuf.data(), srvNeed, &srvNeed)) {
                 auto* myU = reinterpret_cast<TOKEN_USER*>(myBuf.data());
                 auto* srvU = reinterpret_cast<TOKEN_USER*>(srvBuf.data());
-                if (EqualSid(myU->User.Sid, srvU->User.Sid)) {
-                    std::wstring expectedExe;
-                    wchar_t actualExe[1024] = {};
-                    DWORD cap = (DWORD)(sizeof(actualExe) / sizeof(actualExe[0]));
-                    if (ReadHklmHostExe(expectedExe)
-                        && QueryFullProcessImageNameW(srvProc, 0, actualExe, &cap)
-                        && _wcsicmp(actualExe, expectedExe.c_str()) == 0) {
-                        ok = true;
-                    }
-                }
+                if (EqualSid(myU->User.Sid, srvU->User.Sid)) ok = true;
             }
         }
     }
@@ -280,8 +250,9 @@ public:
     ITfContext* _compCtx = nullptr;
     TfGuidAtom _dispAtom = TF_INVALID_GUIDATOM;
 
-    // Take state (UI thread only)
+    // Take state (UI thread only, _clearedToken guarded by _cs)
     uint64_t _activeToken = 0;
+    uint64_t _clearedToken = 0;
     uint32_t _lastSeq = 0;
     bool _lastTermLeftover = false;
     uint32_t _nextContextId = 1;
@@ -459,7 +430,7 @@ public:
         STDMETHODIMP DoEditSession(TfEditCookie ec) override {
             if (_op == EditOp::Mark) _tip->DoMark(ec, _ctx, _token, _seq, _text);
             else if (_op == EditOp::Clear) _tip->DoClear(ec, _ctx, _token, _seq);
-            else if (_op == EditOp::QueryFocus) _tip->DoQueryFocus(ec, _ctx);
+            else if (_op == EditOp::QueryFocus) _tip->DoQueryFocus(ec, _ctx, _seq);
             return S_OK;
         }
     };
@@ -484,6 +455,11 @@ public:
     void ClearExistingComposition(TfEditCookie ec, ITfContext* ctx, bool* leftoverOut) {
         if (leftoverOut) *leftoverOut = false;
         if (!_comp) return;
+        // M1: edit cookie belongs to ctx; never clear _comp using another context's cookie.
+        if (_compCtx && ctx && _compCtx != ctx) {
+            ScheduleClearOnContext(_compCtx, false);
+            return;
+        }
         ITfContext* useCtx = _compCtx ? _compCtx : ctx;
         ITfRange* range = nullptr;
         HRESULT hr = _comp->GetRange(&range);
@@ -518,6 +494,11 @@ public:
             SendAck(token, seq, 0, 0);
             return;
         }
+        bool cleared = false;
+        EnterCriticalSection(&_cs);
+        cleared = (_clearedToken != 0 && token == _clearedToken);
+        LeaveCriticalSection(&_cs);
+        if (cleared) return;
         // Reject stale sequence for the same take token
         if (token == _activeToken && seq <= _lastSeq) {
             return;
@@ -526,7 +507,7 @@ public:
         if (token != _activeToken) {
             if (_comp && _compCtx == ctx) ClearExistingComposition(ec, ctx, nullptr);
             else if (_comp && _compCtx != ctx) {
-                ScheduleClearOnContext(_compCtx);
+                ScheduleClearOnContext(_compCtx, false);
                 SendAck(token, seq, 0, 0);
                 return;
             }
@@ -534,7 +515,7 @@ public:
             _lastSeq = 0;
             _lastTermLeftover = false;
         } else if (_comp && _compCtx != ctx) {
-            ScheduleClearOnContext(_compCtx);
+            ScheduleClearOnContext(_compCtx, false);
             SendAck(token, seq, 0, 0);
             return;
         }
@@ -602,6 +583,21 @@ public:
             // Stale clear for an older take; never disturb the newer take.
             return;
         }
+        uint64_t markCleared = token != 0 ? token : _activeToken;
+        if (markCleared != 0) {
+            EnterCriticalSection(&_cs);
+            _clearedToken = markCleared;
+            if (_hasPendingMark && _pendingMarkToken == markCleared) {
+                _hasPendingMark = false;
+                _pendingMarkText.clear();
+            }
+            LeaveCriticalSection(&_cs);
+        }
+        if (_comp && _compCtx && ctx != _compCtx) {
+            // M1: re-dispatch clear onto the composition's own context instead of using a mismatched cookie.
+            ScheduleClearOnContext(_compCtx, false, token, seq);
+            return;
+        }
         bool leftover = false;
         if (_comp) {
             ClearExistingComposition(ec, ctx, &leftover);
@@ -619,12 +615,13 @@ public:
         }
     }
 
-    void ScheduleClearOnContext(ITfContext* ctx) {
+    void ScheduleClearOnContext(ITfContext* ctx, bool sync = false, uint64_t token = 0, uint32_t seq = 0) {
         if (!ctx || !_comp) return;
-        auto* es = new (std::nothrow) EditSession(this, ctx, EditOp::Clear, 0, 0, L"");
+        auto* es = new (std::nothrow) EditSession(this, ctx, EditOp::Clear, token, seq, L"");
         if (!es) return;
         HRESULT hrSession = E_FAIL;
-        ctx->RequestEditSession(_tid, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrSession);
+        DWORD flags = (sync ? TF_ES_SYNC : TF_ES_ASYNCDONTCARE) | TF_ES_READWRITE;
+        ctx->RequestEditSession(_tid, es, flags, &hrSession);
         es->Release();
     }
 
@@ -649,7 +646,7 @@ public:
         return ok;
     }
 
-    void DoQueryFocus(TfEditCookie ec, ITfContext* ctx) {
+    void DoQueryFocus(TfEditCookie ec, ITfContext* ctx, uint32_t extraFlags) {
         // Never reads document text. Reports window, process, and capability/scope bits only.
         TF_STATUS st = {};
         if (ctx) ctx->GetStatus(&st);
@@ -727,7 +724,7 @@ public:
         if (!hwnd) hwnd = GetFocus();
         HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : GetForegroundWindow();
 
-        uint32_t flags = FOCUS_HAS_DOC | (ctx ? FOCUS_HAS_CTX : 0);
+        uint32_t flags = FOCUS_HAS_DOC | (ctx ? FOCUS_HAS_CTX : 0) | extraFlags;
         if (readonly) flags |= FOCUS_READONLY;
         if (isPassword) flags |= FOCUS_IS_PASSWORD;
         if (hasSel) flags |= FOCUS_HAS_SEL;
@@ -736,22 +733,22 @@ public:
         SendFocus(root ? root : hwnd, flags, ContextIdFor(ctx));
     }
 
-    void ReportFocusForDoc(ITfDocumentMgr* pdim) {
+    void ReportFocusForDoc(ITfDocumentMgr* pdim, uint32_t extraFlags) {
         if (!pdim) {
-            SendFocus(GetForegroundWindow(), 0, 0);
+            SendFocus(GetForegroundWindow(), extraFlags, 0);
             return;
         }
         ITfContext* ctx = nullptr;
         if (FAILED(pdim->GetTop(&ctx)) || !ctx) {
-            SendFocus(GetForegroundWindow(), FOCUS_HAS_DOC, 0);
+            SendFocus(GetForegroundWindow(), FOCUS_HAS_DOC | extraFlags, 0);
             return;
         }
-        auto* es = new (std::nothrow) EditSession(this, ctx, EditOp::QueryFocus, 0, 0, L"");
+        auto* es = new (std::nothrow) EditSession(this, ctx, EditOp::QueryFocus, 0, extraFlags, L"");
         if (!es) { ctx->Release(); return; }
         HRESULT hrSession = E_FAIL;
         HRESULT hr = ctx->RequestEditSession(_tid, es, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hrSession);
         if (FAILED(hr)) {
-            SendFocus(GetForegroundWindow(), FOCUS_HAS_DOC | FOCUS_HAS_CTX, ContextIdFor(ctx));
+            SendFocus(GetForegroundWindow(), FOCUS_HAS_DOC | FOCUS_HAS_CTX | extraFlags, ContextIdFor(ctx));
         }
         es->Release();
         ctx->Release();
@@ -763,7 +760,7 @@ public:
         _tm->GetFocus(&pdim);
 
         if (msg == WM_PFLOW_QUERY) {
-            ReportFocusForDoc(pdim);
+            ReportFocusForDoc(pdim, lp == 1 ? FOCUS_ON_CONNECT : FOCUS_FROM_QUERY);
             if (pdim) pdim->Release();
             return;
         }
@@ -878,11 +875,14 @@ public:
             std::wstring text = Utf8ToWide(body + 18, textLen);
             bool needPost = false;
             EnterCriticalSection(&_cs);
-            _pendingMarkToken = token;
-            _pendingMarkSeq = seq;
-            _pendingMarkText = std::move(text);
-            _hasPendingMark = true;
-            if (!_markPosted) { _markPosted = true; needPost = true; }
+            // Drop any update for a take whose clear has already been requested.
+            if (token != 0 && token != _clearedToken) {
+                _pendingMarkToken = token;
+                _pendingMarkSeq = seq;
+                _pendingMarkText = std::move(text);
+                _hasPendingMark = true;
+                if (!_markPosted) { _markPosted = true; needPost = true; }
+            }
             LeaveCriticalSection(&_cs);
             if (needPost) PostMessageW(_msgWnd, WM_PFLOW_MARK, 0, 0);
         } else if (type == MSG_CLEAR) {
@@ -890,7 +890,7 @@ public:
             uint64_t token = ReadU64(body + 4);
             uint32_t seq = ReadU32(body + 12);
             EnterCriticalSection(&_cs);
-            // Drop any queued Mark for this same take so Clear wins cleanly
+            if (token != 0) _clearedToken = token;
             if (_hasPendingMark && _pendingMarkToken == token) {
                 _hasPendingMark = false;
                 _pendingMarkText.clear();
@@ -961,25 +961,24 @@ public:
     static DWORD WINAPI PipeThreadProc(LPVOID param) {
         auto* self = static_cast<PFlowTextService*>(param);
         std::wstring sidStr;
-        DWORD sessionId = 0;
-        if (!GetCurrentUserSidAndSession(sidStr, sessionId)) return 0;
-        wchar_t sess[16];
+        DWORD sessionId = 0, ilRid = 0;
+        if (!GetCurrentUserSidSessionAndIl(sidStr, sessionId, ilRid)) return 0;
+        wchar_t sess[16], ilBuf[16];
         wsprintfW(sess, L"%lu", (unsigned long)sessionId);
+        wsprintfW(ilBuf, L"%lu", (unsigned long)ilRid);
         std::wstring pipeName = std::wstring(L"\\\\.\\pipe\\pflow-live-v1-") + sidStr + L"-" + sess;
-        std::wstring wakeName = std::wstring(L"Local\\pflow-live-wake-v1-") + sidStr + L"-" + sess;
+        std::wstring wakeName = std::wstring(L"Local\\pflow-live-wake-v1-") + sidStr + L"-" + sess + L"-" + ilBuf;
 
         HANDLE wakeEv = CreateEventW(nullptr, TRUE, FALSE, wakeName.c_str());
-        if (!wakeEv && GetLastError() == ERROR_ACCESS_DENIED) return 0;
+        if (!wakeEv) return 0;
 
         HANDLE readEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!readEv) { if (wakeEv) CloseHandle(wakeEv); return 0; }
+        if (!readEv) { CloseHandle(wakeEv); return 0; }
 
         std::vector<uint8_t> body;
         while (WaitForSingleObject(self->_stopEvent, 0) != WAIT_OBJECT_0) {
-            if (wakeEv) {
-                HANDLE ws[2] = { self->_stopEvent, wakeEv };
-                if (WaitForMultipleObjects(2, ws, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) break;
-            }
+            HANDLE ws[2] = { self->_stopEvent, wakeEv };
+            if (WaitForMultipleObjects(2, ws, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) break;
             HANDLE h = CreateFileW(
                 pipeName.c_str(),
                 GENERIC_READ | GENERIC_WRITE,
@@ -990,10 +989,13 @@ public:
                 nullptr);
             if (h == INVALID_HANDLE_VALUE) {
                 DWORD err = GetLastError();
-                if (err == ERROR_ACCESS_DENIED) {
-                    WaitForSingleObject(self->_stopEvent, 30000);
+                if (err == ERROR_FILE_NOT_FOUND) {
+                    // pFlow is not running (or crashed): clear wake event and sleep until pFlow signals it.
+                    ResetEvent(wakeEv);
+                } else if (err == ERROR_PIPE_BUSY) {
+                    WaitForSingleObject(self->_stopEvent, 150);
                 } else {
-                    WaitForSingleObject(self->_stopEvent, 500);
+                    WaitForSingleObject(self->_stopEvent, 30000);
                 }
                 continue;
             }
@@ -1009,7 +1011,7 @@ public:
             if (self->_outEvent) ResetEvent(self->_outEvent);
             LeaveCriticalSection(&self->_cs);
 
-            if (self->_msgWnd) PostMessageW(self->_msgWnd, WM_PFLOW_QUERY, 0, 0);
+            if (self->_msgWnd) PostMessageW(self->_msgWnd, WM_PFLOW_QUERY, 0, 1);
 
             uint8_t lenBuf[4];
             while (WaitForSingleObject(self->_stopEvent, 0) != WAIT_OBJECT_0) {
@@ -1032,11 +1034,11 @@ public:
             if (self->_msgWnd && WaitForSingleObject(self->_stopEvent, 0) != WAIT_OBJECT_0) {
                 PostMessageW(self->_msgWnd, WM_PFLOW_CLEAR, 0, 1);
             }
-            WaitForSingleObject(self->_stopEvent, 250);
+            WaitForSingleObject(self->_stopEvent, 100);
         }
 
         CloseHandle(readEv);
-        if (wakeEv) CloseHandle(wakeEv);
+        CloseHandle(wakeEv);
         return 0;
     }
 
@@ -1092,7 +1094,7 @@ public:
         if (_stopEvent) { CloseHandle(_stopEvent); _stopEvent = nullptr; }
         if (_msgWnd) { DestroyWindow(_msgWnd); _msgWnd = nullptr; }
         if (_comp && _compCtx) {
-            ScheduleClearOnContext(_compCtx);
+            ScheduleClearOnContext(_compCtx, true);
         }
         if (_comp) { _comp->Release(); _comp = nullptr; }
         if (_compCtx) { _compCtx->Release(); _compCtx = nullptr; }
@@ -1122,10 +1124,10 @@ public:
         ITfContext* newCtx = nullptr;
         if (pdimFocus) pdimFocus->GetTop(&newCtx);
         if (_comp && _compCtx && _compCtx != newCtx) {
-            ScheduleClearOnContext(_compCtx);
+            ScheduleClearOnContext(_compCtx, false);
         }
         if (newCtx) newCtx->Release();
-        ReportFocusForDoc(pdimFocus);
+        ReportFocusForDoc(pdimFocus, 0);
         return S_OK;
     }
     STDMETHODIMP OnPushContext(ITfContext*) override { return S_OK; }

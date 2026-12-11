@@ -6,9 +6,12 @@ namespace PFlow.Windows;
 /// Counts confirmed-shown marks, re-checks unconfirmed clears at release, and falls back to preview on any fault.
 internal sealed class LiveCursorSession : IDisposable
 {
+    enum HookClearOutcome { None, Cleared, Leftover }
+
     readonly ILiveTextChannel channel;
     readonly LiveCursorState state;
     readonly LiveChannelTracker tracker = new();
+    readonly Dictionary<uint, bool> markEmptyBySeq = new();
     readonly object sync = new();
     readonly Action onShowPreview;
     readonly Action<string> onUpdatePreview;
@@ -28,6 +31,8 @@ internal sealed class LiveCursorSession : IDisposable
     uint maxConfirmedChars;
     bool usingCursor;
     bool anyClearConfirmed;
+    bool hookClearInProgress;
+    HookClearOutcome hookClearResult;
     bool disposed;
 
     Timer? ackTimer;
@@ -81,6 +86,9 @@ internal sealed class LiveCursorSession : IDisposable
             confirmedShownUpdates = 0;
             maxConfirmedChars = 0;
             anyClearConfirmed = false;
+            hookClearInProgress = false;
+            hookClearResult = HookClearOutcome.None;
+            markEmptyBySeq.Clear();
             takeToken = NextTakeToken();
             tracker.BeginTake(takeToken);
 
@@ -107,7 +115,7 @@ internal sealed class LiveCursorSession : IDisposable
         int utf8Bytes = System.Text.Encoding.UTF8.GetByteCount(text);
 
         lock (sync) {
-            if (disposed) return;
+            if (disposed || hookClearInProgress) return;
             lastText = text;
             seq = tracker.EnqueueUpdate(text);
             var actions = state.Handle(LiveCursorEvent.Update(utf8Bytes, (int)seq));
@@ -118,6 +126,7 @@ internal sealed class LiveCursorSession : IDisposable
             connId = targetConnectionId; token = takeToken;
             if (sendMark) {
                 updatesSent++;
+                markEmptyBySeq[seq] = text.Length == 0;
                 ArmAckTimerLocked();
             } else if (sendClear) {
                 seq = tracker.NextSequence();
@@ -143,7 +152,7 @@ internal sealed class LiveCursorSession : IDisposable
     }
 
     /// Synchronous hook-clear before CallNextHookEx; if unconfirmed in time, release checks again (S4).
-    internal bool OnPersonInputInHook(int timeoutMs = 150)
+    internal bool OnPersonInputInHook(int timeoutMs = LiveCursorState.L5ClearHoldMs)
     {
         long connId;
         uint seq;
@@ -152,7 +161,7 @@ internal sealed class LiveCursorSession : IDisposable
         string snapshot;
 
         lock (sync) {
-            if (disposed || state.Phase != LiveCursorPhase.Showing || state.AwaitingReleaseClear)
+            if (disposed || state.Phase != LiveCursorPhase.Showing || state.AwaitingReleaseClear || hookClearInProgress)
                 return false;
             if (!state.HasMarked) {
                 state.Handle(LiveCursorEvent.UserKeyOrClick(clearConfirmed: true));
@@ -167,7 +176,8 @@ internal sealed class LiveCursorSession : IDisposable
                 snapshot = lastText;
                 waiter = new ManualResetEventSlim(false);
                 hookClearWait = waiter;
-                state.Handle(LiveCursorEvent.UserKeyOrClick(clearConfirmed: false));
+                hookClearInProgress = true;
+                hookClearResult = HookClearOutcome.None;
                 StopAckTimerLocked();
                 log?.Invoke("live: stop=hook");
             }
@@ -180,6 +190,15 @@ internal sealed class LiveCursorSession : IDisposable
             } finally {
                 lock (sync) {
                     if (ReferenceEquals(hookClearWait, waiter)) hookClearWait = null;
+                    hookClearInProgress = false;
+                    if (state.Phase == LiveCursorPhase.Showing) {
+                        var ev = hookClearResult switch {
+                            HookClearOutcome.Cleared => LiveCursorEvent.UserKeyOrClick(clearConfirmed: true),
+                            HookClearOutcome.Leftover => LiveCursorEvent.UserKeyOrClickLeftover(),
+                            _ => LiveCursorEvent.UserKeyOrClickUnconfirmed()
+                        };
+                        state.Handle(ev);
+                    }
                 }
                 waiter.Dispose();
             }
@@ -226,7 +245,7 @@ internal sealed class LiveCursorSession : IDisposable
             if (ReferenceEquals(releaseClearWait, tcs)) releaseClearWait = null;
             if (confirmed) {
                 anyClearConfirmed = true;
-                if (tracker.LeftoverReported) state.Handle(LiveCursorEvent.LeftoverReported());
+                if (tracker.LeftoverReported) state.Handle(LiveCursorEvent.ClearLeftover());
                 else state.Handle(LiveCursorEvent.ClearConfirmed());
                 return new LiveReleaseClear(false, tracker.LeftoverReported, true, updatesSent, confirmedShownUpdates);
             }
@@ -280,6 +299,7 @@ internal sealed class LiveCursorSession : IDisposable
             var actions = state.Handle(LiveCursorEvent.HelperDied());
             if (actions.Contains(LiveCursorAction.RefuseComposing))
                 releaseClearWait?.TrySetResult(false);
+            hookClearWait?.Set();
             showBackup = actions.Contains(LiveCursorAction.ShowPreview);
             snapshot = lastText;
             if (showBackup) log?.Invoke("live: stop=disconnect");
@@ -299,10 +319,13 @@ internal sealed class LiveCursorSession : IDisposable
         string snapshot = "";
 
         lock (sync) {
-            if (disposed || state.Phase != LiveCursorPhase.Showing || state.AwaitingReleaseClear) return;
+            if (disposed || state.Phase != LiveCursorPhase.Showing || state.AwaitingReleaseClear || hookClearInProgress) return;
             bool sameConn = connId == targetConnectionId;
             bool sameWindow = targetWindow == 0 || report.WindowHandle == 0 || report.WindowHandle == targetWindow;
             bool sameContext = targetContextId == 0 || report.ContextId == 0 || report.ContextId == targetContextId;
+            // Query replies and on-connect reports from other UI threads are not real focus changes.
+            if ((report.FromQuery || report.OnConnect) && !sameConn && (targetWindow == 0 || report.WindowHandle != targetWindow))
+                return;
             if (sameConn && report.ProcessId == targetPid && sameWindow && sameContext && report.CanCompose) {
                 if (targetContextId == 0 && report.ContextId != 0) targetContextId = report.ContextId;
                 return;
@@ -336,6 +359,11 @@ internal sealed class LiveCursorSession : IDisposable
             if (!tracker.AcceptAck(ack)) return;
             if (ack.Cleared) {
                 anyClearConfirmed = true;
+                if (hookClearInProgress) {
+                    hookClearResult = ack.Leftover ? HookClearOutcome.Leftover : HookClearOutcome.Cleared;
+                    hookClearWait?.Set();
+                    return;
+                }
                 if (!state.AwaitingReleaseClear) {
                     if (ack.Leftover) state.Handle(LiveCursorEvent.LeftoverReported());
                     else state.Handle(LiveCursorEvent.ClearConfirmed());
@@ -344,9 +372,12 @@ internal sealed class LiveCursorSession : IDisposable
                 releaseClearWait?.TrySetResult(true);
                 return;
             }
-            if (ack.Ok && ack.Composing && ack.CharCount > 0) {
-                confirmedShownUpdates++;
-                if (ack.CharCount > maxConfirmedChars) maxConfirmedChars = ack.CharCount;
+            bool wasEmpty = TakeMarkEmptyLocked(ack.Sequence);
+            if (ack.Ok && ack.Composing && (ack.CharCount > 0 || wasEmpty)) {
+                if (ack.CharCount > 0) {
+                    confirmedShownUpdates++;
+                    if (ack.CharCount > maxConfirmedChars) maxConfirmedChars = ack.CharCount;
+                }
                 state.Handle(LiveCursorEvent.Ack((int)ack.Sequence));
                 if (state.PendingAckSeq == null) StopAckTimerLocked();
                 return;
@@ -378,6 +409,11 @@ internal sealed class LiveCursorSession : IDisposable
             anyClearConfirmed = true;
             if (state.AwaitingReleaseClear) {
                 releaseClearWait?.TrySetResult(true);
+                return;
+            }
+            if (hookClearInProgress) {
+                hookClearResult = term.Leftover ? HookClearOutcome.Leftover : HookClearOutcome.Cleared;
+                hookClearWait?.Set();
                 return;
             }
             if (hookClearWait != null) {
@@ -440,6 +476,16 @@ internal sealed class LiveCursorSession : IDisposable
             onShowPreview();
             if (!string.IsNullOrEmpty(snapshot)) onUpdatePreview(snapshot);
         }
+    }
+
+    bool TakeMarkEmptyLocked(uint seq)
+    {
+        bool empty = markEmptyBySeq.TryGetValue(seq, out bool e) && e;
+        if (markEmptyBySeq.Count > 0) {
+            var stale = markEmptyBySeq.Keys.Where(k => k <= seq).ToArray();
+            foreach (uint k in stale) markEmptyBySeq.Remove(k);
+        }
+        return empty;
     }
 
     static ulong NextTakeToken()

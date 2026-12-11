@@ -51,7 +51,7 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
         ProcessIdToSessionId((uint)Environment.ProcessId, out ownSessionId);
         ownIntegrityRid = ReadOwnIntegrityRid();
         pipeName = TextServiceProtocol.PipeName(ownSid.Value, ownSessionId);
-        wakeEventName = TextServiceProtocol.WakeEventName(ownSid.Value, ownSessionId);
+        wakeEventName = TextServiceProtocol.WakeEventName(ownSid.Value, ownSessionId, ownIntegrityRid);
         pipeSecurity = new PipeSecurity();
         pipeSecurity.AddAccessRule(new PipeAccessRule(ownSid, PipeAccessRights.FullControl, AccessControlType.Allow));
     }
@@ -92,7 +92,9 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
             try {
                 wakeEvent = new EventWaitHandle(true, EventResetMode.ManualReset, wakeEventName);
                 wakeEvent.Set();
-            } catch (Exception) { }
+            } catch (Exception) {
+                InsertionLog.Record("live: wake event unavailable");
+            }
         }
     }
 
@@ -151,10 +153,9 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
             if (!OpenProcessToken(proc, 0x0008, out token) || token == IntPtr.Zero) return false;
             using var id = new WindowsIdentity(token);
             if (!TextServiceProtocol.SameUserSid(ownSid.Value, id.User?.Value)) return false;
-            if (ownIntegrityRid != 0) {
-                uint peerRid = ReadTokenIntegrityRid(token);
-                if (peerRid == 0 || peerRid != ownIntegrityRid) return false;
-            }
+            if (ownIntegrityRid == 0) return false;
+            uint peerRid = ReadTokenIntegrityRid(token);
+            if (peerRid == 0 || peerRid != ownIntegrityRid) return false;
             return true;
         } catch (Exception) {
             return false;

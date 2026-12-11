@@ -202,15 +202,9 @@ internal sealed partial class SettingsWindow : Window
         var liveChoices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(-5, 0, -5, 8) };
         var liveNote = Text(LiveTextModes.Note(store.Preferences.LiveTextMode)); liveNote.FontSize = 12; liveNote.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted");
         string saved = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
-        var liveSetup = new StackPanel { Margin = new Thickness(0, 6, 0, 4) };
-        var liveSetupNote = Muted("Live words at the cursor are not set up yet. pFlow uses its preview until you set it up.");
-        liveSetup.Children.Add(liveSetupNote);
-        var liveSetupButton = Button("Set up live words at the cursor", () => {
-            if (TextServiceRegistration.RegisterElevated()) liveSetup.Visibility = Visibility.Collapsed;
-            else liveSetupNote.Text = "Could not set up live words at the cursor. pFlow will keep using its preview.";
-        });
-        liveSetup.Children.Add(liveSetupButton);
-        void RefreshLiveSetup(string mode) => liveSetup.Visibility = LiveTextModes.ShowsPreview(mode) && TextServiceRegistration.NeedsRegistration()
+        var liveSetupNote = Muted("Live words at the cursor need the pFlow installer's permission step. Run pFlow Setup again to turn them on; until then, pFlow uses its preview.");
+        liveSetupNote.Margin = new Thickness(0, 6, 0, 4);
+        void RefreshLiveSetup(string mode) => liveSetupNote.Visibility = LiveTextModes.ShowsPreview(mode) && !TextServiceRegistration.IsRegistered()
             ? Visibility.Visible : Visibility.Collapsed;
         foreach (var choice in LiveTextModes.All) {
             var option = Option(choice.Id, choice.Title, "LiveText", saved == choice.Id, "AppearanceChoice", () => {
@@ -220,7 +214,7 @@ internal sealed partial class SettingsWindow : Window
             option.Margin = new Thickness(5, 0, 5, 0); option.MinHeight = 52; liveChoices.Children.Add(option);
         }
         RefreshLiveSetup(saved);
-        p.Children.Add(liveChoices); p.Children.Add(liveNote); p.Children.Add(liveSetup);
+        p.Children.Add(liveChoices); p.Children.Add(liveNote); p.Children.Add(liveSetupNote);
         p = Section(root, "Dictation");
         Check(p, "Copy dictation to clipboard", store.Preferences.CopyDictationToClipboard, x => store.Preferences.CopyDictationToClipboard = x);
         Check(p, SoundPreference.Label, store.Preferences.Sounds, x => SoundPreference.Apply(store.Preferences, x));

@@ -8,6 +8,7 @@ internal static class LiveCursorPipelineChecks
         public bool IsRegistered { get; set; } = true;
         public bool AutoAckMark { get; set; } = true;
         public bool FailMarkAck { get; set; }
+        public bool ZeroCharMarkAck { get; set; }
         public bool AutoAckClear { get; set; } = true;
         public bool ClearLeftover { get; set; }
         public List<string> Events { get; } = [];
@@ -24,6 +25,8 @@ internal static class LiveCursorPipelineChecks
             Events.Add($"mark:{connId}:{sequence}:{text.Length}");
             if (FailMarkAck)
                 AckReceived?.Invoke(connId, new TextServiceAck(token, sequence, TextServiceAckFlags.None, 0));
+            else if (ZeroCharMarkAck)
+                AckReceived?.Invoke(connId, new TextServiceAck(token, sequence, TextServiceAckFlags.Ok | TextServiceAckFlags.Composing, 0));
             else if (AutoAckMark)
                 AckReceived?.Invoke(connId, new TextServiceAck(token, sequence, TextServiceAckFlags.Ok | TextServiceAckFlags.Composing, (uint)text.Length));
             return true;
@@ -306,6 +309,77 @@ internal static class LiveCursorPipelineChecks
             Check("terminated with stale token ignored", cursor.Phase == LiveCursorPhase.Showing && shown == 0);
             chan.EmitDisconnect(10);
             Check("helper disconnect switches to backup preview", cursor.Phase == LiveCursorPhase.Stopped && shown == 1);
+        }
+
+        // 12. N3: multi-UI-thread Explorer-style process — late FromQuery and mid-take OnConnect from sibling threads do not stop the take
+        {
+            var chan = new FakeLiveChannel();
+            int shown = 0;
+            using var cursor = new LiveCursorSession(chan, () => shown++, _ => { }, () => { });
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Explorer rename text");
+            // Late query reply from a sibling UI thread (different window or hwnd=0, CanCompose=false)
+            chan.EmitFocus(11, new TextServiceFocusReport(600, 100, TextServiceFocusFlags.FromQuery, 2, ContextId: 9));
+            chan.EmitFocus(12, new TextServiceFocusReport(0, 100, TextServiceFocusFlags.FromQuery, 3, ContextId: 0));
+            // Mid-take OnConnect report from a newly connected UI thread
+            chan.EmitFocus(13, new TextServiceFocusReport(700, 100, TextServiceFocusFlags.OnConnect, 4, ContextId: 12));
+            Check("N3 late FromQuery and OnConnect from sibling UI threads do not stop active take",
+                cursor.Phase == LiveCursorPhase.Showing && shown == 0 && cursor.IsComposingActive);
+
+            // Real focus change (neither FromQuery nor OnConnect) from another UI thread DOES stop the take
+            chan.EmitFocus(11, new TextServiceFocusReport(600, 100, TextServiceFocusFlags.CanCompose, 5, ContextId: 9));
+            Check("N3 real focus change from sibling UI thread stops take and opens preview",
+                cursor.Phase == LiveCursorPhase.Stopped && shown == 1 && chan.Events.Any(e => e.StartsWith("clear:10:")));
+        }
+        {
+            var chan = new FakeLiveChannel();
+            int shown = 0;
+            using var cursor = new LiveCursorSession(chan, () => shown++, _ => { }, () => { });
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Target window query");
+            // Query reply for the TARGET window on another connection DOES stop the take
+            chan.EmitFocus(11, new TextServiceFocusReport(500, 100, TextServiceFocusFlags.FromQuery, 2, ContextId: 2));
+            Check("N3 FromQuery for target window on another connection stops active take",
+                cursor.Phase == LiveCursorPhase.Stopped && shown == 1);
+        }
+
+        // 13. M3: empty-text Mark revision does not count as MarkFailed; non-empty 0-char Mark still fails (S3)
+        {
+            var chan = new FakeLiveChannel();
+            int shown = 0;
+            using var cursor = new LiveCursorSession(chan, () => shown++, _ => { }, () => { });
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Initial words");
+            cursor.ApplyUpdate("");
+            Check("M3 empty revision ACK(Ok|Composing, chars=0) stays Showing and does not increment ConfirmedShownUpdates",
+                cursor.Phase == LiveCursorPhase.Showing && shown == 0 && cursor.ConfirmedShownUpdates == 1);
+            chan.ZeroCharMarkAck = true;
+            cursor.ApplyUpdate("Non-empty rejected");
+            Check("S3 non-empty Mark ACK with chars=0 still fails to Stopped + preview",
+                cursor.Phase == LiveCursorPhase.Stopped && shown == 1);
+        }
+
+        // 14. L5 hook-clear with leftover delivers once; unconfirmed hook-clear + disconnect refuses composing (Refusal 6)
+        {
+            var chan = new FakeLiveChannel { ClearLeftover = true };
+            using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { });
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Hook leftover words");
+            cursor.OnPersonInputInHook(LiveCursorState.L5ClearHoldMs);
+            var rel = await cursor.ClearBeforePasteAsync(CancellationToken.None);
+            Check("L5 hook-clear leftover delivers once without second Clear",
+                !rel.RefuseComposing && rel.Leftover && chan.Events.Count(e => e.StartsWith("clear:10:")) == 1);
+        }
+        {
+            var chan = new FakeLiveChannel { AutoAckClear = false };
+            using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { }, clearTimeoutMs: 50);
+            cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
+            cursor.ApplyUpdate("Hook timeout then disconnect");
+            cursor.OnPersonInputInHook(30);
+            chan.EmitDisconnect(10);
+            var rel = await cursor.ClearBeforePasteAsync(CancellationToken.None);
+            Check("L5 unconfirmed hook-clear followed by HelperDied refuses composing (Refusal 6) without extra Clear",
+                rel.RefuseComposing && chan.Events.Count(e => e.StartsWith("clear:10:")) == 1);
         }
 
         Console.WriteLine($"pipeline: {passed} live-cursor pipeline checks PASS");

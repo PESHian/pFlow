@@ -15,7 +15,8 @@ public enum LiveCursorAction
     UpdatePreview,
     Deliver,
     RefuseComposing,
-    CancelTake
+    CancelTake,
+    RecordLeftover
 }
 
 public readonly record struct LiveCursorEvent(
@@ -36,7 +37,10 @@ public readonly record struct LiveCursorEvent(
     public static LiveCursorEvent AppEndedComposition(bool clearConfirmed = true) => new(LiveCursorEventKind.AppEndedComposition, ClearConfirmedFlag: clearConfirmed);
     public static LiveCursorEvent FocusChanged(bool clearConfirmed = true) => new(LiveCursorEventKind.FocusChanged, ClearConfirmedFlag: clearConfirmed);
     public static LiveCursorEvent UserKeyOrClick(bool clearConfirmed = true) => new(LiveCursorEventKind.UserKeyOrClick, ClearConfirmedFlag: clearConfirmed);
+    public static LiveCursorEvent UserKeyOrClickLeftover() => new(LiveCursorEventKind.UserKeyOrClickLeftover);
+    public static LiveCursorEvent UserKeyOrClickUnconfirmed() => new(LiveCursorEventKind.UserKeyOrClickUnconfirmed);
     public static LiveCursorEvent LeftoverReported() => new(LiveCursorEventKind.LeftoverReported);
+    public static LiveCursorEvent ClearLeftover() => new(LiveCursorEventKind.ClearLeftover);
     public static LiveCursorEvent HelperDied() => new(LiveCursorEventKind.HelperDied);
     public static LiveCursorEvent ReleaseReady() => new(LiveCursorEventKind.ReleaseReady);
     public static LiveCursorEvent ClearConfirmed() => new(LiveCursorEventKind.ClearConfirmed);
@@ -56,7 +60,10 @@ public enum LiveCursorEventKind
     AppEndedComposition,
     FocusChanged,
     UserKeyOrClick,
+    UserKeyOrClickLeftover,
+    UserKeyOrClickUnconfirmed,
     LeftoverReported,
+    ClearLeftover,
     HelperDied,
     ReleaseReady,
     ClearConfirmed,
@@ -71,6 +78,7 @@ public sealed class LiveCursorState
     public const int AttachTimeoutMs = 1800;
     public const int AckTimeoutMs = 1000;
     public const int ClearTimeoutMs = 500;
+    public const int L5ClearHoldMs = 150;
     public const int DefaultMaxBytes = 3500;
 
     readonly int maxBytes;
@@ -193,7 +201,58 @@ public sealed class LiveCursorState
                     Phase = LiveCursorPhase.Stopped;
                     return [LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview];
                 }
+                if (UnconfirmedClear) {
+                    UnconfirmedClear = false;
+                    StrandedComposition = true;
+                }
                 return [];
+
+            case LiveCursorEventKind.UserKeyOrClickLeftover:
+                if (AwaitingReleaseClear) return [];
+                if (Phase == LiveCursorPhase.Showing) {
+                    Phase = LiveCursorPhase.Stopped;
+                    HasMarked = false;
+                    UnconfirmedClear = false;
+                    StrandedComposition = false;
+                    PendingAckSeq = null;
+                    return [LiveCursorAction.RecordLeftover, LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview];
+                }
+                if (Phase == LiveCursorPhase.Off && Armed) {
+                    Armed = false;
+                    Phase = LiveCursorPhase.Stopped;
+                    return [LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview];
+                }
+                return [];
+
+            case LiveCursorEventKind.UserKeyOrClickUnconfirmed:
+                if (AwaitingReleaseClear) return [];
+                if (Phase == LiveCursorPhase.Showing) {
+                    Phase = LiveCursorPhase.Stopped;
+                    UnconfirmedClear = HasMarked;
+                    HasMarked = false;
+                    PendingAckSeq = null;
+                    return [LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview];
+                }
+                if (Phase == LiveCursorPhase.Off && Armed) {
+                    Armed = false;
+                    Phase = LiveCursorPhase.Stopped;
+                    return [LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview];
+                }
+                return [];
+
+            case LiveCursorEventKind.ClearLeftover:
+                if (!AwaitingReleaseClear) {
+                    UnconfirmedClear = false;
+                    StrandedComposition = false;
+                    return [];
+                }
+                AwaitingReleaseClear = false;
+                UnconfirmedClear = false;
+                StrandedComposition = false;
+                HasMarked = false;
+                PendingAckSeq = null;
+                Phase = LiveCursorPhase.Stopped;
+                return [LiveCursorAction.RecordLeftover, LiveCursorAction.RestoreSource, LiveCursorAction.Deliver];
 
             case LiveCursorEventKind.LeftoverReported:
                 if (AwaitingReleaseClear) {
@@ -242,6 +301,10 @@ public sealed class LiveCursorState
                     Armed = false;
                     Phase = LiveCursorPhase.Stopped;
                     return [LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview];
+                }
+                if (UnconfirmedClear) {
+                    UnconfirmedClear = false;
+                    StrandedComposition = true;
                 }
                 return [];
 

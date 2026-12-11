@@ -10,13 +10,15 @@ internal static class LiveCursorChecks
         void Check(string name, bool condition) { if (!condition) throw new Exception("FAIL: " + name); passed++; }
 
         // 1. Run every case in the shared cross-OS L3-L6 state table (`shared/live-cursor/state-table.json`).
-        // Do not compare Mac-only constants (attachTimeoutMs); compare only Windows-shared constants.
+        // Read `constants.all` (ignoring Mac-only `constants.mac`), with fallback to flat `constants`.
         string tablePath = FindSharedStateTable();
         using var doc = JsonDocument.Parse(File.ReadAllText(tablePath));
-        var constants = doc.RootElement.GetProperty("constants");
+        var rawConstants = doc.RootElement.GetProperty("constants");
+        var constants = rawConstants.TryGetProperty("all", out var allConst) ? allConst : rawConstants;
         Check("shared constants match core",
             constants.GetProperty("ackTimeoutMs").GetInt32() == LiveCursorState.AckTimeoutMs
             && constants.GetProperty("clearTimeoutMs").GetInt32() == LiveCursorState.ClearTimeoutMs
+            && (!constants.TryGetProperty("l5ClearHoldMs", out var l5Hold) || l5Hold.GetInt32() == LiveCursorState.L5ClearHoldMs)
             && constants.GetProperty("maxBytes").GetInt32() == LiveCursorState.DefaultMaxBytes);
 
         int tableCases = 0, tableSteps = 0;
@@ -114,9 +116,14 @@ internal static class LiveCursorChecks
         Check("L2 refuses failed slice 1a start checks", !LiveCursorPolicy.CanShowAtCursor(okFacts with { StartChecksPassed = false }));
         Check("L2 refuses active Win32 IME", !LiveCursorPolicy.CanShowAtCursor(okFacts with { ImeComposing = true }));
 
-        // 3. Protocol codec, bounds, wrong version, wrong user, stale token, replay, coalescing
+        // 3. Protocol codec, bounds, wrong version, wrong user, multi-account SIDs, stale token, replay, coalescing
         Check("pipe name binds user SID and session", TextServiceProtocol.PipeName("S-1-5-21-1", 1) == "pflow-live-v1-S-1-5-21-1-1");
-        Check("wake event binds user SID and session", TextServiceProtocol.WakeEventName("S-1-5-21-1", 1) == @"Local\pflow-live-wake-v1-S-1-5-21-1-1");
+        Check("wake event binds user SID, session, and integrity level",
+            TextServiceProtocol.WakeEventName("S-1-5-21-1", 1, 8192) == @"Local\pflow-live-wake-v1-S-1-5-21-1-1-8192"
+            && TextServiceProtocol.WakeEventName("S-1-5-21-1", 1, 8192) != TextServiceProtocol.WakeEventName("S-1-5-21-1", 1, 12288));
+        Check("second Windows account gets distinct pipe and wake event",
+            TextServiceProtocol.PipeName("S-1-5-21-1", 1) != TextServiceProtocol.PipeName("S-1-5-21-2", 1)
+            && TextServiceProtocol.WakeEventName("S-1-5-21-1", 1, 8192) != TextServiceProtocol.WakeEventName("S-1-5-21-2", 1, 8192));
         Check("wrong user SID rejected", !TextServiceProtocol.SameUserSid("S-1-5-21-1", "S-1-5-21-2") && !TextServiceProtocol.SameUserSid("S-1-5-21-1", null));
         Check("same user SID accepted", TextServiceProtocol.SameUserSid("S-1-5-21-1", "s-1-5-21-1"));
 
@@ -130,17 +137,17 @@ internal static class LiveCursorChecks
             && TextServiceProtocol.ValidFrameLength(TextServiceProtocol.MaxFrameBytes)
             && !TextServiceProtocol.ValidFrameLength(TextServiceProtocol.MaxFrameBytes + 1));
 
-        // Decode Focus (24 bytes with ContextId), Ack, Terminated
+        // Decode Focus (24 bytes with ContextId and FromQuery/OnConnect tags)
         var focusBody = new byte[24];
         BinaryPrimitives.WriteUInt16LittleEndian(focusBody.AsSpan(0, 2), TextServiceProtocol.Version);
         BinaryPrimitives.WriteUInt16LittleEndian(focusBody.AsSpan(2, 2), (ushort)TextServiceMessageType.Focus);
         BinaryPrimitives.WriteUInt64LittleEndian(focusBody.AsSpan(4, 8), 0x1234UL);
         BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(12, 4), 777u);
-        BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(16, 4), (uint)(TextServiceFocusFlags.HasDoc | TextServiceFocusFlags.HasCtx | TextServiceFocusFlags.CanCompose));
+        BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(16, 4), (uint)(TextServiceFocusFlags.HasDoc | TextServiceFocusFlags.HasCtx | TextServiceFocusFlags.CanCompose | TextServiceFocusFlags.FromQuery));
         BinaryPrimitives.WriteUInt32LittleEndian(focusBody.AsSpan(20, 4), 42u);
-        Check("Focus frame decodes cleanly with ContextId", TextServiceProtocol.TryDecodeBody(focusBody, 500, out var decodedFocus)
+        Check("Focus frame decodes cleanly with ContextId and FromQuery", TextServiceProtocol.TryDecodeBody(focusBody, 500, out var decodedFocus)
             && decodedFocus.Type == TextServiceMessageType.Focus
-            && decodedFocus.Focus is { WindowHandle: 0x1234, ProcessId: 777, CanCompose: true, IsPassword: false, ContextId: 42 });
+            && decodedFocus.Focus is { WindowHandle: 0x1234, ProcessId: 777, CanCompose: true, IsPassword: false, ContextId: 42, FromQuery: true, OnConnect: false });
 
         // Wrong version rejected
         focusBody[0] = 99;
@@ -180,30 +187,41 @@ internal static class LiveCursorChecks
         Check("newer seq ack with leftover accepted", tracker.AcceptAck(new TextServiceAck(1001, 3, TextServiceAckFlags.Ok | TextServiceAckFlags.Cleared | TextServiceAckFlags.Leftover, 0)) && tracker.LeftoverReported);
         Check("stale terminated rejected", !tracker.AcceptTerminated(new TextServiceTerminated(999, 1, TextServiceAckFlags.Leftover)));
 
-        // Install/update policy (C1/C2/C3): Program Files root, compiled-in 64-hex SHA, HostExe
-        const string pfRoot = @"C:\Program Files\pFlow\TextService";
-        const string host = @"C:\Users\demo\AppData\Local\Programs\pFlow\pFlow.exe";
-        string shaA = TextServiceHashes.X64;
-        string shaB = TextServiceHashes.X86;
-        Check("compiled-in hashes are 64 hex chars",
-            TextServiceInstallPolicy.MatchesCompiledHash(TextServiceHashes.Arm64, TextServiceHashes.Arm64)
-            && TextServiceInstallPolicy.MatchesCompiledHash(TextServiceHashes.X64, TextServiceHashes.X64)
-            && TextServiceInstallPolicy.MatchesCompiledHash(TextServiceHashes.X86, TextServiceHashes.X86)
+        // Install/update policy (K2/N2/N4): 64-bit ProgramFilesDir root, protocol version, helper presence, no HostExe
+        const string pfDir = @"C:\Program Files";
+        string pfRoot = TextServiceInstallPolicy.MachineRoot(pfDir);
+        string shaA = new string('a', 64);
+        string shaB = new string('b', 64);
+        Check("ProgramFilesDir validator accepts drive-rooted path and rejects traversal/UNC/relative",
+            TextServiceInstallPolicy.IsValidProgramFilesPath(pfDir)
+            && TextServiceInstallPolicy.HelperPath(pfDir) == @"C:\Program Files\pFlow\pFlowTextServiceHelper.exe"
+            && !TextServiceInstallPolicy.IsValidProgramFilesPath(@"\\server\share\Program Files")
+            && !TextServiceInstallPolicy.IsValidProgramFilesPath(@"C:\Program Files\..\Temp")
+            && !TextServiceInstallPolicy.IsValidProgramFilesPath(@"C:/Program Files")
+            && !TextServiceInstallPolicy.IsValidProgramFilesPath("Program Files")
+            && !TextServiceInstallPolicy.IsValidProgramFilesPath(""));
+        Check("hash check requires 64 hex chars",
+            TextServiceInstallPolicy.MatchesCompiledHash(shaA, shaA.ToUpperInvariant())
+            && !TextServiceInstallPolicy.MatchesCompiledHash(shaA, shaB)
             && !TextServiceInstallPolicy.MatchesCompiledHash("deadbeef", "deadbeef"));
-        Check("unchanged Program Files registration skips UAC",
-            !TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, shaA, shaA.ToUpperInvariant(), pfRoot, host, host));
+        Check("unchanged Program Files registration skips UAC (including for a second Windows account)",
+            !TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, shaA, shaA.ToUpperInvariant(), pfRoot, TextServiceProtocol.Version, helperExists: true));
         Check("legacy ProgramData path requires migration to Program Files",
-            TextServiceInstallPolicy.NeedsRegistration(true, @"C:\ProgramData\pFlow\TextService\abc\pFlowTextService.dll", true, shaA, shaA, pfRoot, host, host));
+            TextServiceInstallPolicy.NeedsRegistration(true, @"C:\ProgramData\pFlow\TextService\abc\pFlowTextService.dll", true, shaA, shaA, pfRoot, TextServiceProtocol.Version, helperExists: true));
         Check("traversal path rejected by IsUnderTrustedRoot",
             !TextServiceInstallPolicy.IsUnderTrustedRoot(pfRoot + @"\..\evil\pFlowTextService.dll", pfRoot));
         Check("changed DLL bytes require re-registration",
-            TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, shaA, shaB, pfRoot, host, host));
-        Check("missing HostExe requires re-registration",
-            TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, shaA, shaA, pfRoot, null, host));
+            TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, shaA, shaB, pfRoot, TextServiceProtocol.Version, helperExists: true));
+        Check("missing helper in Program Files requires re-registration",
+            TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, shaA, shaA, pfRoot, TextServiceProtocol.Version, helperExists: false));
+        Check("older ProtocolVersion falls back to preview and requires Setup re-registration",
+            !TextServiceInstallPolicy.IsUsableRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, pfRoot, 0)
+            && !TextServiceInstallPolicy.IsUsableRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, pfRoot, TextServiceProtocol.Version + 1)
+            && TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", true, shaA, shaA, pfRoot, 0, helperExists: true));
         Check("missing registered file requires re-registration",
-            TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", false, shaA, shaA, pfRoot, host, host));
+            TextServiceInstallPolicy.NeedsRegistration(true, pfRoot + @"\abc\pFlowTextService.dll", false, shaA, shaA, pfRoot, TextServiceProtocol.Version, helperExists: true));
         Check("unregistered requires registration",
-            TextServiceInstallPolicy.NeedsRegistration(false, null, false, null, shaA, pfRoot, null, host));
+            TextServiceInstallPolicy.NeedsRegistration(false, null, false, null, shaA, pfRoot, 0, helperExists: false));
         Check("LiveTextModes note mentions cursor and preview backup",
             LiveTextModes.Note(LiveTextModes.Show).Contains("cursor", StringComparison.OrdinalIgnoreCase)
             && LiveTextModes.Note(LiveTextModes.Show).Contains("preview", StringComparison.OrdinalIgnoreCase));
@@ -236,7 +254,10 @@ internal static class LiveCursorChecks
             "appEndedComposition" => LiveCursorEvent.AppEndedComposition(),
             "focusChanged" => LiveCursorEvent.FocusChanged(),
             "userKeyOrClick" => LiveCursorEvent.UserKeyOrClick(),
+            "userKeyOrClickLeftover" => LiveCursorEvent.UserKeyOrClickLeftover(),
+            "userKeyOrClickUnconfirmed" => LiveCursorEvent.UserKeyOrClickUnconfirmed(),
             "leftoverReported" => LiveCursorEvent.LeftoverReported(),
+            "clearLeftover" => LiveCursorEvent.ClearLeftover(),
             "helperDied" => LiveCursorEvent.HelperDied(),
             "releaseReady" => LiveCursorEvent.ReleaseReady(),
             "clearConfirmed" => LiveCursorEvent.ClearConfirmed(),
@@ -257,6 +278,7 @@ internal static class LiveCursorChecks
         LiveCursorAction.Deliver => "deliver",
         LiveCursorAction.RefuseComposing => "refuseComposing",
         LiveCursorAction.CancelTake => "cancelTake",
+        LiveCursorAction.RecordLeftover => "recordLeftover",
         _ => throw new InvalidOperationException()
     };
 }
