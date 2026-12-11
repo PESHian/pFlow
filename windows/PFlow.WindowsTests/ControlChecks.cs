@@ -220,7 +220,7 @@ internal static partial class Program
                 card.ShowWords(words, "Focus changed. Your text is in History.", new WindowInteropHelper(anchor).Handle); Drain();
                 Check($"{theme} card shows without taking focus", card.IsVisible && !card.ShowActivated && !card.IsActive
                     && (Native.GetWindowLongPtr(card.Handle, -20).ToInt64() & 0x08000000) == 0x08000000);
-                Check($"{theme} card shows the title, the plain reason and the exact words to copy", card.Title_ == InsertionPrompt.Title && card.Reason == "You switched to another window before pFlow could type." && card.Words == words && card.WordsShown && card.CopyShown);
+                Check($"{theme} card shows the title, the plain reason and the exact words to copy", card.Title_ == InsertionPrompt.Title && card.Reason == "You switched to another window before pFlow could paste." && card.Words == words && card.WordsShown && card.CopyShown);
                 var face = card.Card is Border b ? b.Background : Brushes.Black;
                 Check($"{theme} card text is readable: title, reason, words and the Copy label", Contrast(card.TitleBrush, face) >= 7 && Contrast(card.ReasonBrush, face) >= 4.5
                     && Contrast(card.WordsBrush, card.WordsBackground) >= 7 && Contrast(card.CopyBrush, card.CopyBackground) >= 4.5);

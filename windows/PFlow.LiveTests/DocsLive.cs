@@ -40,12 +40,14 @@ internal static partial class Program
         }
     }
 
-    static async Task<string> DocsSnapshot()
+    static async Task<string> DocsSnapshot(bool stripDocTrailingBreak = true)
     {
         await DocsClipboard("pflow snapshot sentinel");
         Keys(0x11, 0x41); await Task.Delay(150); Keys(0x11, 0x43); await Task.Delay(1200);
         string value = DocsRead(true); Keys(0x27); await Task.Delay(200);
-        return value == "pflow snapshot sentinel" ? "" : value;
+        if (value == "pflow snapshot sentinel") return "";
+        if (stripDocTrailingBreak) value = value.TrimEnd('\r', '\n');
+        return value;
     }
 
     static void DocsText(string text) => Native.Send(Native.UnicodeText(text));
@@ -160,7 +162,7 @@ internal static partial class Program
             // 11. >1,200 characters with ", %, $ and two paragraphs, following take 10.
             {
                 string para1 = string.Join(" ", Enumerable.Repeat("Fictional \"harbor\" quote saved 15% and $42 on lantern oil.", 14));
-                string para2 = string.Join(" ", Enumerable.Repeat("Second fictional paragraph notes \"pier\" fees at 8% ($19).", 12));
+                string para2 = string.Join(" ", Enumerable.Repeat("Second fictional paragraph notes \"pier\" fees at 8% for $19.", 12));
                 string longSpecial = para1 + "\n\n" + para2;
                 Check("long special fixture exceeds 1,200 characters", longSpecial.Length > 1200 && longSpecial.Contains('"') && longSpecial.Contains('%') && longSpecial.Contains('$'));
                 Front(chromeWindow); await Task.Delay(300);
@@ -308,13 +310,13 @@ internal static partial class Program
                     await DocsClipboard(marker);
                     var t1 = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights.", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: pageSpacing);
                     bool clip1 = DocsRead() == marker;
-                    string s1 = await DocsSnapshot();
+                    string s1 = await DocsSnapshot(stripDocTrailingBreak: false);
                     Check($"Chrome {kind} take 1 in empty box has no leading space and restores clipboard",
                         t1.Status == "Inserted" && t1.Prompt == null && DocsMatch.Exact(s1, "Harbor lights.", allowSingleSentenceSpace: true) && clip1);
                     await DocsClipboard(marker);
                     var t2 = await pipeline.Deliver(new DictationPipeline.Prepared("Boats are in.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: pageSpacing);
                     bool clip2 = DocsRead() == marker;
-                    string s2 = await DocsSnapshot();
+                    string s2 = await DocsSnapshot(stripDocTrailingBreak: false);
                     Check($"Chrome {kind} take 2 follows take 1 with one space and restores clipboard",
                         t2.Status == "Inserted" && t2.Prompt == null && DocsMatch.Exact(s2, "Harbor lights. Boats are in.", allowSingleSentenceSpace: true) && clip2);
                     casesPassed++;
@@ -327,13 +329,13 @@ internal static partial class Program
             // 21. Password refusal: key-down refusal and paste-time refusal with Copy dictation ON (Fable's ruling).
             {
                 string pwFixture = Path.Combine(root, "fictional-pw.html");
-                File.WriteAllText(pwFixture, "<html><body style='padding:100px'><input id='t' type='text' aria-label='Fictional user'><input id='p' type='password' aria-label='Fictional secret'></body></html>");
+                File.WriteAllText(pwFixture, "<html><body style='margin:0;padding:120px 100px'><input id='t' type='text' autofocus style='font-size:28px;width:300px;height:60px' aria-label='Fictional user'><br><input id='p' type='password' style='font-size:28px;width:300px;height:60px' aria-label='Fictional secret'></body></html>");
                 Front(chromeWindow); await Task.Delay(300);
                 Keys(0x11, 0x54); await Task.Delay(400); DocsText(new Uri(pwFixture).AbsoluteUri); Keys(0x0D); await Task.Delay(1500);
                 try {
-                    SetCursorPos(150, 115); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); await Task.Delay(300);
+                    SetCursorPos(220, 280); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); await Task.Delay(400);
                     var sameWinTarget = InsertionTarget.Capture();
-                    Keys(0x09); await Task.Delay(300); // Tab into password field in same window
+                    Keys(0x09); await Task.Delay(400); // Tab into password field in same window
                     bool keyDownRefused = false;
                     try { _ = InsertionTarget.Capture(); } catch (InvalidOperationException error) { keyDownRefused = error.Message == "Dictation is off in password fields."; }
                     Check("Chrome password box refused at key-down", keyDownRefused);

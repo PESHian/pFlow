@@ -60,7 +60,7 @@ internal static partial class Program
                 File.WriteAllText(Path.Combine(assets, "models", LocalTextModel.Current.FileName), "fictional");
                 File.WriteAllText(Path.Combine(assets, "text-engine", "llama-completion.exe"), "fictional");
                 var readyModel = new LocalTextModel(root, assets) { Supported = true };
-                store.Preferences.UseLocalAI = true; store.Preferences.Templates.Remove(noModelTemplate); store.SavePreferences();
+                store.Preferences.UseLocalAI = true; store.Preferences.Templates.RemoveAll(t => t.Id == noModelTemplate.Id); store.SavePreferences();
                 var window = new SettingsWindow(store, new Whisper(root), readyModel, hook, () => {}, () => false);
                 try {
                     window.Show(); window.UpdateLayout(); Drain();
