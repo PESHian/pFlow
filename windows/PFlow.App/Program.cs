@@ -84,6 +84,8 @@ internal sealed partial class Program : Application
             capsule.AudioLevel = () => recorder?.Level ?? 0;
             preview = new LivePreview(store) { KeepOpen = true };
             prompt = new PromptCard(store); prompt.SecondaryPressed += OpenSettings;
+            InsertionTarget.NotTakenCard = (words, anchor) => Dispatcher.BeginInvoke(() => prompt.ShowWords(words, Delivery.NotTakenStatus, anchor, DeliveryCard.NotTaken));
+            InsertionTarget.CloseNotTakenCard = () => Dispatcher.BeginInvoke(() => { if (prompt.IsVisible && prompt.Reason == Delivery.NotTakenStatus) prompt.Dismiss(); });
             _ = new DispatcherTimer(TimeSpan.FromMilliseconds(200), DispatcherPriority.Background, (_, _) => ClipboardLease.RestorePending(), Dispatcher);
             // A saved Right Alt where a keyboard layout on this PC has AltGr becomes Right Windows; Settings says so once.
             if (store.Preferences.FitActivationKey(KeyboardLayouts.HasAltGr()))
@@ -426,5 +428,5 @@ internal sealed partial class Program : Application
         while (operations.Busy) await Task.Delay(25);
         await whisper.DisposeAsync(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close(); Shutdown();
     }
-    protected override void OnExit(ExitEventArgs e) { whisper?.Abort(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
+    protected override void OnExit(ExitEventArgs e) { ClipboardLease.ShutdownHost(); whisper?.Abort(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
 }

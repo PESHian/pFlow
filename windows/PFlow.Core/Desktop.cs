@@ -72,6 +72,7 @@ public static class InsertionPrompt
     public static (string Title, string Reason, string Hint) CardLines(string status, DeliveryCard card) => card switch {
         DeliveryCard.ClipboardPaste => ("Words on clipboard", Reason(status), Delivery.PressPaste),
         DeliveryCard.ClickAndPaste => ("Words on clipboard", Reason(status), Delivery.ClickAndPaste),
+        DeliveryCard.NotTaken => ("Words on clipboard", Delivery.NotTakenStatus, ""),
         _ => (Title, Reason(status), Hint)
     };
 }

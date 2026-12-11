@@ -21,7 +21,10 @@ internal sealed record PasteProbes(
 // Kept separate so portable fixtures run the production delivery decision and paste path.
 internal sealed partial class InsertionTarget
 {
-    internal DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable)
+    internal static Action<string, IntPtr>? NotTakenCard { get; set; }
+    internal static Action? CloseNotTakenCard { get; set; }
+
+    internal DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable, bool checkComposing = true)
     {
         var p = Probes;
         IntPtr front = p.GetForegroundWindow();
@@ -37,7 +40,7 @@ internal sealed partial class InsertionTarget
             p.ProcessName(frontPid),
             SafeRead<string?>(() => p.FocusedClassName(focused), null)), null);
         bool elevated = p.TargetAboveUs(frontPid);
-        bool composing = SafeRead(() => p.IsComposing(ctrl), false);
+        bool composing = checkComposing && SafeRead(() => p.IsComposing(ctrl), false);
         bool menuOpen = SafeRead(() => p.MenuOpen(front), false);
         bool? editable = SafeRead(() => p.ReadEditable(ctrl, focused), null);
         return new DeliveryFacts(
@@ -65,29 +68,66 @@ internal sealed partial class InsertionTarget
     public async Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null)
     {
         cancel.ThrowIfCancellationRequested();
-        bool keysStillHeld = await WaitForKeysUp(triggerKeyDown, cancel);
         var lease = TryTakeLease(clipboardOwner, keepClipboard);
-        var facts = ReadPasteFacts(keysStillHeld, clipboardUnavailable: lease == null);
-        var decision = Delivery.Decide(facts);
-        if (!decision.ShouldSend) {
+        var preFacts = ReadPasteFacts(keysStillHeld: false, clipboardUnavailable: lease == null, checkComposing: false);
+        var preDecision = Delivery.Decide(preFacts);
+        if (!preDecision.ShouldSend) {
             lease?.Dispose();
-            Log("refused: " + decision.Refusal + " (" + decision.Status + ")");
-            DeliveryCard card = decision.Card ?? DeliveryCard.CopyOnly;
-            if (Delivery.ShouldKeepOnRefusal(decision, keepClipboard)) {
-                try { ClipboardLease.KeepCopy(clipboardOwner, text); }
-                catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) {
-                    card = DeliveryCard.CopyOnly;
-                }
-            }
-            return new DeliveryResult(false, decision.Status!, card);
+            return FinishRefusal(preDecision, text, clipboardOwner, keepClipboard);
         }
 
-        long frontWindow = facts.FrontWindow ?? 0;
+        long frontWindow = preFacts.FrontWindow ?? 0;
         spacing.OnWindowChanged(frontWindow);
         var (readable, emptyEditor) = ReadCaretForSpacing();
         var prepared = InsertionSpacing.PrepareForDelivery(text, rtf, readable, emptyEditor, spacing.State, SpacingFactMode.Watched);
         Log(prepared.LogSummary());
-        return await PasteOnce(lease!, text, prepared.Text, prepared.Rtf, keepClipboard, spacing, frontWindow, cancel);
+
+        using var clipboardLifetime = lease!;
+        // Step B: offer goes on as soon as the text is ready, before the key wait.
+        // Kept copies (Copy dictation on) are written up front, whole and unpadded, never lazily.
+        try {
+            if (keepClipboard)
+                lease!.Put(prepared.Text, prepared.Rtf);
+            else
+                lease!.PutDelayed(
+                    prepared.Text, prepared.Rtf, processId,
+                    showNotTakenCard: () => NotTakenCard?.Invoke(text, foreground),
+                    closeNotTakenCard: () => CloseNotTakenCard?.Invoke());
+        } catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) {
+            Log("refused: clipboard put failed (" + error.Message + ")");
+            return new DeliveryResult(false, Delivery.ClipboardStatus, DeliveryCard.CopyOnly);
+        }
+        ClipboardStep?.Invoke("put", lease!.InstalledSequence);
+
+        bool keysStillHeld = await WaitForKeysUp(triggerKeyDown, cancel);
+        var facts = ReadPasteFacts(keysStillHeld, clipboardUnavailable: false);
+        var decision = Delivery.Decide(facts);
+        if (!decision.ShouldSend) {
+            Log("refused: " + decision.Refusal + " (" + decision.Status + ")");
+            DeliveryCard card = decision.Card ?? DeliveryCard.CopyOnly;
+            if (Delivery.ShouldKeepOnRefusal(decision, keepClipboard)) {
+                lease.KeepUnpadded(text);
+            } else {
+                lease.RestoreWithRule(PutBackRule.StepATimer);
+            }
+            return new DeliveryResult(false, decision.Status!, card);
+        }
+
+        frontWindow = facts.FrontWindow ?? frontWindow;
+        return await PasteOnce(lease, text, prepared.Text, keepClipboard, spacing, frontWindow, cancel);
+    }
+
+    DeliveryResult FinishRefusal(DeliveryDecision decision, string text, IntPtr clipboardOwner, bool keepClipboard)
+    {
+        Log("refused: " + decision.Refusal + " (" + decision.Status + ")");
+        DeliveryCard card = decision.Card ?? DeliveryCard.CopyOnly;
+        if (Delivery.ShouldKeepOnRefusal(decision, keepClipboard)) {
+            try { ClipboardLease.KeepCopy(clipboardOwner, text); }
+            catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) {
+                card = DeliveryCard.CopyOnly;
+            }
+        }
+        return new DeliveryResult(false, decision.Status!, card);
     }
 
     ClipboardLease? TryTakeLease(IntPtr owner, bool keep)
@@ -101,18 +141,11 @@ internal sealed partial class InsertionTarget
         catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) { return null; }
     }
 
-    async Task<DeliveryResult> PasteOnce(ClipboardLease lease, string unpadded, string padded, string? paddedRtf, bool keepClipboard, CaretSpacing spacing, long frontWindow, CancellationToken cancel)
+    async Task<DeliveryResult> PasteOnce(ClipboardLease lease, string unpadded, string padded, bool keepClipboard, CaretSpacing spacing, long frontWindow, CancellationToken cancel)
     {
-        using var clipboardLifetime = lease;
-        try {
-            lease.Put(padded, paddedRtf);
-        } catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) {
-            Log("refused: clipboard put failed (" + error.Message + ")");
-            return new DeliveryResult(false, Delivery.ClipboardStatus, DeliveryCard.CopyOnly);
-        }
-
-        ClipboardStep?.Invoke("put", lease.InstalledSequence);
         cancel.ThrowIfCancellationRequested();
+        // Step B: set "key sent" before sending the paste key.
+        lease.MarkKeySent(Environment.TickCount64);
         try {
             lease.DispatchPaste();
         } catch (InvalidOperationException error) {
@@ -131,26 +164,48 @@ internal sealed partial class InsertionTarget
         Landing?.Invoke(true);
         bool busy = false;
         IntPtr app = PasteTargetWindow();
+        PutBackRule earlyRule = PutBackRule.None;
+        bool EarlyRestoreReady()
+        {
+            if (keepClipboard || !lease.IsLazy) return false;
+            var step = lease.StepLazy(Environment.TickCount64);
+            if (!step.RestoreNow) return false;
+            earlyRule = step.Rule;
+            return true;
+        }
+
         try {
-            await WaitAfterPaste(app, isBusy => busy = isBusy);
+            await WaitAfterPaste(app, isBusy => busy = isBusy, EarlyRestoreReady);
             Log("pasted" + (busy ? " (app busy; deferred restore)" : ""));
             return new DeliveryResult(true, "Inserted");
         } finally {
             ClipboardStep?.Invoke("restore", lease.InstalledSequence);
-            switch (ClipboardReturn.After(keepClipboard, busy)) {
-                case ClipboardReturn.Plan.KeepWords:
-                    if (padded != unpadded) lease.KeepUnpadded(unpadded);
-                    else lease.Keep();
-                    break;
-                case ClipboardReturn.Plan.WhenAppAnswers:
-                    lease.Defer(() => Answers(app, ClipboardReturn.AskWaitMs));
-                    break;
-                default:
-                    bool restored = lease.Restore();
-                    for (int i = 0; !restored && i < 10; i++) { await Task.Delay(50); restored = lease.Restore(); }
-                    ClipboardStep?.Invoke("restored", lease.InstalledSequence);
-                    break;
+            if (keepClipboard) {
+                if (padded != unpadded) lease.KeepUnpadded(unpadded);
+                else lease.Keep();
+                Log("clipboard put-back: rule=kept");
+            } else if (earlyRule != PutBackRule.None) {
+                await RestoreNow(lease, earlyRule);
+            } else if (busy) {
+                lease.Defer(() => Answers(app, ClipboardReturn.AskWaitMs));
+            } else if (lease.IsLazy) {
+                lease.MarkStepAReady();
+                var step = lease.StepLazy(Environment.TickCount64);
+                if (step.RestoreNow) await RestoreNow(lease, step.Rule);
+                // Otherwise no read has arrived yet: leave lease in Pending so 5 s card / later read / 30 s put-back run cleanly.
+            } else {
+                await RestoreNow(lease, PutBackRule.StepATimer);
             }
         }
+    }
+
+    static async Task RestoreNow(ClipboardLease lease, PutBackRule rule)
+    {
+        bool restored = lease.RestoreWithRule(rule);
+        for (int i = 0; !restored && i < 10; i++) {
+            await Task.Delay(50);
+            restored = lease.RestoreWithRule(rule);
+        }
+        ClipboardStep?.Invoke("restored", lease.InstalledSequence);
     }
 }

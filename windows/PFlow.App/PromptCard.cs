@@ -137,7 +137,9 @@ internal sealed class PromptCard : Window
         reason.Text = cardReason;
         words.Text = text;
         hint.Text = cardHint;
-        words.Visibility = hint.Visibility = copy.Visibility = Visibility.Visible; secondary.Visibility = Visibility.Collapsed; copy.Content = InsertionPrompt.Copy;
+        words.Visibility = copy.Visibility = Visibility.Visible;
+        hint.Visibility = string.IsNullOrEmpty(cardHint) ? Visibility.Collapsed : Visibility.Visible;
+        secondary.Visibility = Visibility.Collapsed; copy.Content = InsertionPrompt.Copy;
         secondary.Margin = new Thickness(10, 12, 0, 0);
         Reveal(anchor);
         expiry.Interval = WordsLifetime; expiry.Start();

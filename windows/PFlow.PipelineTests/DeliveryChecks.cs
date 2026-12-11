@@ -125,7 +125,7 @@ internal static class DeliveryChecks
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
             var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
             var target = new InsertionTarget("") { Probes = OkProbes() with { ReadEditable = (_, _) => null }, BusyApp = true };
-            var lease = new ClipboardLease();
+            var lease = new ClipboardLease { SimulateReaderPid = null };
             ClipboardLease.NextReady = lease;
             var outcome = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
             Check(outcome.Status == "Inserted" && outcome.Prompt == null && lease.Deferred && !lease.Restored, "busy app defers restore with no card");
@@ -407,6 +407,51 @@ internal static class DeliveryChecks
                 Check(res.Status == "Inserted" && res.Notice == null && prep.Rtf != null && prep.Text.Contains("Plain layout"),
                     "no-model template still formats cleanly with model missing");
             }
+            // Step B lazy offer sequencing checks through real DeliverTake:
+            // (a) Lazy offer goes on BEFORE WaitForKeysUp, MarkKeySent BEFORE DispatchPaste, eager Put when CopyDictationToClipboard is on.
+            {
+                var store = new StateStore(Path.Combine(root, "stepb-order"));
+                store.Preferences.CopyDictationToClipboard = false;
+                store.Preferences.Cleanup = false; store.Preferences.Paragraphs = false;
+                store.Preferences.Templates.Clear(); store.Preferences.ActiveTemplateId = null;
+                var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+                var prep = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+                var events = new List<string>();
+                var lease = new ClipboardLease {
+                    OnPutDelayed = () => events.Add("put-delayed"),
+                    OnMarkKeySent = () => events.Add("key-sent"),
+                    OnDispatch = () => events.Add("dispatch"),
+                    SimulateReaderPid = 100
+                };
+                ClipboardLease.NextReady = lease;
+                var target = new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs, OnWaitKeys = () => events.Add("wait-keys") };
+                var res = await pipeline.Deliver(prep, 2, target, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(res.Status == "Inserted" && res.Prompt == null && lease.UsedDelayed && lease.Restored && lease.LastRestoredRule == PutBackRule.TargetAppRead,
+                    "Step B DeliverTake uses PutDelayed and restores with TargetAppRead when target reads");
+                Check(events.SequenceEqual(["put-delayed", "wait-keys", "key-sent", "dispatch"]),
+                    "Step B order: PutDelayed before WaitForKeysUp, MarkKeySent before DispatchPaste");
+
+                // Copy dictation ON uses eager Put (never PutDelayed).
+                store.Preferences.CopyDictationToClipboard = true;
+                var keepLease = new ClipboardLease(); ClipboardLease.NextReady = keepLease;
+                var keepRes = await pipeline.Deliver(prep, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(keepRes.Status == "Inserted" && !keepLease.UsedDelayed && keepLease.Kept && keepLease.LastPutText == "Harbor lights.",
+                    "Step B Copy-on uses eager Put (never lazy) and keeps unpadded words");
+
+                // Keys held past 2 s after PutDelayed: keeps unpadded eagerly, never dispatches paste.
+                store.Preferences.CopyDictationToClipboard = false;
+                var heldLease = new ClipboardLease(); ClipboardLease.NextReady = heldLease;
+                var heldRes = await pipeline.Deliver(prep, 2, new InsertionTarget("") { Probes = ok, ReadableState = emptyDocs, KeysStillHeld = true }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(heldRes.Status != "Inserted" && heldRes.Prompt is { Card: DeliveryCard.ClipboardPaste } && heldLease.Dispatches == 0 && heldLease.Kept && heldLease.LastPutText == "Harbor lights.",
+                    "Step B refusal after key wait keeps unpadded words eagerly and never pastes");
+
+                // Composing cleared during key wait: pre-check does NOT refuse before WaitForKeysUp.
+                int compCalls = 0;
+                var compProbes = ok with { IsComposing = _ => ++compCalls == 1 && false };
+                var compLease = new ClipboardLease { SimulateReaderPid = 100 }; ClipboardLease.NextReady = compLease;
+                var compRes = await pipeline.Deliver(prep, 2, new InsertionTarget("") { Probes = compProbes, ReadableState = emptyDocs }, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
+                Check(compRes.Status == "Inserted" && compCalls == 1, "Step B only checks IsComposing after WaitForKeysUp");
+            }
         }
 
         Console.WriteLine($"delivery: {checks} production path checks passed");
@@ -436,10 +481,11 @@ namespace PFlow.Windows {
         internal static Action<bool>? Landing { get; set; }
         internal static Action<string, uint>? ClipboardStep { get; set; }
 
-        Task<bool> WaitForKeysUp(Func<bool> triggerKeyDown, CancellationToken cancel) => Task.FromResult(KeysStillHeld);
+        internal Action? OnWaitKeys;
+        Task<bool> WaitForKeysUp(Func<bool> triggerKeyDown, CancellationToken cancel) { OnWaitKeys?.Invoke(); return Task.FromResult(KeysStillHeld); }
         (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing() => (ReadableState, EmptyEditor);
         IntPtr PasteTargetWindow() => IntPtr.Zero;
-        Task WaitAfterPaste(IntPtr app, Action<bool> setBusy) { setBusy(BusyApp); return Task.CompletedTask; }
+        Task WaitAfterPaste(IntPtr app, Action<bool> setBusy, Func<bool>? stopEarly = null) { setBusy(BusyApp); stopEarly?.Invoke(); return Task.CompletedTask; }
         static bool Answers(IntPtr app, uint ms) => true;
         void Log(string message) { }
     }
@@ -451,19 +497,39 @@ namespace PFlow.Windows {
         internal static string? KeptCopy;
         internal int Dispatches;
         internal string? LastPutText, LastPutRtf;
-        internal bool FailDispatch, Kept, Restored, Deferred;
+        internal bool FailDispatch, Kept, Restored, Deferred, UsedDelayed;
+        internal PutBackRule LastRestoredRule;
+        internal long? SimulateReaderPid = 100;
+        internal Action? OnPutDelayed, OnMarkKeySent, OnDispatch;
+        LazyClipboardState? lazy;
         internal uint InstalledSequence = 1;
+        internal bool IsLazy => lazy != null;
         internal ClipboardLease() { }
         internal ClipboardLease(IntPtr owner, bool restore) { NewReads++; throw new InvalidOperationException("Unexpected synchronous clipboard read"); }
         internal static ClipboardCapture<ClipboardLease>? BeginCapture(bool skip) => null;
         internal static Task<ClipboardLease?> Ready(IntPtr owner, bool keep, bool typeable, ClipboardCapture<ClipboardLease>? capture, CancellationToken cancel) { LastKeep = keep; LastTypeable = typeable; return Task.FromResult(NextReady); }
         internal static void KeepCopy(IntPtr owner, string text) => KeptCopy = text;
         internal void Put(string text, string? rtf = null) { Used = this; LastPutText = text; LastPutRtf = rtf; InstalledSequence++; }
-        internal void DispatchPaste(Action? dispatched = null) { Dispatches++; if (FailDispatch) throw new InvalidOperationException("Windows blocked keyboard input."); dispatched?.Invoke(); }
-        internal void KeepUnpadded(string text) { LastPutText = text; Kept = true; }
+        internal void PutDelayed(string text, string? rtf, long targetAppPid, Action? showNotTakenCard = null, Action? closeNotTakenCard = null) {
+            Used = this; UsedDelayed = true; LastPutText = text; LastPutRtf = rtf; InstalledSequence++;
+            lazy = new LazyClipboardState(targetAppPid);
+            OnPutDelayed?.Invoke();
+        }
+        internal void MarkKeySent(long now) { lazy?.OnKeySent(now); OnMarkKeySent?.Invoke(); }
+        internal void MarkStepAReady() => lazy?.OnStepATimerReady();
+        internal LazyHoldStep StepLazy(long now) => lazy?.Step(now) ?? new(false, PutBackRule.None, false, false);
+        internal void DispatchPaste(Action? dispatched = null) {
+            Dispatches++;
+            if (FailDispatch) throw new InvalidOperationException("Windows blocked keyboard input.");
+            dispatched?.Invoke();
+            OnDispatch?.Invoke();
+            if (lazy != null && SimulateReaderPid.HasValue) lazy.OnRead(Environment.TickCount64 - 250, SimulateReaderPid);
+        }
+        internal void KeepUnpadded(string text) { LastPutText = text; KeptCopy = text; Kept = true; }
         internal void Keep() => Kept = true;
         internal void Defer(Func<bool> answers) => Deferred = true;
-        internal bool Restore() { Restored = true; return true; }
+        internal bool Restore() => RestoreWithRule(PutBackRule.StepATimer);
+        internal bool RestoreWithRule(PutBackRule rule) { Restored = true; LastRestoredRule = rule; return true; }
         public void Dispose() { }
     }
 }

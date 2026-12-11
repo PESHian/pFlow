@@ -15,7 +15,8 @@ public enum DeliveryCard
 {
     CopyOnly,
     ClipboardPaste,
-    ClickAndPaste
+    ClickAndPaste,
+    NotTaken
 }
 
 public sealed record DeliveryFacts(
@@ -57,6 +58,7 @@ public static class Delivery
     public const string ComposingStatus = "You were still writing with an input method. Press Ctrl+V.";
     public const string MenuOpenStatus = "A menu was open. Click where you want it and press Ctrl+V.";
     public const string NotEditableStatus = "That box cannot take text right now. Click where you want it and press Ctrl+V.";
+    public const string NotTakenStatus = "The app hasn't taken the text. It's still on your clipboard.";
 
     public static DeliveryDecision Decide(DeliveryFacts facts)
     {
