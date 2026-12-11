@@ -216,6 +216,10 @@ internal static class DeliveryChecks
             Check(!DocsMatch.Exact("Harbor lights.  Boats are in. ", "Harbor lights. Boats are in.", allowSingleSentenceSpace: true), "DocsMatch rejects double space between takes");
             Check(!DocsMatch.Exact(" Harbor lights. ", "Harbor lights.", allowSingleSentenceSpace: true), "DocsMatch rejects leading space");
             Check(!DocsMatch.Exact("Harbor lights.  ", "Harbor lights.", allowSingleSentenceSpace: true), "DocsMatch rejects double trailing space");
+            Check(DocsMatch.Exact(DocsMatch.TrimSingleTerminator("Harbor lights.\r\n"), "Harbor lights."), "DocsMatch strips one app-added CRLF terminator");
+            Check(DocsMatch.Exact(DocsMatch.TrimSingleTerminator("Harbor lights.\r"), "Harbor lights."), "DocsMatch strips one app-added CR terminator");
+            Check(!DocsMatch.Exact(DocsMatch.TrimSingleTerminator("Harbor lights.\r\n\r\n"), "Harbor lights."), "DocsMatch rejects an extra line break beyond the single app terminator");
+            Check(!DocsMatch.Exact(DocsMatch.TrimSingleTerminator("Harbor lights.\r\n"), "Harbor lights.\n"), "DocsMatch fails when expected text has one extra break");
 
             var store = new StateStore(Path.Combine(root, "docs-exact-suite"));
             store.Preferences.CopyDictationToClipboard = false;

@@ -46,7 +46,7 @@ internal static partial class Program
         Keys(0x11, 0x41); await Task.Delay(150); Keys(0x11, 0x43); await Task.Delay(1200);
         string value = DocsRead(true); Keys(0x27); await Task.Delay(200);
         if (value == "pflow snapshot sentinel") return "";
-        if (stripDocTrailingBreak) value = value.TrimEnd('\r', '\n');
+        if (stripDocTrailingBreak) value = DocsMatch.TrimSingleTerminator(value);
         return value;
     }
 

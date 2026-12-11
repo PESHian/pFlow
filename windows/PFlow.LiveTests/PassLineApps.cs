@@ -65,7 +65,7 @@ internal static partial class Program
                 bool clipboard = DocsRead() == marker;
                 expected = take == 1 ? final : expected + " " + final;
                 string actual = await readApp();
-                if (stripTrailingBreak) actual = actual.TrimEnd('\r', '\n');
+                if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool exact = DocsMatch.Exact(actual, expected, allowSingleSentenceSpace: true);
                 bool pass = result.Status == "Inserted" && result.Prompt == null && exact && clipboard;
                 Console.WriteLine($"PASSLINE {appName} {take}/10 mode={mode} continuous={continuous} len={final.Length} exact={exact} clipboard={clipboard} card={result.Prompt != null} passed={pass}");
@@ -121,7 +121,7 @@ internal static partial class Program
                 void CheckExtra(string label, DictationPipeline.Result res, string actual, string expected, bool allowTrail = false)
                 {
                     bool clip = DocsRead() == marker;
-                    string a = actual.TrimEnd('\r', '\n');
+                    string a = DocsMatch.TrimSingleTerminator(actual);
                     bool exact = DocsMatch.Exact(a, expected, allowSingleSentenceSpace: allowTrail);
                     if (!(res.Status == "Inserted" && res.Prompt == null && clip && exact))
                         Console.WriteLine($"EXTRA_FAIL [{label}] status={res.Status} card={res.Prompt?.Card} clip={clip} act=[{a}] exp=[{expected}]");
@@ -183,7 +183,7 @@ internal static partial class Program
                 await DocsClipboard(marker);
                 var rRecover = await pipeline.Deliver(new DictationPipeline.Prepared("Recovered take.", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                 Check("Notepad next take after two-window refusal lands cleanly",
-                    rRecover.Status == "Inserted" && DocsRead() == marker && DocsMatch.Exact((await ReadNotepad()).TrimEnd('\r', '\n'), "Recovered take.", allowSingleSentenceSpace: true));
+                    rRecover.Status == "Inserted" && DocsRead() == marker && DocsMatch.Exact(DocsMatch.TrimSingleTerminator(await ReadNotepad()), "Recovered take.", allowSingleSentenceSpace: true));
                 PostMessage(npWin2, 0x0010, IntPtr.Zero, IntPtr.Zero); npWin2 = IntPtr.Zero; await Task.Delay(300);
 
                 // Refusal: open menu in Notepad (Alt+Space opens Win32 system menu; guaranteed GUI_INMENUMODE).
@@ -201,7 +201,7 @@ internal static partial class Program
                 await DocsClipboard(marker);
                 var rAfterMenu = await pipeline.Deliver(new DictationPipeline.Prepared("After menu take.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                 Check("Notepad next take after open-menu refusal lands cleanly",
-                    rAfterMenu.Status == "Inserted" && DocsRead() == marker && DocsMatch.Exact((await ReadNotepad()).TrimEnd('\r', '\n'), "After menu take.", allowSingleSentenceSpace: true));
+                    rAfterMenu.Status == "Inserted" && DocsRead() == marker && DocsMatch.Exact(DocsMatch.TrimSingleTerminator(await ReadNotepad()), "After menu take.", allowSingleSentenceSpace: true));
 
                 // Refusal: key held past 2 s.
                 await ClearNotepad();
@@ -215,7 +215,7 @@ internal static partial class Program
                 await DocsClipboard(marker);
                 var rAfterHeld = await pipeline.Deliver(new DictationPipeline.Prepared("After held take.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                 Check("Notepad next take after held-key refusal lands cleanly",
-                    rAfterHeld.Status == "Inserted" && DocsRead() == marker && DocsMatch.Exact((await ReadNotepad()).TrimEnd('\r', '\n'), "After held take.", allowSingleSentenceSpace: true));
+                    rAfterHeld.Status == "Inserted" && DocsRead() == marker && DocsMatch.Exact(DocsMatch.TrimSingleTerminator(await ReadNotepad()), "After held take.", allowSingleSentenceSpace: true));
             } finally {
                 if (npWin2 != IntPtr.Zero) PostMessage(npWin2, 0x0010, IntPtr.Zero, IntPtr.Zero);
                 if (npWin1 != IntPtr.Zero) PostMessage(npWin1, 0x0010, IntPtr.Zero, IntPtr.Zero);
