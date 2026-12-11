@@ -1113,29 +1113,28 @@ internal static partial class Program
         Console.WriteLine("W1_STRESS_OK");
     }
 
-    /// Item 3 (C3): Proves FirstPipeInstance squatter rejection and add-on refusal of wrong-image pipe server.
+    /// Proves FirstPipeInstance squatter rejection and same-SID/session/IL connection without HostExe (N4).
     static async Task RunPipeRefusal()
     {
         Console.WriteLine("=== W1 PIPE REFUSAL & IDLE CHECK ===");
         // 1. FirstPipeInstance: second TextServiceHost must fail cleanly while first holds the pipe.
         using (var first = new TextServiceHost()) {
             first.Start();
-            Check("C3 first TextServiceHost owns pipe", first.PipeAvailable);
+            Check("First TextServiceHost owns pipe", first.PipeAvailable);
             using var second = new TextServiceHost();
             second.Start();
-            Check("C3 second TextServiceHost sees squatted pipe and falls back to preview", !second.PipeAvailable && !second.IsRegistered);
+            Check("Second TextServiceHost sees squatted pipe and falls back to preview", !second.PipeAvailable && !second.IsRegistered);
             Console.WriteLine("W1_C3_FIRST_INSTANCE_OK");
         }
 
-        // 2. Wrong server image path: HKLM HostExe points to pFlow.exe, not PFlow.LiveTests.exe.
-        // The add-on's VerifyServerPipe must refuse the mismatch and send zero Focus frames.
-        int framesFromWrongImage = 0;
-        using (var rogue = new TextServiceHost()) {
-            rogue.FocusReceived += (_, _) => Interlocked.Increment(ref framesFromWrongImage);
-            rogue.Start();
-            Check("C3 rogue host started pipe", rogue.PipeAvailable);
+        // 2. Same user SID, session, and integrity level connects without any HKLM HostExe pin (N4).
+        int framesReceived = 0;
+        using (var host = new TextServiceHost()) {
+            host.FocusReceived += (_, _) => Interlocked.Increment(ref framesReceived);
+            host.Start();
+            Check("N4 same-SID host started pipe", host.PipeAvailable);
 
-            string npFile = Path.Combine(root, "w1-c3-np.txt");
+            string npFile = Path.Combine(root, "w1-n4-np.txt");
             File.WriteAllText(npFile, "");
             foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(true); p.WaitForExit(2000); } catch { } }
             Process.Start(new ProcessStartInfo("notepad.exe", $"\"{npFile}\"") { UseShellExecute = false });
@@ -1145,14 +1144,14 @@ internal static partial class Program
                 foreach (var p in Process.GetProcessesByName("Notepad"))
                     if (p.MainWindowHandle != IntPtr.Zero) { npWin = p.MainWindowHandle; break; }
             }
-            Check("C3 Notepad opened", npWin != IntPtr.Zero);
+            Check("N4 Notepad opened", npWin != IntPtr.Zero);
             try {
-                await Front(npWin, "C3 Notepad");
+                await Front(npWin, "N4 Notepad");
                 await Task.Delay(800);
                 Native.GetWindowThreadProcessId(npWin, out uint npPid);
-                var hit = rogue.QueryFocus(npPid, npWin.ToInt64(), waitMs: 300);
-                Console.WriteLine($"W1_C3_WRONG_IMAGE frames={framesFromWrongImage} queryHit={hit != null}");
-                Check("C3 add-on refused server with wrong HostExe image path", framesFromWrongImage == 0 && hit == null);
+                var hit = host.QueryFocus(npPid, npWin.ToInt64(), waitMs: 300);
+                Console.WriteLine($"W1_N4_SAME_SID frames={framesReceived} queryHit={hit != null}");
+                Check("N4 add-on connects to same-SID/session/IL host without HostExe", framesReceived > 0 && hit != null);
             } finally {
                 PostMessage(npWin, 0x0010, IntPtr.Zero, IntPtr.Zero); await Task.Delay(300);
                 foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(); } catch { } }
