@@ -11,7 +11,8 @@ internal sealed class SpacingWatch : IDisposable
     readonly Native.HookProc keyboardCallback, mouseCallback;
     readonly ManualResetEventSlim ready = new();
     IntPtr[] ownWindows = [];
-    IntPtr keyboard, mouse;
+    IntPtr keyboard, mouse, capsule, dismissTarget;
+    uint rightClickTime;
     uint threadId;
     volatile bool ended, guarded;
     const uint Renew = 0x8001, Timer = 0x113;
@@ -39,7 +40,7 @@ internal sealed class SpacingWatch : IDisposable
         keyboard = nextKey;
         mouse = nextMouse;
         bool readyNow = keyboard != 0 && mouse != 0;
-        if (starting) guarded = readyNow;
+        if (starting) { dismissTarget = 0; guarded = readyNow; }
         else if (guarded && (!readyNow || !intact)) {
             guarded = false;
             onBeforePersonInput?.Invoke();
@@ -56,9 +57,10 @@ internal sealed class SpacingWatch : IDisposable
         mouseCallback = OnMouse;
     }
 
-    internal void AddOwnWindow(IntPtr window)
+    internal void AddOwnWindow(IntPtr window, bool isCapsule)
     {
         if (window == IntPtr.Zero) return;
+        if (isCapsule) capsule = window;
         lock (this) {
             if (Array.IndexOf(ownWindows, window) >= 0) return;
             var next = new IntPtr[ownWindows.Length + 1];
@@ -108,6 +110,14 @@ internal sealed class SpacingWatch : IDisposable
             bool own = key.Extra == Native.OwnInputTag;
             bool activation = activationKey?.Invoke(key) == true;
             if (PersonInput.Counts((int)wp.ToInt64(), own, activation)) {
+                // A bare Esc immediately following a capsule right-click dismisses nothing.
+                // Keep it out of the editor, where it could cancel the composition.
+                var target = dismissTarget;
+                dismissTarget = 0;
+                if (guarded && target != 0 && key.Vk == 0x1B && key.Time - rightClickTime < 1000
+                    && target == Native.GetForegroundWindow() && !Down(0x10) && !Down(0x11) && !Down(0x12)
+                    && !Down(0x5B) && !Down(0x5C) && Native.GetPhysicalCursorPos(out var pt)
+                    && OverCapsule(pt.X, pt.Y)) return 1;
                 onBeforePersonInput?.Invoke();
                 bool ctrl = Down(0xA2) || Down(0xA3) || Down(0x11);
                 bool alt = Down(0xA4) || Down(0xA5) || Down(0x12);
@@ -138,13 +148,20 @@ internal sealed class SpacingWatch : IDisposable
     {
         if (code >= 0 && PersonInput.Counts((int)wp.ToInt64(), false, false)) {
             var info = Marshal.PtrToStructure<HookMouse>(lp);
-            if (!InOwnWindow(info.X, info.Y)) {
+            dismissTarget = 0;
+            if (guarded && wp == PersonInput.RightDown && OverCapsule(info.X, info.Y)) {
+                dismissTarget = Native.GetForegroundWindow();
+                rightClickTime = info.Time;
+            } else if (!InOwnWindow(info.X, info.Y)) {
                 onBeforePersonInput?.Invoke();
                 onClick();
             }
         }
         return Native.CallNextHookEx(mouse, code, wp, lp);
     }
+
+    bool OverCapsule(int x, int y) => capsule != 0 && IsWindowVisible(capsule)
+        && Native.GetWindowRect(capsule, out var r) && x >= r.Left && x < r.Right && y >= r.Top && y < r.Bottom;
 
     bool InOwnWindow(int x, int y)
     {

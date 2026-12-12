@@ -8,7 +8,7 @@
 #include <bcrypt.h>
 #endif
 
-static constexpr wchar_t RemovalKey[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\pFlowTextService";
+#include "removal.h"
 
 typedef HRESULT (STDAPICALLTYPE *DllRegFn)();
 
@@ -246,8 +246,8 @@ static bool AddRemovalEntry(const std::wstring& helper) {
         return RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
                               (DWORD)((value.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
     };
-    bool ok = write(L"UninstallString", L"\"" + helper + L"\" --unregister") &&
-              write(L"DisplayName", L"pFlow Live Words");
+    bool ok = write(L"UninstallString", L"\"" + helper + L"\" " + HelperUnregisterArg) &&
+              write(L"DisplayName", L"pFlow Live Words") && write(L"Publisher", L"Pesh");
     RegCloseKey(key);
     return ok;
 }
@@ -369,7 +369,7 @@ static int DoUnregister() {
 
 int wmain(int argc, wchar_t** argv) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (argc != 2 || wcscmp(argv[1], L"--unregister") != 0) return 2;
+    if (argc != 2 || wcscmp(argv[1], HelperUnregisterArg) != 0) return 2;
     return DoUnregister();
 }
 

@@ -9,7 +9,7 @@ internal sealed class Capsule : Window
     readonly Border shell;
     readonly WaveView wave;
     readonly Button record;
-    readonly MenuItem cancelItem;
+    readonly ContextMenu menu = new();
     readonly StateStore store;
     bool rendering;
     long lastFrame;
@@ -18,7 +18,6 @@ internal sealed class Capsule : Window
     Native.WindowBounds dragBounds;
     bool dragReady, dragging, canToggle = true;
     public event Action? OpenSettings;
-    public event Action? Cancel;
     public event Action? ToggleRecording;
     public event Action? OpenHistory;
     public Func<double>? AudioLevel;
@@ -62,10 +61,9 @@ internal sealed class Capsule : Window
         };
         record.LostMouseCapture += (_, _) => { if (dragReady && dragging) Place(true); dragReady = false; };
         shell.Child = record; Content = shell;
-        var menu = new ContextMenu(); var settings = new MenuItem { Header = "Settings" }; settings.Click += (_, _) => OpenSettings?.Invoke(); menu.Items.Add(settings);
+        var settings = new MenuItem { Header = "Settings" }; settings.Click += (_, _) => OpenSettings?.Invoke(); menu.Items.Add(settings);
         var history = new MenuItem { Header = "History" }; history.Click += (_, _) => OpenHistory?.Invoke(); menu.Items.Add(history);
         var center = new MenuItem { Header = "Center at bottom" }; center.Click += (_, _) => ResetPosition(); menu.Items.Add(center);
-        cancelItem = new MenuItem { Header = "Cancel recording", Visibility = Visibility.Collapsed }; cancelItem.Click += (_, _) => Cancel?.Invoke(); menu.Items.Add(cancelItem); ContextMenu = menu;
         SourceInitialized += (_, _) => {
             Native.SetWindowLongPtr(Handle, -20, (IntPtr)(Native.GetWindowLongPtr(Handle, -20).ToInt64() | 0x08000000 | 0x80));
             HwndSource.FromHwnd(Handle)?.AddHook((IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled) => { if (msg is 0x21 or 0x24B) { handled = true; return (IntPtr)3; } if ((msg == 0x2E0 || msg == 0x7E) && !dragReady && IsVisible) Dispatcher.BeginInvoke(new Action(() => Place())); return IntPtr.Zero; });
@@ -142,7 +140,8 @@ internal sealed class Capsule : Window
         wave.Effect = wave.Processing ? null : wave.Shadow;
         wave.InvalidateVisual();
         canToggle = !wave.Active && !wave.Processing;
-        cancelItem.Visibility = TakeControls.CanCancel(phase) ? Visibility.Visible : Visibility.Collapsed;
+        if (!canToggle) menu.IsOpen = false;
+        ContextMenu = canToggle ? menu : null;
         System.Windows.Automation.AutomationProperties.SetName(this, "pFlow " + phase);
         System.Windows.Automation.AutomationProperties.SetHelpText(this, detail ?? phase.ToString());
         System.Windows.Automation.AutomationProperties.SetName(record, wave.Processing ? "Processing" : wave.Active ? "Recording" : "Start recording");

@@ -80,23 +80,7 @@ internal static partial class Program
         var ink = Enumerable.Repeat(0xffffff, blank.Length).ToArray();
         Check("ack without paint fails even with blinking caret", !Painted(true, PaintedColumns(128, blank, blink, ink, [])));
         Check("Live Off motion excluded", !Painted(true, PaintedColumns(128, blank, ink, ink, Enumerable.Range(0, ink.Length).ToHashSet())));
-        Check("paint requires ack", !Painted(false, 40));
-
-        foreach (var (profile, json, show) in new[] {
-            ("fresh", (string?)null, true), ("legacy", "{}", true), ("off", "{\"liveTextMode\":\"off\"}", false),
-            ("unknown", "{\"liveTextMode\":\"bad\"}", false), ("alias", "{\"liveTextMode\":\"preview\"}", true),
-            ("show", "{\"liveTextMode\":\"show\"}", true), ("corrupt", "{", false)
-        }) {
-            string dir = Directory.CreateDirectory(Path.Combine(root, profile + Guid.NewGuid())).FullName;
-            string file = Path.Combine(dir, "settings.json");
-            if (json != null) File.WriteAllText(file, json);
-            try {
-                var prefs = new StateStore(dir).Preferences;
-                Check("profile " + profile, profile != "corrupt" && LiveTextModes.ShowsPreview(prefs.LiveTextMode) == show);
-            } catch (System.Text.Json.JsonException) when (profile == "corrupt") {
-                Check("corrupt preserved", File.ReadAllText(file) == json);
-            }
-        }
+        Check("visible synthetic ink passes", Painted(true, PaintedColumns(128, blank, ink, ink, [])));
     }
 
     static string CharKind(string s)
@@ -146,6 +130,16 @@ internal static partial class Program
         Marshal.Copy(data.Scan0, pixels, 0, pixels.Length);
         bmp.UnlockBits(data);
         return pixels;
+    }
+
+    static void SaveFrame(string path, Rectangle area, int[] pixels)
+    {
+        using var bmp = new Bitmap(area.Width, area.Height);
+        var data = bmp.LockBits(new Rectangle(System.Drawing.Point.Empty, area.Size),
+            System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
+        bmp.UnlockBits(data);
+        bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
     }
 
     // The exact final insertion supplies the ink mask for editors that hide their caret.
@@ -232,7 +226,6 @@ internal static partial class Program
 
         capsule.ToggleRecording += (Action)Delegate.CreateDelegate(typeof(Action), app,
             typeof(PFlow.Windows.Program).GetMethod("ToggleRecording", AppFields)!);
-        capsule.Cancel += cancelMethod;
         KeyboardHook.PersonTag = PersonTag;
         using var keys = new KeyboardHook(onTrigger, "rightAlt") { Enabled = true };
         using var spacingWatch = app.CreateSpacingWatch(keys.IsActivationKey);
@@ -246,7 +239,7 @@ internal static partial class Program
         foreach (Window w in new Window[] { capsule, preview, prompt }) {
             IntPtr h = new WindowInteropHelper(w).EnsureHandle();
             InsertionTarget.RefusedWindows.Add(h);
-            if (w != preview) spacingWatch.AddOwnWindow(h);
+            if (w != preview) spacingWatch.AddOwnWindow(h, w == capsule);
         }
         var restoreTimer = new System.Windows.Threading.DispatcherTimer(
             TimeSpan.FromMilliseconds(200),
@@ -261,11 +254,30 @@ internal static partial class Program
         IntPtr stealHwnd = new WindowInteropHelper(stealWin).Handle;
         stealWin.Hide();
 
+        Rectangle controlArea = default;
         HashSet<int>? noise = null;
         int leftovers = 0;
         void CountLeftover(string line) { if (line.EndsWith("live: leftover=1")) Interlocked.Increment(ref leftovers); }
         InsertionLog.Written += CountLeftover;
         const string marker = "pflow w1 fictional clipboard marker";
+        string markerStart = "";
+        async Task SetMarker(string label)
+        {
+            await DocsClipboard(marker);
+            markerStart = $"{label} before={Native.GetClipboardSequenceNumber()} ownerBefore={ClipboardOwner()}";
+        }
+
+        async Task<bool> MarkerReturned()
+        {
+            if (DocsRead(true) == marker) return true;
+            Console.WriteLine($"W1_MARKER_MISS {markerStart} after={Native.GetClipboardSequenceNumber()} ownerAfter={ClipboardOwner()} pending={ClipboardLease.Waiting}");
+            var clock = Stopwatch.StartNew();
+            while (ClipboardLease.Waiting && clock.ElapsedMilliseconds < ClipboardReturn.LimitMs + 400)
+                await Task.Delay(100);
+            bool restored = DocsRead(true) == marker;
+            Console.WriteLine($"W1_MARKER_SETTLED {markerStart} seq={Native.GetClipboardSequenceNumber()} owner={ClipboardOwner()} waitedMs={clock.ElapsedMilliseconds} restored={restored}");
+            return restored;
+        }
 
         Phase AppPhase() => (Phase)typeof(PFlow.Windows.Program).GetField("phase", AppFields)!.GetValue(app)!;
         bool AppBusy() => ((OperationGate)typeof(PFlow.Windows.Program).GetField("operations", AppFields)!.GetValue(app)!).Busy;
@@ -285,11 +297,21 @@ internal static partial class Program
 
             await Front(win, label);
             await Task.Delay(250);
-            await DocsClipboard(marker);
+            await SetMarker(label);
 
-            var area = CaretArea(win);
-            var before = Frame(area);
-            int[]? mid = null, late = null;
+            bool control = label.EndsWith("-control");
+            bool measure = control || label.Contains("-take");
+            var area = measure ? CaretArea(win) : System.Drawing.Rectangle.Empty;
+            // Never retain browser chrome, including the document address.
+            if (measure && label.Contains("Google-Docs")) {
+                GetWindowRect(win, out var bounds);
+                int top = bounds.Top + (int)(160 * GetDpiForWindow(win) / 96);
+                area = System.Drawing.Rectangle.Intersect(area, System.Drawing.Rectangle.FromLTRB(bounds.Left, top, bounds.Right, bounds.Bottom));
+                Check("Docs editor sample area", !area.IsEmpty);
+            }
+            var before = measure ? Frame(area) : [];
+            var samples = new List<(int[] Frame, bool Acknowledged)>();
+            long nextSample = 0;
             int maxPaintColumns = 0;
             bool previewSeen = false;
             bool startedCursor = false;
@@ -325,11 +347,12 @@ internal static partial class Program
                     maxChars = Math.Max(maxChars, activeCursor.MaxConfirmedChars);
                     if (activeCursor.UsingCursor) startedCursor = true;
                 }
-                if (mode == LiveTextModes.Off && mid == null && takeWatch.ElapsedMilliseconds > 900)
-                    mid = Frame(area);
+                if (measure && takeWatch.ElapsedMilliseconds >= nextSample && Native.GetForegroundWindow() == win) {
+                    samples.Add((Frame(area), activeCursor?.ConfirmedShownUpdates > 0 && activeCursor.IsComposingActive));
+                    nextSample = takeWatch.ElapsedMilliseconds + 300;
+                }
                 if (!midSampled && activeCursor != null && activeCursor.ConfirmedShownUpdates >= 1) {
                     await Task.Delay(250);
-                    if (Native.GetForegroundWindow() == win) mid = Frame(area);
                     if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
                     midSampled = true;
                     if (interrupt != null) {
@@ -346,9 +369,8 @@ internal static partial class Program
                         if (canceled) break;
                     }
                     await Task.Delay(350);
-                    if (interrupt == null && Native.GetForegroundWindow() == win &&
-                        (mode == LiveTextModes.Off || activeCursor?.IsComposingActive == true))
-                        late = Frame(area);
+                    if (measure && Native.GetForegroundWindow() == win && (control || activeCursor?.IsComposingActive == true))
+                        samples.Add((Frame(area), activeCursor?.ConfirmedShownUpdates > 0));
                     break;
                 }
                 await Task.Delay(35);
@@ -384,100 +406,30 @@ internal static partial class Program
             }
             await Task.Delay(300);
             WaveRecorder.TestAudioPcm = null;
-            if (mid != null && Native.GetForegroundWindow() == win) {
-                if (label.EndsWith("-control")) {
-                    noise = new();
-                    for (int i = 0; i < mid.Length; i++)
-                        if (before[i] != mid[i] || late != null && before[i] != late[i]) noise.Add(i);
-                } else if (noise != null && interrupt == null) {
-                    var final = Frame(area);
-                    int earlyColumns = PaintedColumns(area.Width, before, mid, final, noise);
-                    int lateColumns = late == null ? 0 : PaintedColumns(area.Width, before, late, final, noise);
-                    maxPaintColumns = Math.Max(earlyColumns, lateColumns);
-                    Console.WriteLine($"W1_PAINT {label} early={earlyColumns} late={lateColumns}");
+            if (control && samples.Count > 0) {
+                controlArea = area;
+                noise = new();
+                foreach (var (sample, _) in samples)
+                    for (int i = 0; i < sample.Length; i++)
+                        if (before[i] != sample[i]) noise.Add(i);
+            } else if (measure && !control) {
+                bool paired = noise != null && controlArea == area;
+                var final = Native.GetForegroundWindow() == win ? Frame(area) : null;
+                if (paired && final != null)
+                    foreach (var (sample, acknowledged) in samples)
+                        if (acknowledged) maxPaintColumns = Math.Max(maxPaintColumns, PaintedColumns(area.Width, before, sample, final, noise!));
+                Console.WriteLine($"W1_PAINT {label} frames={samples.Count} paired={paired} columns={maxPaintColumns} area={area} control={controlArea}");
+                if (!startedCursor || previewSeen || !Painted(confirmedShown > 0 && maxChars > 0, maxPaintColumns)) {
+                    string file = Path.Combine(directory, label);
+                    SaveFrame(file + "-before.png", area, before);
+                    foreach (int i in new[] { 0, samples.Count / 2, samples.Count - 1 }.Distinct())
+                        if (i >= 0 && i < samples.Count) SaveFrame(file + $"-mid{i}.png", area, samples[i].Frame);
+                    if (final != null) SaveFrame(file + "-final.png", area, final);
                 }
             }
             bool histAdded = store.History.Count > histBefore;
             string finalText = histAdded ? store.History[0].Text : "";
             return (startedCursor, confirmedShown, maxChars, maxPaintColumns, previewSeen, histAdded, finalText, AppPromptVisible());
-        }
-
-        async Task MeasureSizes(string name, IntPtr win, Func<Task> clear, Func<Task<string>> read, bool terminator)
-        {
-            async Task<string> Document()
-            {
-                string text = name == "VSCode" ? await DocsSnapshot(false) : await read();
-                return terminator ? DocsMatch.TrimSingleTerminator(text) : text;
-            }
-
-            // Run only in the measurement build, with 32768-byte frames in both codecs.
-            Check("size probe requires extended frames", TextServiceProtocol.MaxMarkUtf8Bytes >= 32000);
-            bool passed = true;
-            Native.GetWindowThreadProcessId(win, out uint pid);
-            LiveCursorSession Start()
-            {
-                var hit = textServiceHost.QueryFocus(pid, win.ToInt64(), waitMs: 500);
-                Check("measurement focus", hit?.Report.CanCompose == true && spacingWatch.Arm());
-                var report = hit!.Value.Report;
-                var facts = new LiveCursorStartFacts(true, true, true, win.ToInt64(), pid, report.WindowHandle,
-                    report.ProcessId, true, false, false, false, false, true, false);
-                var session = new LiveCursorSession(textServiceHost, () => { }, _ => { }, () => { }, maxBytes: 32000);
-                Check("measurement started", session.BeginTake(facts, hit.Value.ConnectionId, report.ContextId));
-                return session;
-            }
-
-            const string line = "Fictional garden lights shine over quiet paths in the evening. ";
-            string script = string.Concat(Enumerable.Repeat(line, 600));
-            foreach (int size in new[] { 4000, 8000, 16000, 24000, 32000 }) {
-                await clear();
-                DocsText("Seed "); await Task.Delay(450);
-                var target = InsertionTarget.Capture();
-                using var session = Start();
-                var timings = new List<double>();
-                bool responsive = true;
-                var sw = new Stopwatch();
-                double ms = 0;
-                void Ack(long id, TextServiceAck ack) { if (ack.CharCount > 0) Volatile.Write(ref ms, sw.Elapsed.TotalMilliseconds); }
-                textServiceHost.AckReceived += Ack;
-                // Sample the last 200 bytes of each size band at 5 bytes per 300 ms.
-                for (int bytes = size - 195; bytes <= size; bytes += 5) {
-                    Volatile.Write(ref ms, 0);
-                    string update = script[..bytes];
-                    sw.Restart();
-                    session.ApplyUpdate(update);
-                    while (session.UsingCursor && session.MaxConfirmedChars < bytes && sw.ElapsedMilliseconds < 1100)
-                        await Task.Delay(5);
-                    responsive &= InsertionTarget.Answers(win, 150);
-                    if (session.MaxConfirmedChars != bytes || Volatile.Read(ref ms) <= 0) break;
-                    timings.Add(Volatile.Read(ref ms));
-                    await Task.Delay(Math.Max(1, 300 - (int)sw.ElapsedMilliseconds));
-                }
-                textServiceHost.AckReceived -= Ack;
-                var cleared = await session.ClearBeforePasteAsync(default);
-                bool clean = cleared.Cleared && !cleared.RefuseComposing && !session.LeftoverReported && await Document() == "Seed ";
-                bool final = false;
-                if (clean) {
-                    string text = script[..(size-1)] + "z";
-                    await DocsClipboard(marker);
-                    var result = await target.DeliverTake(text, capsule.Handle, false, new(), () => false, default, liveClear: _ => Task.FromResult(cleared));
-                    await Task.Delay(500);
-                    final = result.Sent && await Document() == "Seed " + text;
-                }
-                await clear();
-                DocsText("Seed "); await Task.Delay(450);
-                using var cancel = Start();
-                cancel.ApplyUpdate(script[..size]);
-                await Task.Delay(600);
-                cancel.CancelTake();
-                await Task.Delay(300);
-                bool canceled = cancel.MaxConfirmedChars == size && !cancel.LeftoverReported && await Document() == "Seed ";
-                timings.Sort();
-                double Quantile(double q) => timings.Count == 0 ? -1 : timings[(int)Math.Ceiling(q * timings.Count) - 1];
-                passed &= timings.Count == 40 && responsive && clean && final && canceled && Quantile(.95) < 150;
-                Console.WriteLine($"W1_SIZE {name} bytes={size} n={timings.Count} median={Quantile(.5):F1} p95={Quantile(.95):F1} responsive={responsive} clear={clean} final={final} cancel={canceled}");
-            }
-            await clear();
-            Check("all size bands", passed);
         }
 
         async Task RunAppPassLine(string appName, IntPtr win, Func<Task> clearField, Func<Task<string>> readField, Action clickEdit, bool stripTrailingBreak = false)
@@ -488,11 +440,8 @@ internal static partial class Program
             await Task.Delay(600);
             await clearField();
             caretSpacing.OnWindowChanged(win.ToInt64());
+            await Tap(0x23, extended: true);
 
-            if (harnessArgs.Contains("--sizes")) {
-                await MeasureSizes(appName, win, clearField, readField, stripTrailingBreak);
-                return;
-            }
             noise = null;
             var control = await RunRealAppTake(appName + "-control", win, wav1, false, LiveTextModes.Off);
             string controlText = await readField();
@@ -504,15 +453,16 @@ internal static partial class Program
             await clearField();
 
             // 1. 20 takes in a row with live words on (10 held, 10 double-tap).
-            string expected = "";
             bool checksPassed = true;
             int cursorTakes = 0, previewTakes = 0, minShown = int.MaxValue, minChars = int.MaxValue, minColumns = int.MaxValue;
             for (int take = 1; take <= 20; take++) {
+                if (take > 1) await clearField();
+                await Tap(0x23, extended: true);
                 bool continuous = take > 10;
                 string wav = (take % 2 == 1) ? wav1 : wav2;
                 var r = await RunRealAppTake($"{appName}-take{take}", win, wav, continuous, LiveTextModes.Show);
-                bool clipOk = DocsRead() == marker;
-                expected = take == 1 ? r.FinalText : expected + " " + r.FinalText;
+                bool clipOk = await MarkerReturned();
+                string expected = r.FinalText;
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool exact = DocsMatch.Exact(actual, expected, allowSingleSentenceSpace: true);
@@ -548,7 +498,9 @@ internal static partial class Program
             Keys(0x11, 0x5A); await Task.Delay(350);
             string afterUndo = await readField();
             if (stripTrailingBreak) afterUndo = DocsMatch.TrimSingleTerminator(afterUndo);
-            Console.WriteLine($"W1_UNDO {appName} live=on clean={afterUndo == seed} remainingLen={afterUndo.Length} whitespaceOnly={afterUndo.Replace('\u00a0', ' ') == seed}");
+            int diff = 0;
+            while (diff < seed.Length && diff < afterUndo.Length && seed[diff] == afterUndo[diff]) diff++;
+            Console.WriteLine($"W1_UNDO {appName} firstDifference={(seed == afterUndo ? -1 : diff)} live=on clean={afterUndo == seed} remainingLen={afterUndo.Length} whitespaceOnly={afterUndo.Replace('\u00a0', ' ') == seed}");
 
             // 3. 3 Cancels (Cancel mid-take while composing: clears composing text, nothing left, nothing delivered).
             for (int c = 1; c <= 3; c++) {
@@ -559,7 +511,7 @@ internal static partial class Program
                     return true;
                 });
                 await Task.Delay(200);
-                bool clipOk = DocsRead() == marker;
+                bool clipOk = await MarkerReturned();
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && actual == "Keep" && clipOk;
@@ -577,7 +529,7 @@ internal static partial class Program
                     return true;
                 });
                 await Task.Delay(200);
-                bool clipOk = DocsRead() == marker;
+                bool clipOk = await MarkerReturned();
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && actual == "Alpha" && clipOk;
@@ -594,7 +546,7 @@ internal static partial class Program
                     await Task.Delay(250);
                     return false; // keep going and release to paste!
                 });
-                bool clipOk = DocsRead() == marker;
+                bool clipOk = await MarkerReturned();
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool exact = DocsMatch.Exact(actual, "Alpha " + r.FinalText, allowSingleSentenceSpace: true)
@@ -615,7 +567,7 @@ internal static partial class Program
                     return true;
                 });
                 await Task.Delay(200);
-                bool clipOk = DocsRead() == marker;
+                bool clipOk = await MarkerReturned();
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && actual == "Betax" && clipOk;
@@ -633,7 +585,7 @@ internal static partial class Program
                     await Task.Delay(250);
                     return false; // keep going and release to paste!
                 });
-                bool clipOk = DocsRead() == marker;
+                bool clipOk = await MarkerReturned();
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool exact = DocsMatch.Exact(actual, "Betax " + r.FinalText, allowSingleSentenceSpace: true);
@@ -655,7 +607,7 @@ internal static partial class Program
                 });
                 await Front(win, appName);
                 await Task.Delay(200);
-                bool clipOk = DocsRead() == marker;
+                bool clipOk = await MarkerReturned();
                 string actual = await readField();
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && actual == "Gamma" && clipOk;
@@ -678,19 +630,19 @@ internal static partial class Program
                     await Task.Delay(80);
                     mouse_event(right ? 16u : 4u, 0, 0, 0, 0);
                     await Task.Delay(500);
-                    menu = capsule.ContextMenu!.IsOpen;
+                    menu = capsule.ContextMenu?.IsOpen == true;
                     stayed = capsule.IsVisible && AppPhase() == Phase.Continuous && cursor.IsComposingActive && Native.GetForegroundWindow() == win;
-                    capsule.ContextMenu.IsOpen = false;
+                    if (right) await Tap(0x1B);
                     SetPhysicalCursorPos(previous.X, previous.Y);
                     await Task.Delay(1500);
                     stayed &= cursor.IsComposingActive && cursor.ConfirmedShownUpdates > before;
                     return false;
                 });
-                bool clip = DocsRead() == marker;
+                bool clip = await MarkerReturned();
                 string text = await readField();
                 if (stripTrailingBreak) text = DocsMatch.TrimSingleTerminator(text);
                 bool exact = take.HistoryAdded && DocsMatch.Exact(text, take.FinalText, true);
-                bool ok = stayed && menu == right && !take.PreviewShown && !take.PromptShown && exact && clip;
+                bool ok = stayed && !menu && !take.PreviewShown && !take.PromptShown && exact && clip;
                 Console.WriteLine($"W1_CAPSULE {appName} right={right} menu={menu} continued={stayed} preview={take.PreviewShown} exact={exact} clip={clip} ok={ok}");
                 capsuleOk &= ok;
             }
@@ -741,6 +693,7 @@ internal static partial class Program
             Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(350);
         }
 
+        var original = System.Windows.Forms.Clipboard.GetDataObject();
         try {
             bool Want(string name) => appArg == "all" || appArg == name;
 
@@ -985,7 +938,7 @@ internal static partial class Program
                 try {
                     await Front(wtWin, "Windows Terminal"); await Task.Delay(600);
                     var rTerm = await RunRealAppTake("backup-terminal", wtWin, wav1, false, LiveTextModes.Show);
-                    bool termClip = DocsRead() == marker;
+                    bool termClip = await MarkerReturned();
                     Console.WriteLine($"W1_BACKUP terminal cursor={rTerm.StartedCursor} preview={rTerm.PreviewShown} prompt={rTerm.PromptShown} clipRestored={termClip}");
                     Check("Backup terminal: used preview and held slice 1a refusal", !rTerm.StartedCursor && rTerm.PreviewShown && rTerm.PromptShown && termClip);
                 } finally {
@@ -1011,7 +964,7 @@ internal static partial class Program
                     DocsText("Replace this"); await Task.Delay(200);
                     Keys(0x11, 0x41); await Task.Delay(200);
                     var rSel = await RunRealAppTake("backup-selection", npWin, wav1, false, LiveTextModes.Show);
-                    bool selClip = DocsRead() == marker;
+                    bool selClip = await MarkerReturned();
                     string selActual = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
                     Console.WriteLine($"W1_BACKUP selection cursor={rSel.StartedCursor} preview={rSel.PreviewShown} replaced={DocsMatch.Exact(selActual, rSel.FinalText, true)} clip={selClip}");
                     Check("Backup selection: used preview and replaced selection once", !rSel.StartedCursor && rSel.PreviewShown && DocsMatch.Exact(selActual, rSel.FinalText, true) && selClip);
@@ -1023,7 +976,7 @@ internal static partial class Program
                     string offExp = "";
                     for (int t = 1; t <= 3; t++) {
                         var rOff = await RunRealAppTake($"live-off-{t}", npWin, t % 2 == 1 ? wav1 : wav2, t == 3, LiveTextModes.Off);
-                        bool offClip = DocsRead() == marker;
+                        bool offClip = await MarkerReturned();
                         offExp = t == 1 ? rOff.FinalText : offExp + " " + rOff.FinalText;
                         string offAct = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
                         bool ok = !rOff.StartedCursor && rOff.ConfirmedShown == 0 && !rOff.PreviewShown && rOff.HistoryAdded && !rOff.PromptShown && DocsMatch.Exact(offAct, offExp, true) && offClip;
@@ -1055,7 +1008,7 @@ internal static partial class Program
                     ShowWindow(npWin, 3); await Task.Delay(300);
                     await Front(npWin, "Notepad unregistered"); npUnregDoc?.SetFocus(); await Task.Delay(300);
                     var rUnreg = await RunRealAppTake("backup-unregistered", npWin, wav1, false, LiveTextModes.Show);
-                    bool unregClip = DocsRead() == marker;
+                    bool unregClip = await MarkerReturned();
                     string unregActual = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
                     Console.WriteLine($"W1_BACKUP unregistered cursor={rUnreg.StartedCursor} preview={rUnreg.PreviewShown} exact={DocsMatch.Exact(unregActual, rUnreg.FinalText, true)} clip={unregClip}");
                     Check("Backup unregistered: used preview and delivered cleanly", !rUnreg.StartedCursor && rUnreg.PreviewShown && rUnreg.HistoryAdded && DocsMatch.Exact(unregActual, rUnreg.FinalText, true) && unregClip);
@@ -1098,7 +1051,7 @@ internal static partial class Program
                     Native.Send(Native.Key(0x08), Native.Key(0x08, true)); // Backspace clears selected path so L2 sees no selection
                     await Task.Delay(400);
                     var rAddr = await RunRealAppTake("explorer-addressbar", expWin, wavLong, true, LiveTextModes.Show);
-                    bool addrClip = DocsRead() == marker;
+                    bool addrClip = await MarkerReturned();
                     string addrText = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
                     Console.WriteLine($"W1_EXPLORER addressbar cursor={rAddr.StartedCursor} shown={rAddr.ConfirmedShown} chars={rAddr.MaxChars} preview={rAddr.PreviewShown} prompt={rAddr.PromptShown} exact={DocsMatch.Exact(addrText, rAddr.FinalText, true)} clip={addrClip}");
                     Native.Send(Native.Key(0x1B), Native.Key(0x1B, true)); // Esc dismisses address bar edit
@@ -1108,7 +1061,6 @@ internal static partial class Program
                         && DocsMatch.Exact(addrText, rAddr.FinalText, true) && addrClip);
 
                     // 8b. Explorer file rename box (click item list -> Home -> F2 -> Backspace -> live dictation)
-                    await DocsClipboard(marker);
                     await Front(expWin, "Explorer rename box");
                     ClickWindowCenter(expWin, 0.45, 0.35);
                     await Task.Delay(300);
@@ -1119,7 +1071,7 @@ internal static partial class Program
                     Native.Send(Native.Key(0x08), Native.Key(0x08, true)); // Backspace clears selected filename stem so L2 sees no selection
                     await Task.Delay(400);
                     var rRename = await RunRealAppTake("explorer-rename", expWin, wavLong, true, LiveTextModes.Show);
-                    bool renameClip = DocsRead() == marker;
+                    bool renameClip = await MarkerReturned();
                     string renameText = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
                     Console.WriteLine($"W1_EXPLORER renamebox cursor={rRename.StartedCursor} shown={rRename.ConfirmedShown} chars={rRename.MaxChars} preview={rRename.PreviewShown} prompt={rRename.PromptShown} exact={DocsMatch.Exact(renameText, rRename.FinalText, true)} clip={renameClip}");
                     Native.Send(Native.Key(0x1B), Native.Key(0x1B, true)); // Esc cancels rename so temp file stays clean
@@ -1143,6 +1095,8 @@ internal static partial class Program
             preview.Close();
             capsule.Close();
             InsertionLog.Written -= CountLeftover;
+            if (original == null) System.Windows.Forms.Clipboard.Clear();
+            else await DocsClipboard(original);
         }
     }
 
@@ -1170,9 +1124,10 @@ internal static partial class Program
             Check("N4 HKLM HostExe is absent and ProtocolVersion matches",
                 hostExe == null && proto is int p && p == TextServiceProtocol.Version
                 && TextServiceInstallPolicy.IsUnderTrustedRoot(regDll, TextServiceInstallPolicy.MachineRoot(pf!)));
-            using var entry = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\pFlowTextService");
+            using var entry = hklm.OpenSubKey(TextServiceInstallPolicy.RemovalKey);
             Check("Installed apps can remove the registered add-on", entry?.GetValue("DisplayName") as string == "pFlow Live Words" &&
-                entry.GetValue("UninstallString") as string == $"\"{helper}\" --unregister");
+                entry.GetValue("Publisher") as string == UninstallEntry.Publisher &&
+                entry.GetValue("UninstallString") as string == TextServiceInstallPolicy.RemovalCommand(helper));
             using var manager = hklm.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager");
             var pending = manager?.GetValue("PendingFileRenameOperations") as string[] ?? [];
             Check("reinstall survives pending reboot cleanup", !pending.Any(path =>
@@ -1265,7 +1220,7 @@ internal static partial class Program
 
             int previewShown = 0;
             string previewText = "";
-            using var session = new LiveCursorSession(host, () => previewShown++, t => previewText = t, () => { }, maxBytes: LiveCursorState.DefaultMaxBytes);
+            using var session = new LiveCursorSession(host, () => previewShown++, t => previewText = t, () => { });
             var facts = new LiveCursorStartFacts(true, true, true, npWin.ToInt64(), pid, hit!.Value.Report.WindowHandle, hit.Value.Report.ProcessId, true, false, false, false, false, true, false);
             Check("SizeLimit session started at cursor", session.BeginTake(facts, hit.Value.ConnectionId, hit.Value.Report.ContextId));
 

@@ -108,6 +108,11 @@ internal static class LiveTextChecks
             Check("Show words while I talk persists with other settings intact", reopened.LiveTextMode == LiveTextModes.Show && reopened.Language == "es" && reopened.Templates.Any(t => t.Name == "Garden log"));
             File.WriteAllText(settings, File.ReadAllText(settings).Replace("\"liveTextMode\": \"type\"", "\"liveTextMode\": \"sideways\""));
             Check("an unknown saved Live text value loads as Off", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Off);
+            File.WriteAllText(settings, """{"liveTextMode":"show"}""");
+            Check("legacy show alias loads as Show", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Show);
+            File.WriteAllText(settings, "{");
+            try { _ = new StateStore(directory).Preferences; Check("malformed profile rejected", false); }
+            catch (JsonException) { Check("malformed profile preserved", File.ReadAllText(settings) == "{"); }
             Check("Show runs live words; Off and unknown values do not", LiveTextModes.ShowsPreview(LiveTextModes.Show) && !LiveTextModes.ShowsPreview(LiveTextModes.Off) && !LiveTextModes.ShowsPreview("sideways"));
             Check("live text has two choices and preview resolves cleanly",
                 LiveTextModes.ShowsPreview(LiveTextModes.Show) && LiveTextModes.ShowsPreview("preview")

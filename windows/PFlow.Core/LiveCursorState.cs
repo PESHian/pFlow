@@ -85,8 +85,9 @@ public sealed class LiveCursorState
     public const int DefaultMaxBytes = 3500;
 
     // Only the composing mark rolls. Cuts are UTF-8 offsets in the current revision.
-    public static (string Text, int Cut) Shown(string full, int prevCut, int cap = DefaultMaxBytes)
+    public static (string Text, int Cut) Shown(string full, int prevCut)
     {
+        const int cap = DefaultMaxBytes;
         const string prefix = "… ";
         int bytes = Encoding.UTF8.GetByteCount(full);
         if (bytes <= cap) return (full, 0);

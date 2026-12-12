@@ -90,7 +90,7 @@ internal sealed partial class Program : Application
             _ = Task.Run(async () => { try { await textModel.Prewarm(); } catch { /* The next take verifies the file and reports it. */ } });
             // Only our abandoned private recording folders are removed. History/settings remain.
             foreach (var stale in Directory.EnumerateDirectories(directory, "recording-*")) Directory.Delete(stale, true);
-            capsule = new Capsule(store); capsule.OpenSettings += OpenSettings; capsule.Cancel += Cancel; capsule.ToggleRecording += ToggleRecording; capsule.OpenHistory += OpenHistory;
+            capsule = new Capsule(store); capsule.OpenSettings += OpenSettings; capsule.ToggleRecording += ToggleRecording; capsule.OpenHistory += OpenHistory;
             capsule.AudioLevel = () => recorder?.Level ?? 0;
             preview = new LivePreview(store) { KeepOpen = true };
             prompt = new PromptCard(store); prompt.SecondaryPressed += OpenSettings;
@@ -107,7 +107,7 @@ internal sealed partial class Program : Application
                 IntPtr h = new WindowInteropHelper(w).Handle;
                 InsertionTarget.RefusedWindows.Add(h);
                 // Click-through preview reaches the target app; capsule and card clicks stay in pFlow.
-                if (w != preview) spacingWatch.AddOwnWindow(h);
+                if (w != preview) spacingWatch.AddOwnWindow(h, w == capsule);
             };
             spacingWatch.Start();
             var menu = new Forms.ContextMenuStrip();
@@ -322,7 +322,6 @@ internal sealed partial class Program : Application
                     onHidePreview: () => Dispatcher.InvokeAsync(() => {
                         if (ReferenceEquals(live, recognizer)) { previewBackupActive = false; preview.Clear(); }
                     }),
-                    maxBytes: LiveCursorState.DefaultMaxBytes,
                     log: InsertionLog.Record);
                 var oldCursor = Interlocked.Exchange(ref liveCursor, cursorSession);
                 oldCursor?.Dispose();

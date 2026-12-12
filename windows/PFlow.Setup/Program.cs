@@ -189,8 +189,9 @@ internal static class Program
                 string? regPath = inproc?.GetValue(null) as string;
                 string? regSha = clsid?.GetValue(TextServiceInstallPolicy.ShaValueName) as string;
                 uint regProto = clsid?.GetValue(TextServiceInstallPolicy.ProtocolVersionValueName) is int i && i >= 0 ? (uint)i : 0u;
-                using var removal = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\pFlowTextService");
-                needs = removal?.GetValue("UninstallString") as string != $"\"{helperPath}\" --unregister" ||
+                using var removal = hklm.OpenSubKey(TextServiceInstallPolicy.RemovalKey);
+                needs = removal?.GetValue("UninstallString") as string != TextServiceInstallPolicy.RemovalCommand(helperPath) ||
+                    removal.GetValue("Publisher") as string != UninstallEntry.Publisher ||
                     TextServiceInstallPolicy.NeedsRegistration(
                     tip != null && !string.IsNullOrWhiteSpace(regPath),
                     regPath,

@@ -10,7 +10,6 @@ internal sealed class LiveCursorSession : IDisposable
 
     readonly ILiveTextChannel channel;
     readonly LiveCursorState state = new();
-    readonly int maxBytes;
     int previousCut;
     readonly LiveChannelTracker tracker = new();
     readonly Dictionary<uint, bool> markEmptyBySeq = new();
@@ -55,7 +54,6 @@ internal sealed class LiveCursorSession : IDisposable
         Action onShowPreview,
         Action<string> onUpdatePreview,
         Action onHidePreview,
-        int maxBytes = LiveCursorState.DefaultMaxBytes,
         int ackTimeoutMs = LiveCursorState.AckTimeoutMs,
         int clearTimeoutMs = LiveCursorState.ClearTimeoutMs,
         Action<string>? log = null)
@@ -67,7 +65,6 @@ internal sealed class LiveCursorSession : IDisposable
         this.log = log;
         this.ackTimeoutMs = ackTimeoutMs;
         this.clearTimeoutMs = clearTimeoutMs;
-        this.maxBytes = maxBytes;
 
         channel.FocusReceived += OnFocusReceived;
         channel.AckReceived += OnAckReceived;
@@ -122,7 +119,7 @@ internal sealed class LiveCursorSession : IDisposable
         lock (sync) {
             if (disposed || hookClearInProgress) return;
             lastText = text;
-            var shown = LiveCursorState.Shown(text, previousCut, maxBytes);
+            var shown = LiveCursorState.Shown(text, previousCut);
             previousCut = shown.Cut;
             seq = tracker.EnqueueUpdate(shown.Text);
             var actions = state.Handle(LiveCursorEvent.Update(utf8Bytes, (int)seq));

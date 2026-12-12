@@ -23,7 +23,12 @@ cat > "$TMP_DIR/admin.manifest" <<'EOF'
 </assembly>
 EOF
 
+# Compile the same removal path and switch that Setup checks.
+sed -nE 's/.*public const string (RemovalKey|HelperUnregisterArg) = @?"([^"]+)";/static constexpr wchar_t \1[] = LR"(\2)";/p' \
+  "$WIN_DIR/PFlow.Core/TextServiceProtocol.cs" > "$TMP_DIR/removal.h"
+
 COMMON_FLAGS=(
+  -I"$TMP_DIR"
   -O2 -std=c++17 -fno-exceptions -fno-rtti -static -s -municode -mwindows
   -ffile-prefix-map="$SCRIPT_DIR=." -ffile-prefix-map="$HOME=." -ffile-prefix-map="$TMP_DIR=."
   -Wl,--no-insert-timestamp -Wl,-Xlink=-dependentloadflag:0x800

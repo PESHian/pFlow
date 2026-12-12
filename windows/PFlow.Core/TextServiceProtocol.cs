@@ -261,6 +261,8 @@ public static class TextServiceInstallPolicy
     public const string ProtocolVersionValueName = "ProtocolVersion";
     public const string SetupStubFileName = "pFlowTextServiceSetup.exe";
     public const string HelperFileName = "pFlowTextServiceHelper.exe";
+    public const string RemovalKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\pFlowTextService";
+    public static string RemovalCommand(string helper) => $"\"{helper}\" {HelperUnregisterArg}";
     public const string HelperUnregisterArg = "--unregister";
 
     public static bool IsValidProgramFilesPath(string? path)
