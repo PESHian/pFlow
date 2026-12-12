@@ -84,7 +84,16 @@ static bool VerifyProgramFilesChain(const std::wstring& pfDir) {
     return true;
 }
 
-static bool DeleteTrustedTree(const std::wstring& dir, bool allowRebootQueue) {
+// A queued deletion names a path, so it could remove a fresh install on the next boot.
+// Only queue files we have moved away from the live path first.
+static void DeleteOrRetire(const std::wstring& path) {
+    if (DeleteFileW(path.c_str())) return;
+    std::wstring retired = path + L".retired-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    if (MoveFileW(path.c_str(), retired.c_str()))
+        MoveFileExW(retired.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+}
+
+static bool DeleteTrustedTree(const std::wstring& dir) {
     DWORD a = GetFileAttributesW(dir.c_str());
     if (a == INVALID_FILE_ATTRIBUTES) return true;
     if ((a & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return RemoveDirectoryW(dir.c_str()) != FALSE;
@@ -100,14 +109,12 @@ static bool DeleteTrustedTree(const std::wstring& dir, bool allowRebootQueue) {
                 if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) RemoveDirectoryW(child.c_str());
                 else DeleteFileW(child.c_str());
             } else if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-                DeleteTrustedTree(child, allowRebootQueue);
-            } else if (!DeleteFileW(child.c_str()) && allowRebootQueue) {
-                MoveFileExW(child.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-            }
+                DeleteTrustedTree(child);
+            } else DeleteOrRetire(child);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
-    if (!RemoveDirectoryW(dir.c_str()) && allowRebootQueue)
+    if (!RemoveDirectoryW(dir.c_str()))
         MoveFileExW(dir.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
     return true;
 }
@@ -293,7 +300,7 @@ static int DoInstall() {
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
             std::wstring child = tsRoot + L"\\" + fd.cFileName;
             if (_wcsicmp(child.c_str(), verDir.c_str()) == 0) continue;
-            DeleteTrustedTree(child, true);
+            DeleteTrustedTree(child);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
@@ -348,11 +355,10 @@ static int DoUnregister() {
     }
 
     if (GetFileAttributesW(tsRoot.c_str()) != INVALID_FILE_ATTRIBUTES)
-        DeleteTrustedTree(tsRoot, true);
+        DeleteTrustedTree(tsRoot);
     std::wstring selfHelper = appRoot + L"\\pFlowTextServiceHelper.exe";
     if (GetFileAttributesW(selfHelper.c_str()) != INVALID_FILE_ATTRIBUTES && IsNotReparsePoint(selfHelper) && HasTrustedOwner(selfHelper, false)) {
-        if (!DeleteFileW(selfHelper.c_str()))
-            MoveFileExW(selfHelper.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+        DeleteOrRetire(selfHelper);
     }
     if (GetFileAttributesW(appRoot.c_str()) != INVALID_FILE_ATTRIBUTES && IsNotReparsePoint(appRoot) && HasTrustedOwner(appRoot, false)) {
         if (!RemoveDirectoryW(appRoot.c_str()))

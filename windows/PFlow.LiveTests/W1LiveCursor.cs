@@ -289,7 +289,7 @@ internal static partial class Program
 
             var area = CaretArea(win);
             var before = Frame(area);
-            int[]? mid = null;
+            int[]? mid = null, late = null;
             int maxPaintColumns = 0;
             bool previewSeen = false;
             bool startedCursor = false;
@@ -346,6 +346,9 @@ internal static partial class Program
                         if (canceled) break;
                     }
                     await Task.Delay(350);
+                    if (interrupt == null && Native.GetForegroundWindow() == win &&
+                        (mode == LiveTextModes.Off || activeCursor?.IsComposingActive == true))
+                        late = Frame(area);
                     break;
                 }
                 await Task.Delay(35);
@@ -384,8 +387,15 @@ internal static partial class Program
             if (mid != null && Native.GetForegroundWindow() == win) {
                 if (label.EndsWith("-control")) {
                     noise = new();
-                    for (int i = 0; i < mid.Length; i++) if (before[i] != mid[i]) noise.Add(i);
-                } else if (noise != null) maxPaintColumns = PaintedColumns(area.Width, before, mid, Frame(area), noise);
+                    for (int i = 0; i < mid.Length; i++)
+                        if (before[i] != mid[i] || late != null && before[i] != late[i]) noise.Add(i);
+                } else if (noise != null && interrupt == null) {
+                    var final = Frame(area);
+                    int earlyColumns = PaintedColumns(area.Width, before, mid, final, noise);
+                    int lateColumns = late == null ? 0 : PaintedColumns(area.Width, before, late, final, noise);
+                    maxPaintColumns = Math.Max(earlyColumns, lateColumns);
+                    Console.WriteLine($"W1_PAINT {label} early={earlyColumns} late={lateColumns}");
+                }
             }
             bool histAdded = store.History.Count > histBefore;
             string finalText = histAdded ? store.History[0].Text : "";
@@ -487,12 +497,15 @@ internal static partial class Program
             var control = await RunRealAppTake(appName + "-control", win, wav1, false, LiveTextModes.Off);
             string controlText = await readField();
             if (stripTrailingBreak) controlText = DocsMatch.TrimSingleTerminator(controlText);
+            bool controlExact = DocsMatch.Exact(controlText, control.FinalText, true);
+            Console.WriteLine($"W1_CONTROL {appName} cursor={control.StartedCursor} preview={control.PreviewShown} history={control.HistoryAdded} sampled={noise != null} exact={controlExact} len={controlText.Length} expected={control.FinalText.Length}");
             Check(appName + " Live Off control", !control.StartedCursor && !control.PreviewShown && control.HistoryAdded &&
-                DocsMatch.Exact(controlText, control.FinalText, true) && noise != null);
+                controlExact && noise != null);
             await clearField();
 
             // 1. 20 takes in a row with live words on (10 held, 10 double-tap).
             string expected = "";
+            bool checksPassed = true;
             int cursorTakes = 0, previewTakes = 0, minShown = int.MaxValue, minChars = int.MaxValue, minColumns = int.MaxValue;
             for (int take = 1; take <= 20; take++) {
                 bool continuous = take > 10;
@@ -510,12 +523,13 @@ internal static partial class Program
                 minChars = Math.Min(minChars, (int)r.MaxChars);
                 minColumns = Math.Min(minColumns, r.PaintColumns);
                 bool deliveryOk = r.HistoryAdded && !r.PromptShown && exact && clipOk;
-                Console.WriteLine($"W1_TAKE {appName} {take}/20 held={!continuous} cursor={r.StartedCursor} shown={r.ConfirmedShown} maxChars={r.MaxChars} columns={r.PaintColumns} preview={r.PreviewShown} exact={exact} clip={clipOk} ok={liveAtCursor && deliveryOk}");
+                Console.WriteLine($"W1_TAKE {appName} {take}/20 held={!continuous} cursor={r.StartedCursor} shown={r.ConfirmedShown} maxChars={r.MaxChars} columns={r.PaintColumns} preview={r.PreviewShown} exact={exact} clip={clipOk} visible={liveAtCursor} ok={liveAtCursor && deliveryOk}");
                 if (!deliveryOk) {
                     int pre = 0; while (pre < actual.Length && pre < expected.Length && actual[pre] == expected[pre]) pre++;
                     int suf = 0; while (suf < actual.Length - pre && suf < expected.Length - pre && actual[actual.Length - 1 - suf] == expected[expected.Length - 1 - suf]) suf++;
                     Console.WriteLine($"W1_FAIL {appName} {take}/20 hist={r.HistoryAdded} prompt={r.PromptShown} actLen={actual.Length} expLen={expected.Length} pre={pre} suf={suf} finalLen={r.FinalText.Length}");
-                    throw new Exception($"W1 delivery failed in {appName} at take {take}");
+                    checksPassed = false;
+                    if (!exact || r.PromptShown) throw new Exception($"W1 delivery failed in {appName} at take {take}");
                 }
             }
             Console.WriteLine($"W1_LIVE {appName} live={cursorTakes} preview={previewTakes} minShown={minShown} minChars={minChars} minColumns={minColumns}");
@@ -526,7 +540,7 @@ internal static partial class Program
             caretSpacing.OnWindowChanged(win.ToInt64());
             const string seed = "West East";
             DocsText(seed); await Task.Delay(300);
-            for (int n = 0; n < 4; n++) Keys(0x25);
+            for (int n = 0; n < 4; n++) await Tap(0x25, extended: true);
             await Task.Delay(250);
             var undoTake = await RunRealAppTake($"{appName}-undo", win, wav1, false, LiveTextModes.Show);
             Check($"{appName} undo setup take inserted", undoTake.StartedCursor && undoTake.HistoryAdded);
@@ -534,7 +548,7 @@ internal static partial class Program
             Keys(0x11, 0x5A); await Task.Delay(350);
             string afterUndo = await readField();
             if (stripTrailingBreak) afterUndo = DocsMatch.TrimSingleTerminator(afterUndo);
-            Console.WriteLine($"W1_UNDO {appName} live=on clean={afterUndo == seed} remainingLen={afterUndo.Length}");
+            Console.WriteLine($"W1_UNDO {appName} live=on clean={afterUndo == seed} remainingLen={afterUndo.Length} whitespaceOnly={afterUndo.Replace('\u00a0', ' ') == seed}");
 
             // 3. 3 Cancels (Cancel mid-take while composing: clears composing text, nothing left, nothing delivered).
             for (int c = 1; c <= 3; c++) {
@@ -550,7 +564,7 @@ internal static partial class Program
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && actual == "Keep" && clipOk;
                 Console.WriteLine($"W1_CANCEL {appName} {c}/3 cursor={r.StartedCursor} shown={r.ConfirmedShown} clean={actual == "Keep"} clip={clipOk} ok={ok}");
-                Check($"{appName}: cancel {c}/3 leaves field untouched", ok);
+                checksPassed &= ok;
             }
 
             // 4a. 2 Mid-take clicks (Cancel after click: hook clears composing before click acts, opens preview).
@@ -568,7 +582,7 @@ internal static partial class Program
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && actual == "Alpha" && clipOk;
                 Console.WriteLine($"W1_CLICK_CANCEL {appName} {k}/2 cursor={r.StartedCursor} shown={r.ConfirmedShown} preview={r.PreviewShown} clean={actual == "Alpha"} clip={clipOk} ok={ok}");
-                Check($"{appName}: mid-take click-cancel {k}/2 cleared before acting", ok);
+                checksPassed &= ok;
             }
 
             // 4b. 2 Mid-take clicks that release & paste finished text ONCE (S9).
@@ -587,7 +601,7 @@ internal static partial class Program
                     || DocsMatch.Exact(actual, "Alpha" + r.FinalText, allowSingleSentenceSpace: true);
                 bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && r.HistoryAdded && !r.PromptShown && exact && clipOk;
                 Console.WriteLine($"W1_CLICK_RELEASE {appName} {k}/2 cursor={r.StartedCursor} shown={r.ConfirmedShown} preview={r.PreviewShown} exact={exact} clip={clipOk} ok={ok}");
-                Check($"{appName}: mid-take click-release {k}/2 pasted finished text once", ok);
+                checksPassed &= ok;
             }
 
             // 5a. 2 Mid-take typed keys (Cancel after key: hook clears before 'x' acts, opens preview, field == "Betax").
@@ -606,7 +620,7 @@ internal static partial class Program
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && actual == "Betax" && clipOk;
                 Console.WriteLine($"W1_KEY_CANCEL {appName} {k}/2 cursor={r.StartedCursor} shown={r.ConfirmedShown} preview={r.PreviewShown} clean={actual == "Betax"} clip={clipOk} ok={ok}");
-                Check($"{appName}: mid-take key-cancel {k}/2 cleared before acting", ok);
+                checksPassed &= ok;
             }
 
             // 5b. 2 Mid-take typed keys that release & paste finished text ONCE (S9).
@@ -625,7 +639,7 @@ internal static partial class Program
                 bool exact = DocsMatch.Exact(actual, "Betax " + r.FinalText, allowSingleSentenceSpace: true);
                 bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && r.HistoryAdded && !r.PromptShown && exact && clipOk;
                 Console.WriteLine($"W1_KEY_RELEASE {appName} {k}/2 cursor={r.StartedCursor} shown={r.ConfirmedShown} preview={r.PreviewShown} exact={exact} clip={clipOk} ok={ok}");
-                Check($"{appName}: mid-take key-release {k}/2 pasted finished text once", ok);
+                checksPassed &= ok;
             }
 
             // 6. 2 Focus steals (switching window clears composing words, opens preview, field stays "Gamma").
@@ -646,11 +660,13 @@ internal static partial class Program
                 if (stripTrailingBreak) actual = DocsMatch.TrimSingleTerminator(actual);
                 bool ok = r.StartedCursor && r.ConfirmedShown >= 1 && r.PreviewShown && actual == "Gamma" && clipOk;
                 Console.WriteLine($"W1_STEAL {appName} {f}/2 cursor={r.StartedCursor} shown={r.ConfirmedShown} preview={r.PreviewShown} clean={actual == "Gamma"} clip={clipOk} ok={ok}");
-                Check($"{appName}: focus steal {f}/2 cleared cleanly", ok);
+                checksPassed &= ok;
             }
             bool capsuleOk = true;
             foreach (bool right in new[] { false, true }) {
                 await clearField();
+                // The fixture clears with tagged keys. Send a real End so the previous key test's spacing cannot leak in.
+                await Tap(0x23, extended: true);
                 bool stayed = false, menu = false;
                 var take = await RunRealAppTake($"{appName}-capsule-{right}", win, wavLong, true, LiveTextModes.Show, async cursor => {
                     GetWindowRect(capsule.Handle, out var bounds);
@@ -679,7 +695,7 @@ internal static partial class Program
                 capsuleOk &= ok;
             }
             Console.WriteLine($"W1_SUMMARY {appName} live={cursorTakes} undo={afterUndo == seed} leftovers={leftovers}");
-            Check(appName + " clean Undo and no leftover reports", afterUndo == seed && leftovers == 0 && passedLive && capsuleOk);
+            Check(appName + " all pass-line checks", checksPassed && afterUndo == seed && leftovers == 0 && passedLive && capsuleOk);
             Console.WriteLine($"=== W1 APP PASS {appName} ===");
         }
 
@@ -900,8 +916,25 @@ internal static partial class Program
                 Check($"{appLabel} window open", docsWin != IntPtr.Zero);
                 ShowWindow(docsWin, 3); await Task.Delay(500);
                 ClickWindowCenter(docsWin, 0.50, 0.12); await Task.Delay(300);
-                await RunAppPassLine(appLabel, docsWin, () => ClearGoogleDoc(docsWin), () => DocsSnapshot(stripDocTrailingBreak: false), () => ClickWindowCenter(docsWin, 0.50, 0.42), stripTrailingBreak: true);
-                await ClearGoogleDoc(docsWin);
+                try {
+                    await ClearGoogleDoc(docsWin);
+                    // Calibrate the empty paragraph terminator using a known synthetic selection.
+                    const string probe = "Harbor";
+                    DocsText(probe);
+                    await Task.Delay(450);
+                    string snapshot = DocsMatch.NormalizeLineEndings(await DocsSnapshot(false));
+                    Check($"Docs selection has only the fixture and paragraph breaks (length {snapshot.Length})",
+                        snapshot == probe || snapshot == probe + "\n" || snapshot == probe + "\n\n");
+                    string suffix = snapshot[probe.Length..];
+                    async Task<string> ReadDoc()
+                    {
+                        string value = DocsMatch.NormalizeLineEndings(await DocsSnapshot(false));
+                        return value.EndsWith(suffix, StringComparison.Ordinal) ? value[..^suffix.Length] : value;
+                    }
+                    await RunAppPassLine(appLabel, docsWin, () => ClearGoogleDoc(docsWin), ReadDoc, () => ClickWindowCenter(docsWin, 0.50, 0.42));
+                } finally {
+                    if (Native.GetForegroundWindow() == docsWin) await ClearGoogleDoc(docsWin);
+                }
             }
 
             if (appArg == "backups") {
@@ -1137,6 +1170,13 @@ internal static partial class Program
             Check("N4 HKLM HostExe is absent and ProtocolVersion matches",
                 hostExe == null && proto is int p && p == TextServiceProtocol.Version
                 && TextServiceInstallPolicy.IsUnderTrustedRoot(regDll, TextServiceInstallPolicy.MachineRoot(pf!)));
+            using var entry = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\pFlowTextService");
+            Check("Installed apps can remove the registered add-on", entry?.GetValue("DisplayName") as string == "pFlow Live Words" &&
+                entry.GetValue("UninstallString") as string == $"\"{helper}\" --unregister");
+            using var manager = hklm.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager");
+            var pending = manager?.GetValue("PendingFileRenameOperations") as string[] ?? [];
+            Check("reinstall survives pending reboot cleanup", !pending.Any(path =>
+                path.EndsWith(helper, StringComparison.OrdinalIgnoreCase) || path.EndsWith(regDll!, StringComparison.OrdinalIgnoreCase)));
             var dirAcl = new DirectoryInfo(appRoot).GetAccessControl();
             var helperAcl = new FileInfo(helper).GetAccessControl();
             var dllAcl = new FileInfo(regDll!).GetAccessControl();
