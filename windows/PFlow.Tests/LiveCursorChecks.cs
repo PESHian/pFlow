@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 using System.Text.Json;
 using PFlow.Core;
 
@@ -21,9 +22,69 @@ internal static class LiveCursorChecks
             && (!constants.TryGetProperty("l5ClearHoldMs", out var l5Hold) || l5Hold.GetInt32() == LiveCursorState.L5ClearHoldMs)
             && constants.GetProperty("maxBytes").GetInt32() == LiveCursorState.DefaultMaxBytes);
 
-        int tableCases = 0, tableSteps = 0;
+        var vectors = doc.RootElement.GetProperty("tailVectors");
+        Check("shared long-draft vectors present", vectors.GetArrayLength() >= 12);
+        foreach (var row in vectors.EnumerateArray()) {
+            int Number(string key) => row.GetProperty(key).GetInt32();
+            string full = new string('x', Number("prefixBytes")) + row.GetProperty("middle").GetString()
+                + new string('y', Number("suffixBytes"));
+            var shown = LiveCursorState.Shown(full, Number("prevCut"));
+            byte[] bytes = Encoding.UTF8.GetBytes(full);
+            Check("shared tail " + row.GetProperty("name").GetString(),
+                bytes.Length == Number("fullBytes") && shown.Cut == Number("expectedCut")
+                && Encoding.UTF8.GetByteCount(shown.Text) == Number("shownBytes")
+                && shown.Text == (shown.Cut == 0 ? "" : "… ") + Encoding.UTF8.GetString(bytes.AsSpan(shown.Cut)));
+        }
+        string revised = new string('a', 2000) + "e\u0301" + new string('b', 2000);
+        Check("a revised cut never splits a combined character", LiveCursorState.Shown(revised, 2001).Cut == 1670);
+        for (int size = 3499, cut = 0; size <= 20100; size += 113) {
+            var shown = LiveCursorState.Shown(new string('x', size), cut);
+            Check("rolling draft stays bounded", Encoding.UTF8.GetByteCount(shown.Text) <= 3500);
+            cut = shown.Cut;
+        }
+
+        // Keep the required scenarios in sync with LiveCursorM1Tests on Mac.
+        HashSet<string> required = [
+            "live_off_ignores_updates_and_delivers",
+            "l2_disallowed_starts_in_backup_preview",
+            "happy_path_attach_mark_ack_clear_deliver",
+            "early_update_before_attach_marks_upon_attach",
+            "attach_timeout_1800ms_restores_and_falls_back_to_preview",
+            "release_before_any_mark_restores_without_clear_wait",
+            "release_while_waiting_attach_restores_and_delivers",
+            "clear_timeout_500ms_with_open_composition_refuses_composing",
+            "helper_dies_during_release_clear_wait_refuses_composing",
+            "ack_timeout_unconfirmed_waits_for_clear_and_refuses_if_clear_times_out",
+            "ack_timeout_confirmed_clear_before_release_delivers",
+            "ack_timeout_confirmed_during_release_clear_wait_delivers",
+            "ack_timeout_after_ack_is_ignored",
+            "user_key_or_click_mid_take_clears_stops_and_switches_to_preview",
+            "app_ended_composition_mid_take_clears_stops_and_switches_to_preview",
+            "focus_changed_mid_take_clears_stops_and_switches_to_preview",
+            "helper_died_after_mark_switches_to_preview_and_refuses_composing_on_release",
+            "helper_died_while_armed_before_mark_delivers_on_release",
+            "helper_died_attached_before_any_mark_delivers_on_release",
+            "long_updates_keep_marking_then_clear_and_deliver",
+            "cancel_while_showing_marked_clears_restores_cancels",
+            "cancel_while_waiting_attach_restores_and_cancels",
+            "cancel_after_stopped_only_cancels_take",
+            "stopped_is_sticky_against_late_attach_and_ack",
+            "events_during_release_clear_wait_are_ignored_until_clear_confirmed",
+            "cancel_during_release_clear_wait_clears_restores_cancels",
+            "long_update_before_attach_marks_then_cancels",
+            "second_key_down_resets_previous_take_state",
+            "l5_tap_clear_leftover_reports_leftover_and_delivers",
+            "l5_tap_clear_unconfirmed_rechecks_at_release_and_delivers_when_cleared",
+            "l5_tap_clear_unconfirmed_rechecks_at_release_and_delivers_with_leftover_when_app_kept",
+            "l5_tap_clear_unconfirmed_rechecks_at_release_and_refuses_6_on_timeout",
+            "l5_tap_clear_unconfirmed_helper_dies_before_release_refuses_6",
+            "ordinary_release_app_kept_words_delivers_with_leftover",
+            "late_clear_leftover_before_release_records_leftover_and_delivers",
+        ];
+        int tableCases = 0;
         foreach (var testCase in doc.RootElement.GetProperty("cases").EnumerateArray()) {
             string caseName = testCase.GetProperty("name").GetString()!;
+            required.Remove(caseName);
             var machine = new LiveCursorState();
             int stepIndex = 0;
             foreach (var step in testCase.GetProperty("steps").EnumerateArray()) {
@@ -37,13 +98,12 @@ internal static class LiveCursorChecks
                 Check($"state-table {caseName}[{stepIndex}] actions=[{string.Join(',', gotActions)}] want=[{string.Join(',', wantActions)}]",
                     gotActions.SequenceEqual(wantActions));
                 stepIndex++;
-                tableSteps++;
             }
             tableCases++;
         }
-        Check("shared state table ran all cases", tableCases >= 20 && tableSteps >= 60);
+        Check("missing shared scenarios " + string.Join(", ", required), required.Count == 0);
 
-        // 1b. Windows state-machine extensions (S3 MarkFailed, S4 unconfirmed clear & LeftoverReported, S7 size limit)
+        // 1b. Windows state-machine extensions (S3 MarkFailed, S4 unconfirmed clear & LeftoverReported)
         {
             var m = new LiveCursorState();
             m.Handle(LiveCursorEvent.KeyDown(true, true));

@@ -12,6 +12,7 @@ internal static class LiveCursorPipelineChecks
         public bool AutoAckClear { get; set; } = true;
         public bool ClearLeftover { get; set; }
         public ulong LastToken { get; private set; }
+        public string LastMark { get; private set; } = "";
         public uint LastClearSeq { get; private set; }
         public List<string> Events { get; } = [];
 
@@ -24,6 +25,7 @@ internal static class LiveCursorPipelineChecks
 
         public bool SendMark(long connId, ulong token, uint sequence, string text)
         {
+            LastMark = text;
             Events.Add($"mark:{connId}:{sequence}:{text.Length}");
             if (FailMarkAck)
                 AckReceived?.Invoke(connId, new TextServiceAck(token, sequence, TextServiceAckFlags.None, 0));
@@ -87,7 +89,8 @@ internal static class LiveCursorPipelineChecks
             int previewShown = 0;
             using var cursor = new LiveCursorSession(chan, () => previewShown++, _ => { }, () => { });
             bool atCursor = cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
-            cursor.ApplyUpdate("Fictional live words");
+            string full = new string('x', 20000) + " tail";
+            cursor.ApplyUpdate(full);
             Check("cursor starts active with confirmed shown update and no preview",
                 atCursor && previewShown == 0 && cursor.IsComposingActive && cursor.ConfirmedShownUpdates == 1);
 
@@ -98,7 +101,7 @@ internal static class LiveCursorPipelineChecks
             try {
                 var store = new StateStore(Path.Combine(root, "lc-order"));
                 var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
-                var result = await pipeline.Deliver(new DictationPipeline.Prepared("Fictional finished words.", null, 3, TemplateTakeOutcome.None), 2.0, target, IntPtr.Zero, (_, _) => { },
+                var result = await pipeline.Deliver(new DictationPipeline.Prepared(full, null, 3, TemplateTakeOutcome.None), 2.0, target, IntPtr.Zero, (_, _) => { },
                     CancellationToken.None, spacing: new CaretSpacing(), liveClear: async ct => {
                         var res = await cursor.ClearBeforePasteAsync(ct);
                         timeline.Add("clear-done");
@@ -106,6 +109,7 @@ internal static class LiveCursorPipelineChecks
                     });
                 Check("clear-then-paste succeeded once with zero preview",
                     result.Status == "Inserted" && result.Prompt == null && previewShown == 0 && lease.Dispatches == 1);
+                Check("finished take and history keep the whole draft", lease.LastPutText == full && store.History.Single().Text == full);
                 Check("clear confirmed strictly BEFORE clipboard put and paste",
                     timeline.IndexOf("clear-done") >= 0
                     && timeline.IndexOf("put") > timeline.IndexOf("clear-done")
@@ -245,7 +249,7 @@ internal static class LiveCursorPipelineChecks
                 && chan.Events.Any(e => e.StartsWith("clear:10:")));
         }
 
-        // 8. S7: Size limit clears and switches to preview even after prior Mark was ACKed
+        // 8. Long takes keep the full transcript but only compose a bounded suffix
         {
             var chan = new FakeLiveChannel();
             int shown = 0; string text = "";
@@ -254,9 +258,17 @@ internal static class LiveCursorPipelineChecks
             cursor.ApplyUpdate("Short acked words");
             string big = new string('x', LiveCursorState.DefaultMaxBytes + 50);
             cursor.ApplyUpdate(big);
-            Check("S7 update past DefaultMaxBytes clears and opens preview",
-                cursor.Phase == LiveCursorPhase.Stopped && shown == 1 && text == big
-                && chan.Events.Any(e => e.StartsWith("clear:10:")));
+            Check("long take stays at cursor with a bounded mark",
+                cursor.Phase == LiveCursorPhase.Showing && shown == 0 && chan.LastMark.StartsWith("… ")
+                && System.Text.Encoding.UTF8.GetByteCount(chan.LastMark) <= LiveCursorState.DefaultMaxBytes
+                && !chan.Events.Any(e => e.StartsWith("clear:10:")));
+            string first = chan.LastMark;
+            cursor.ApplyUpdate(big + " more");
+            Check("long cursor cut stays still while the suffix fits", chan.LastMark == first + " more");
+            cursor.OnPersonInputInHook();
+            Check("interruption shows full text", shown == 1 && text == big + " more");
+            cursor.ApplyUpdate(big + " again");
+            Check("backup keeps receiving full text", text == big + " again");
         }
 
         // 9. Leftover flag: still delivers once and logs word-free `live: leftover=1`

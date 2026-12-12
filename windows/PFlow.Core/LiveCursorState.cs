@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace PFlow.Core;
 
 public readonly record struct LiveReleaseClear(bool RefuseComposing, bool Leftover, bool Cleared, int UpdatesSent, int ConfirmedShown = 0);
@@ -81,9 +84,35 @@ public sealed class LiveCursorState
     public const int L5ClearHoldMs = 150;
     public const int DefaultMaxBytes = 3500;
 
-    readonly int maxBytes;
+    // Only the composing mark rolls. Cuts are UTF-8 offsets in the current revision.
+    public static (string Text, int Cut) Shown(string full, int prevCut, int cap = DefaultMaxBytes)
+    {
+        const string prefix = "… ";
+        int bytes = Encoding.UTF8.GetByteCount(full);
+        if (bytes <= cap) return (full, 0);
 
-    public LiveCursorState(int maxBytes = DefaultMaxBytes) => this.maxBytes = maxBytes;
+        int target = bytes - cap * 2 / 3;
+        int sentenceEnd = bytes - cap / 3;
+        int boundary = -1, word = -1, sentence = -1;
+        int offset = 0;
+        for (int i = 0; i < full.Length;) {
+            if (offset == prevCut && bytes - offset + Encoding.UTF8.GetByteCount(prefix) <= cap)
+                return (prefix + full[i..], offset);
+            if (offset >= target) {
+                if (boundary < 0) boundary = i;
+                if (word < 0 && char.IsWhiteSpace(full[i - 1]) && !char.IsWhiteSpace(full[i])) word = i;
+                if (sentence < 0 && offset < sentenceEnd &&
+                    (full[i - 1] is '\n' or '\r' or '\v' or '\f' or '\u0085' or '\u2028' or '\u2029'
+                     || (i >= 2 && full[i - 1] == ' ' && full[i - 2] is '.' or '?' or '!')))
+                    sentence = i;
+            }
+            int length = StringInfo.GetNextTextElementLength(full, i);
+            offset += Encoding.UTF8.GetByteCount(full.AsSpan(i, length));
+            i += length;
+        }
+        int start = sentence >= 0 ? sentence : word >= 0 ? word : boundary >= 0 ? boundary : full.Length;
+        return (prefix + full[start..], Encoding.UTF8.GetByteCount(full.AsSpan(0, start)));
+    }
 
     public LiveCursorPhase Phase { get; private set; } = LiveCursorPhase.Off;
     public bool Armed { get; private set; }
@@ -126,10 +155,6 @@ public sealed class LiveCursorState
                 Phase = LiveCursorPhase.Showing;
                 if (pendingBeforeAttach is { } pending) {
                     pendingBeforeAttach = null;
-                    if (pending.Bytes > maxBytes) {
-                        Phase = LiveCursorPhase.Stopped;
-                        return [LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview];
-                    }
                     HasMarked = pending.Bytes > 0;
                     PendingAckSeq = pending.Seq;
                     return [LiveCursorAction.Mark];
@@ -150,13 +175,6 @@ public sealed class LiveCursorState
                         return [];
                     case LiveCursorPhase.Showing:
                         if (AwaitingReleaseClear) return [];
-                        if (ev.Bytes > maxBytes) {
-                            Phase = LiveCursorPhase.Stopped;
-                            UnconfirmedClear = HasMarked;
-                            HasMarked = false;
-                            PendingAckSeq = null;
-                            return [LiveCursorAction.Clear, LiveCursorAction.RestoreSource, LiveCursorAction.ShowPreview];
-                        }
                         HasMarked = ev.Bytes > 0;
                         PendingAckSeq = ev.Seq;
                         return [LiveCursorAction.Mark];

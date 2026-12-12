@@ -1269,33 +1269,25 @@ internal static partial class Program
             var facts = new LiveCursorStartFacts(true, true, true, npWin.ToInt64(), pid, hit!.Value.Report.WindowHandle, hit.Value.Report.ProcessId, true, false, false, false, false, true, false);
             Check("SizeLimit session started at cursor", session.BeginTake(facts, hit.Value.ConnectionId, hit.Value.Report.ContextId));
 
-            int maxAckedBytes = 0;
-            int tripBytes = 0;
-            string sentence = "Fictional steady dictation sentence growing toward the live cursor byte ceiling. ";
+            const string sentence = "Fictional steady dictation sentence growing toward the live cursor byte ceiling. ";
             string body = "";
-            while (body.Length < LiveCursorState.DefaultMaxBytes + 400) {
+            int updates = 0;
+            while (body.Length < 20000) {
                 body += sentence;
-                int bytes = System.Text.Encoding.UTF8.GetByteCount(body);
                 session.ApplyUpdate(body);
+                updates++;
                 await Task.Delay(80);
-                if (session.Phase == LiveCursorPhase.Showing && session.MaxConfirmedChars > 0) {
-                    maxAckedBytes = bytes;
-                } else if (session.Phase == LiveCursorPhase.Stopped && tripBytes == 0) {
-                    tripBytes = bytes;
-                    break;
-                }
+                if (session.Phase != LiveCursorPhase.Showing) break;
             }
             await Task.Delay(250);
-            string afterTrip = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
             var clearRes = await session.ClearBeforePasteAsync(CancellationToken.None);
-            Console.WriteLine($"W1_SIZELIMIT maxLimit={LiveCursorState.DefaultMaxBytes} maxAckedBytes={maxAckedBytes} tripBytes={tripBytes} previewShown={previewShown} previewBytes={System.Text.Encoding.UTF8.GetByteCount(previewText)} fieldLenAfterClear={afterTrip.Length} refuse={clearRes.RefuseComposing}");
-            Check("SizeLimit composed cleanly up to limit and switched to preview past limit",
-                maxAckedBytes >= 3400 && maxAckedBytes <= LiveCursorState.DefaultMaxBytes
-                && tripBytes > LiveCursorState.DefaultMaxBytes
-                && previewShown == 1
-                && System.Text.Encoding.UTF8.GetByteCount(previewText) == tripBytes
-                && afterTrip.Length == 0
-                && !clearRes.RefuseComposing);
+            string afterClear = DocsMatch.TrimSingleTerminator(await DocsSnapshot(false));
+            Console.WriteLine($"W1_SIZELIMIT fullBytes={body.Length} maxChars={session.MaxConfirmedChars} updates={updates} confirmed={session.ConfirmedShownUpdates} previewShown={previewShown} fieldLenAfterClear={afterClear.Length} refuse={clearRes.RefuseComposing}");
+            Check("SizeLimit kept composing through 20 KB and cleared exactly",
+                body.Length >= 20000 && session.ConfirmedShownUpdates == updates
+                && session.MaxConfirmedChars <= LiveCursorState.DefaultMaxBytes
+                && previewShown == 0 && previewText.Length == 0
+                && afterClear.Length == 0 && clearRes.Cleared && !clearRes.RefuseComposing && !session.LeftoverReported);
         } finally {
             PostMessage(npWin, 0x0010, IntPtr.Zero, IntPtr.Zero); await Task.Delay(300);
             foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(); } catch { } }

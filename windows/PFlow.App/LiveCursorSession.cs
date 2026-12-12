@@ -9,7 +9,9 @@ internal sealed class LiveCursorSession : IDisposable
     enum HookClearOutcome { None, Cleared, Leftover }
 
     readonly ILiveTextChannel channel;
-    readonly LiveCursorState state;
+    readonly LiveCursorState state = new();
+    readonly int maxBytes;
+    int previousCut;
     readonly LiveChannelTracker tracker = new();
     readonly Dictionary<uint, bool> markEmptyBySeq = new();
     readonly object sync = new();
@@ -65,7 +67,7 @@ internal sealed class LiveCursorSession : IDisposable
         this.log = log;
         this.ackTimeoutMs = ackTimeoutMs;
         this.clearTimeoutMs = clearTimeoutMs;
-        state = new LiveCursorState(maxBytes);
+        this.maxBytes = maxBytes;
 
         channel.FocusReceived += OnFocusReceived;
         channel.AckReceived += OnAckReceived;
@@ -83,6 +85,7 @@ internal sealed class LiveCursorSession : IDisposable
             targetWindow = facts.FrontWindow;
             targetContextId = contextId;
             lastText = "";
+            previousCut = 0;
             updatesSent = 0;
             confirmedShownUpdates = 0;
             maxConfirmedChars = 0;
@@ -110,7 +113,7 @@ internal sealed class LiveCursorSession : IDisposable
 
     internal void ApplyUpdate(string text)
     {
-        bool sendMark = false, sendClear = false, showBackup = false, updateBackup = false;
+        bool sendMark, updateBackup;
         long connId = 0;
         uint seq = 0;
         ulong token = 0;
@@ -119,21 +122,17 @@ internal sealed class LiveCursorSession : IDisposable
         lock (sync) {
             if (disposed || hookClearInProgress) return;
             lastText = text;
-            seq = tracker.EnqueueUpdate(text);
+            var shown = LiveCursorState.Shown(text, previousCut, maxBytes);
+            previousCut = shown.Cut;
+            seq = tracker.EnqueueUpdate(shown.Text);
             var actions = state.Handle(LiveCursorEvent.Update(utf8Bytes, (int)seq));
             sendMark = actions.Contains(LiveCursorAction.Mark);
-            sendClear = actions.Contains(LiveCursorAction.Clear);
-            showBackup = actions.Contains(LiveCursorAction.ShowPreview);
             updateBackup = actions.Contains(LiveCursorAction.UpdatePreview);
             connId = targetConnectionId; token = takeToken;
             if (sendMark) {
                 updatesSent++;
                 markEmptyBySeq[seq] = text.Length == 0;
                 ArmAckTimerLocked();
-            } else if (sendClear) {
-                seq = tracker.NextSequence();
-                StopAckTimerLocked();
-                log?.Invoke("live: stop=size bytes=" + utf8Bytes);
             }
         }
 
@@ -142,12 +141,6 @@ internal sealed class LiveCursorSession : IDisposable
                 if (!channel.SendMark(connId, token, latestSeq, latestText))
                     HandleTransportFailure();
             }
-        } else if (sendClear) {
-            channel.SendClear(connId, token, seq);
-        }
-        if (showBackup) {
-            onShowPreview();
-            if (!string.IsNullOrEmpty(text)) onUpdatePreview(text);
         } else if (updateBackup) {
             onUpdatePreview(text);
         }
