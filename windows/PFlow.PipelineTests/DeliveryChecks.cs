@@ -10,6 +10,40 @@ internal static class DeliveryChecks
         int checks = 0;
         void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL delivery: " + name); checks++; }
 
+        // Only the Windows startup path should switch a saved Off once.
+        foreach (string mode in new[] { "off", "type", "fresh", "bad" }) {
+            string dir = Path.Combine(root, "live-start-" + mode);
+            string file = Path.Combine(dir, "settings.json");
+            if (mode != "fresh") {
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(file, $$"""{"liveTextMode":"{{mode}}","templateCatalogVersion":2}""");
+            }
+            if (mode == "off")
+                Check(new StateStore(dir).Preferences.LiveTextMode == LiveTextModes.Off, "shared load preserves saved Off");
+            StateStore Start() => PFlow.Windows.Program.LoadStartupStore(dir, new LocalTextModel());
+            var first = Start();
+            string expected = mode == "bad" ? LiveTextModes.Off : LiveTextModes.Show;
+            Check(first.Preferences.LiveTextMode == expected && new StateStore(dir).Preferences.LiveTextMode == expected,
+                "Windows first start saves the right live mode for " + mode);
+            first.Preferences.LiveTextMode = LiveTextModes.Off;
+            first.SavePreferences();
+            var next = Start();
+            Check(next.Preferences.LiveTextMode == LiveTextModes.Off, "chosen Off survives restart after " + mode);
+            next.Preferences.Sounds = false;
+            next.SavePreferences();
+            var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
+            json["templateCatalogVersion"] = 1; // Exercise the automatic settings rewrite on update.
+            File.WriteAllText(file, json.ToJsonString());
+            Check(Start().Preferences.LiveTextMode == LiveTextModes.Off, "Off survives save and update after " + mode);
+            json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
+            json["liveTextMode"] = "invalid";
+            File.WriteAllText(file, json.ToJsonString());
+            var recovered = Start();
+            recovered.SavePreferences();
+            Check(recovered.Preferences.LiveTextMode == LiveTextModes.Off && Start().Preferences.LiveTextMode == LiveTextModes.Off,
+                "invalid live value recovers without repeating the switch after " + mode);
+        }
+
         static PasteProbes OkProbes() => new(
             GetForegroundWindow: () => (IntPtr)500,
             GetWindowProcessId: _ => 100u,

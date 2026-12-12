@@ -615,13 +615,14 @@ internal static partial class Program
                 checksPassed &= ok;
             }
             bool capsuleOk = true;
-            foreach (var (right, escape) in new[] { (false, false), (true, false), (true, true) }) {
+            foreach (string gesture in new[] { "left", "right", "right-escape", "drag" }) {
+                bool right = gesture is "right" or "right-escape", escape = gesture == "right-escape";
                 await clearField();
                 // The fixture clears with tagged keys. Send a real End so the previous key test's spacing cannot leak in.
                 await Tap(0x23, extended: true);
                 int historyBefore = store.History.Count;
                 bool stayed = false, menu = false, cleared = false;
-                var take = await RunRealAppTake($"{appName}-capsule-{right}-esc-{escape}", win, wavLong, true, LiveTextModes.Show, async cursor => {
+                var take = await RunRealAppTake($"{appName}-capsule-{gesture}", win, wavLong, true, LiveTextModes.Show, async cursor => {
                     GetWindowRect(capsule.Handle, out var bounds);
                     int x = (bounds.Left + bounds.Right) / 2, y = (bounds.Top + bounds.Bottom) / 2;
                     GetPhysicalCursorPos(out var previous);
@@ -629,10 +630,26 @@ internal static partial class Program
                     int before = cursor.ConfirmedShownUpdates;
                     mouse_event(right ? 8u : 2u, 0, 0, 0, 0);
                     await Task.Delay(80);
+                    if (gesture == "drag") {
+                        for (int step = 1; step <= 6; step++) {
+                            SetPhysicalCursorPos(x + step * 10, y - step * 8);
+                            await Task.Delay(50);
+                        }
+                    }
                     mouse_event(right ? 16u : 4u, 0, 0, 0, 0);
                     await Task.Delay(500);
                     menu = capsule.ContextMenu?.IsOpen == true;
                     stayed = capsule.IsVisible && AppPhase() == Phase.Continuous && cursor.IsComposingActive && Native.GetForegroundWindow() == win;
+                    if (gesture == "drag") {
+                        GetWindowRect(capsule.Handle, out var moved);
+                        using var settings = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "settings.json")));
+                        var saved = settings.RootElement;
+                        bool kept = Math.Abs(moved.Left - bounds.Left - 60) <= 1 && Math.Abs(moved.Top - bounds.Top + 48) <= 1
+                            && saved.GetProperty("capsulePositionVersion").GetInt32() == 1
+                            && saved.GetProperty("capsuleX").GetDouble() == moved.Left && saved.GetProperty("capsuleY").GetDouble() == moved.Top;
+                        Console.WriteLine($"W1_DRAG {appName} dx={moved.Left - bounds.Left} dy={moved.Top - bounds.Top} kept={kept}");
+                        stayed &= kept;
+                    }
                     if (escape) {
                         await Tap(0x1B);
                         SetPhysicalCursorPos(previous.X, previous.Y);
@@ -651,8 +668,9 @@ internal static partial class Program
                 bool exact = escape ? store.History.Count == historyBefore && text.Length == 0
                     : take.HistoryAdded && DocsMatch.Exact(text, take.FinalText, true);
                 bool ok = stayed && !menu && take.PreviewShown == escape && (!escape || cleared) && !take.PromptShown && exact && clip;
-                Console.WriteLine($"W1_CAPSULE {appName} right={right} esc={escape} cleared={cleared} menu={menu} continued={stayed} preview={take.PreviewShown} exact={exact} clip={clip} ok={ok}");
+                Console.WriteLine($"W1_CAPSULE {appName} gesture={gesture} cleared={cleared} menu={menu} continued={stayed} preview={take.PreviewShown} exact={exact} clip={clip} ok={ok}");
                 capsuleOk &= ok;
+                if (gesture == "drag") capsule.ResetPosition();
             }
             Console.WriteLine($"W1_SUMMARY {appName} live={cursorTakes} undo={afterUndo == seed} leftovers={leftovers}");
             Check(appName + " all pass-line checks", checksPassed && afterUndo == seed && leftovers == 0 && passedLive && capsuleOk);

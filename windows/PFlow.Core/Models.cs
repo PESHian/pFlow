@@ -87,6 +87,8 @@ public sealed class Preferences
     // that still has it is read without it and loses it at the next save (SpeechModels.RetiredFiles).
     /// Live text choice, read once when a take starts. Same saved values as the Mac app.
     public string LiveTextMode { get; set; } = LiveTextModes.Show;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WindowsLiveWordsMigrated { get; set; }
     /// W5: Settings > Troubleshooting log, off until the person turns it on. A settings file saved before 0.1.29
     /// has no such field and reads as off (TroubleshootingLog).
     public bool TroubleshootingLog { get; set; }
@@ -157,11 +159,14 @@ public sealed class StateStore
     public string DirectoryPath { get; }
     public Preferences Preferences { get; private set; }
     public List<Transcript> History { get; private set; }
+    // Preserve the distinction between saved Off and an invalid value that validation turns off.
+    public bool LoadedLiveTextOff { get; }
     public StateStore(string directory)
     {
         DirectoryPath = directory; Directory.CreateDirectory(directory);
         bool updating = File.Exists(Path.Combine(directory, "settings.json"));
         Preferences = Read<Preferences>("settings.json") ?? new();
+        LoadedLiveTextOff = Preferences.LiveTextMode == LiveTextModes.Off;
         if (updating) {
             using var saved = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "settings.json")));
             if (!saved.RootElement.TryGetProperty("speechListener", out _)) Preferences.SpeechListener = SpeechListeners.Whisper;

@@ -6,7 +6,15 @@ internal sealed partial class Program
     internal static StateStore LoadStartupStore(string directory, LocalTextModel textModel)
     {
         var loaded = new StateStore(directory);
-        if (TemplateAvailability.ClearUnavailableSaved(loaded.Preferences, textModel.Availability(loaded.Preferences)))
+        var prefs = loaded.Preferences;
+        bool save = TemplateAvailability.ClearUnavailableSaved(prefs, textModel.Availability(prefs));
+        // Older Windows builds wrote Off even when the person never chose a mode.
+        if (!prefs.WindowsLiveWordsMigrated) {
+            if (loaded.LoadedLiveTextOff) prefs.LiveTextMode = LiveTextModes.Show;
+            prefs.WindowsLiveWordsMigrated = true;
+            save = true;
+        }
+        if (save)
             try { loaded.SavePreferences(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         return loaded;
     }
