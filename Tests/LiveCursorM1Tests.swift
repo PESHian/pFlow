@@ -54,11 +54,47 @@ private struct StateTableFile: Decodable {
     }
     let schema: Int
     let constants: Constants
+    struct Tail: Decodable {
+        let name, middle: String
+        let fullBytes, prefixBytes, suffixBytes, prevCut, expectedCut, shownBytes: Int
+    }
+    let tailVectors: [Tail]
     let cases: [CaseRow]
 }
 
 @MainActor
 struct LiveCursorM1Tests {
+
+    @Test func longDraftKeepsMarkingAndFallsBackWithTheWholeTake() {
+        let link = InputMethodLink()
+        link.hooks.guardActive = { true }
+        link.hooks.isEnabled = { true }
+        link.hooks.currentSourceID = { "com.apple.keylayout.ABC" }
+        link.hooks.selectOurSource = { true }
+        link.hooks.restoreKeyboard = { _ in true }
+        link.hooks.saveRestoreSource = { _ in }
+        link.hooks.clearRestoreSource = {}
+        link.hooks.launchHelper = {}
+        var marks = [String]()
+        link.sendOverride = { message in
+            if message.kind == .mark { marks.append(message.text ?? "") }
+            return true
+        }
+        var preview = ""
+        link.onFallbackToPreview = { preview = $0 }
+        _ = link.beginTake(takeID: "long", liveEnabled: true, allowed: true, targetBundleID: "test")
+        let full = String(repeating: "x", count: 20_000)
+        link.updateText(full)
+        link.receive(.init(.attached, take: "long", bundle: "test"))
+        link.updateText(full + " end")
+        #expect(marks.count == 2)
+        #expect(marks.allSatisfy { $0.utf8.count <= 3500 && $0.hasPrefix("… ") })
+        #expect(marks.last?.hasSuffix(" end") == true)
+        #expect(preview.isEmpty)
+        link.userInputObserved(kind: "click", keyCode: nil, activationKey: .rightCommand)
+        #expect(preview == full + " end")
+        link.endTake(clearMarked: true)
+    }
 
     @Test func passiveGuardUsesPreviewAndLossClears() async {
         let watch = PersonInput(isTrusted: { true })
@@ -133,14 +169,14 @@ struct LiveCursorM1Tests {
             "helper_died_after_mark_switches_to_preview_and_refuses_composing_on_release",
             "helper_died_while_armed_before_mark_delivers_on_release",
             "helper_died_attached_before_any_mark_delivers_on_release",
-            "size_limit_exceeded_clears_stops_and_switches_to_preview",
+            "long_updates_keep_marking_then_clear_and_deliver",
             "cancel_while_showing_marked_clears_restores_cancels",
             "cancel_while_waiting_attach_restores_and_cancels",
             "cancel_after_stopped_only_cancels_take",
             "stopped_is_sticky_against_late_attach_and_ack",
             "events_during_release_clear_wait_are_ignored_until_clear_confirmed",
             "cancel_during_release_clear_wait_clears_restores_cancels",
-            "oversize_update_before_attach_stops_on_attach",
+            "long_update_before_attach_marks_then_cancels",
             "second_key_down_resets_previous_take_state",
             "l5_tap_clear_leftover_reports_leftover_and_delivers",
             "l5_tap_clear_unconfirmed_rechecks_at_release_and_delivers_when_cleared",
@@ -151,6 +187,17 @@ struct LiveCursorM1Tests {
             "late_clear_leftover_before_release_records_leftover_and_delivers",
         ])
         #expect(required.isSubset(of: Set(table.cases.map(\.name))))
+
+        #expect(table.tailVectors.count >= 12)
+        for v in table.tailVectors {
+            let full = String(repeating: "x", count: v.prefixBytes) + v.middle + String(repeating: "y", count: v.suffixBytes)
+            let draft = LiveCursorState.shown(full, prevCut: v.prevCut)
+            #expect(full.utf8.count == v.fullBytes)
+            #expect(draft.cut == v.expectedCut, "\(v.name)")
+            #expect(draft.text.utf8.count == v.shownBytes && v.shownBytes <= LiveCursorState.maxBytes)
+            let suffix = String(decoding: full.utf8.dropFirst(v.expectedCut), as: UTF8.self)
+            #expect(draft.text == (v.expectedCut == 0 ? "" : "… ") + suffix)
+        }
 
         for row in table.cases {
             var sm = LiveCursorState()

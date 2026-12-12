@@ -13,6 +13,21 @@
       "maxAttachBounces": 3
     }
   },
+  "tailFormat": "All lengths and cuts in UTF-8 bytes. full = prefixBytes copies of x + middle + suffixBytes copies of y. Nonzero cut adds U+2026 and one space.",
+  "tailVectors": [
+    {"name": "at_cap", "fullBytes": 3500, "prefixBytes": 0, "middle": "", "suffixBytes": 3500, "prevCut": 800, "expectedCut": 0, "shownBytes": 3500},
+    {"name": "no_spaces", "fullBytes": 3501, "prefixBytes": 0, "middle": "", "suffixBytes": 3501, "prevCut": 0, "expectedCut": 1168, "shownBytes": 2337},
+    {"name": "keep_cut_exact_fit", "fullBytes": 4664, "prefixBytes": 0, "middle": "", "suffixBytes": 4664, "prevCut": 1168, "expectedCut": 1168, "shownBytes": 3500},
+    {"name": "advance_after_exact_fit", "fullBytes": 4665, "prefixBytes": 0, "middle": "", "suffixBytes": 4665, "prevCut": 1168, "expectedCut": 2332, "shownBytes": 2337},
+    {"name": "prefer_sentence", "fullBytes": 5000, "prefixBytes": 2666, "middle": " word begins. ", "suffixBytes": 2320, "prevCut": 0, "expectedCut": 2680, "shownBytes": 2324},
+    {"name": "sentence_at_target", "fullBytes": 5000, "prefixBytes": 2665, "middle": "? ", "suffixBytes": 2333, "prevCut": 0, "expectedCut": 2667, "shownBytes": 2337},
+    {"name": "line_break", "fullBytes": 5000, "prefixBytes": 2669, "middle": "\n", "suffixBytes": 2330, "prevCut": 0, "expectedCut": 2670, "shownBytes": 2334},
+    {"name": "word_before_late_sentence", "fullBytes": 5000, "prefixBytes": 2667, "middle": " zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz! ", "suffixBytes": 1166, "prevCut": 0, "expectedCut": 2668, "shownBytes": 2336},
+    {"name": "multibyte_cut", "fullBytes": 5000, "prefixBytes": 2666, "middle": "🌊", "suffixBytes": 2330, "prevCut": 2667, "expectedCut": 2670, "shownBytes": 2334},
+    {"name": "revision_before_cut", "fullBytes": 3800, "prefixBytes": 1468, "middle": "! ", "suffixBytes": 2330, "prevCut": 3900, "expectedCut": 1470, "shownBytes": 2334},
+    {"name": "short_revision", "fullBytes": 2400, "prefixBytes": 0, "middle": "", "suffixBytes": 2400, "prevCut": 3500, "expectedCut": 0, "shownBytes": 2400},
+    {"name": "twenty_k", "fullBytes": 20000, "prefixBytes": 0, "middle": "", "suffixBytes": 20000, "prevCut": 14500, "expectedCut": 17667, "shownBytes": 2337}
+  ],
   "cases": [
     {
       "name": "live_off_ignores_updates_and_delivers",
@@ -205,14 +220,17 @@
       ]
     },
     {
-      "name": "size_limit_exceeded_clears_stops_and_switches_to_preview",
+      "name": "long_updates_keep_marking_then_clear_and_deliver",
       "steps": [
         { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
         { "event": "attached", "expectState": "showing", "expectActions": [] },
         { "event": "update", "bytes": 3500, "seq": 1, "expectState": "showing", "expectActions": ["mark"] },
         { "event": "ack", "seq": 1, "expectState": "showing", "expectActions": [] },
-        { "event": "update", "bytes": 3501, "seq": 2, "expectState": "stopped", "expectActions": ["clear", "restoreSource", "showPreview"] },
-        { "event": "update", "bytes": 3600, "seq": 3, "expectState": "stopped", "expectActions": ["updatePreview"] }
+        { "event": "update", "bytes": 3501, "seq": 2, "expectState": "showing", "expectActions": ["mark"] },
+        { "event": "update", "bytes": 20000, "seq": 3, "expectState": "showing", "expectActions": ["mark"] },
+        { "event": "ack", "seq": 3, "expectState": "showing", "expectActions": [] },
+        { "event": "releaseReady", "expectState": "showing", "expectActions": ["clearAndWait"] },
+        { "event": "clearConfirmed", "expectState": "stopped", "expectActions": ["restoreSource", "deliver"] }
       ]
     },
     {
@@ -272,12 +290,12 @@
       ]
     },
     {
-      "name": "oversize_update_before_attach_stops_on_attach",
+      "name": "long_update_before_attach_marks_then_cancels",
       "steps": [
         { "event": "keyDown", "liveEnabled": true, "allowed": true, "expectState": "off", "expectActions": ["selectSource"] },
         { "event": "update", "bytes": 3501, "seq": 1, "expectState": "off", "expectActions": [] },
-        { "event": "attached", "expectState": "stopped", "expectActions": ["restoreSource", "showPreview"] },
-        { "event": "releaseReady", "expectState": "stopped", "expectActions": ["deliver"] }
+        { "event": "attached", "expectState": "showing", "expectActions": ["mark"] },
+        { "event": "cancel", "expectState": "stopped", "expectActions": ["clear", "restoreSource", "cancelTake"] }
       ]
     },
     {

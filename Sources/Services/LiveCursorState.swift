@@ -11,6 +11,39 @@ struct LiveCursorState: Equatable {
     static let l5ClearHoldMs = 150
     static let maxBytes = 3500
 
+    /// A byte offset keeps the same beginning while the recognizer revises the draft.
+    /// Only the composing text is shortened. Never split a Swift Character.
+    static func shown(_ full: String, prevCut: Int) -> (text: String, cut: Int) {
+        let bytes = full.utf8
+        let count = bytes.count
+        guard count > maxBytes else { return (full, 0) }
+        let prefix = "… "
+        func tail(_ start: String.Index) -> (String, Int) {
+            (prefix + full[start...], bytes.distance(from: bytes.startIndex, to: start))
+        }
+        if prevCut > 0, prevCut < count, count - prevCut + prefix.utf8.count <= maxBytes,
+           let start = String.Index(bytes.index(bytes.startIndex, offsetBy: prevCut), within: full) {
+            return tail(start)
+        }
+
+        var target = bytes.index(bytes.endIndex, offsetBy: -(maxBytes * 2 / 3))
+        while String.Index(target, within: full) == nil { bytes.formIndex(after: &target) }
+        let limit = bytes.index(bytes.endIndex, offsetBy: -(maxBytes / 3))
+        var word: String.Index?
+        for i in full[target...].indices {
+            let previous = full.index(before: i)
+            let separator = full[previous]
+            if i < limit {
+                if separator.isNewline || (separator == " " && previous > full.startIndex
+                    && ".?!".contains(full[full.index(before: previous)])) {
+                    return tail(i)
+                }
+            } else if word != nil { break }
+            if word == nil && separator.isWhitespace && !full[i].isWhitespace { word = i }
+        }
+        return tail(word ?? target)
+    }
+
     enum Phase: String, Equatable, Codable {
         case off
         case showing
@@ -91,10 +124,6 @@ struct LiveCursorState: Equatable {
             phase = .showing
             if let pending = pendingBeforeAttach {
                 pendingBeforeAttach = nil
-                if pending.bytes > Self.maxBytes {
-                    phase = .stopped
-                    return [.restoreSource, .showPreview]
-                }
                 hasMarked = pending.bytes > 0
                 pendingAckSeq = pending.seq
                 return [.mark]
@@ -115,12 +144,6 @@ struct LiveCursorState: Equatable {
                 return []
             case .showing:
                 guard !awaitingReleaseClear else { return [] }
-                if bytes > Self.maxBytes {
-                    phase = .stopped
-                    hasMarked = false
-                    pendingAckSeq = nil
-                    return [.clear, .restoreSource, .showPreview]
-                }
                 hasMarked = bytes > 0
                 pendingAckSeq = seq
                 return [.mark]

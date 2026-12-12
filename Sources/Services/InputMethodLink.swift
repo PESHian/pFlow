@@ -222,6 +222,7 @@ final class InputMethodLink: LiveCursorProviding {
     private var selectTime: TimeInterval = 0
     private var attachDeadline: TimeInterval = 0
     private var latestText = ""
+    private var cut = 0
     private var seq = 0
     private var sourceSelected = false
     private var beginSent = false
@@ -258,6 +259,7 @@ final class InputMethodLink: LiveCursorProviding {
         self.takeID = takeID
         self.targetBundle = targetBundleID
         self.latestText = ""
+        cut = 0
         self.seq = 0
         self.sourceSelected = false
         self.beginSent = false
@@ -646,7 +648,9 @@ final class InputMethodLink: LiveCursorProviding {
         }
         let currentSeq = seq
         metrics.updateCount += 1
-        let sent = transmit(.init(.mark, take: activeTake, text: latestText, seq: currentSeq))
+        let draft = LiveCursorState.shown(latestText, prevCut: cut)
+        cut = draft.cut
+        let sent = transmit(.init(.mark, take: activeTake, text: draft.text, seq: currentSeq))
         if !sent {
             helperDisconnected()
             return
