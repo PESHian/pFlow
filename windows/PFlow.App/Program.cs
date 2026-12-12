@@ -107,7 +107,7 @@ internal sealed partial class Program : Application
                 IntPtr h = new WindowInteropHelper(w).Handle;
                 InsertionTarget.RefusedWindows.Add(h);
                 // Click-through preview reaches the target app; capsule and card clicks stay in pFlow.
-                if (w != preview) spacingWatch.AddOwnWindow(h, w == capsule);
+                if (w != preview) spacingWatch.AddOwnWindow(h);
             };
             spacingWatch.Start();
             var menu = new Forms.ContextMenuStrip();
