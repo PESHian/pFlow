@@ -118,7 +118,7 @@ case "hold-rcmd-then-mouse":
 case "key":
     let c = CGKeyCode(UInt16(args[2])!); postKey(c, down: true); usleep(40_000); postKey(c, down: false)
 case "cmd-key":
-    let c = CGKeyCode(UInt16(args[2])!); postKey(c, down: true, flags: .maskCommand); usleep(40_000); postKey(c, down: false, flags: .maskCommand)
+    let c = CGKeyCode(UInt16(args[2])!); postKey(c, down: true, flags: .maskCommand); usleep(40_000); postKey(c, down: false, flags: [])
 case "capsule":
     let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow.debug").first
     let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String:Any]] ?? []
@@ -531,6 +531,12 @@ def expected_document(text, status):
     return text + (" " if text.endswith(".") and "read=usable " not in status.get("spacingLog", "") else "")
 
 
+def key_document_matches(surface, actual, final, status):
+    # These two apps can auto-capitalize the first typed letter of an empty document.
+    letters = "xX" if surface in ("Notes", "TextEdit") else "x"
+    return any(actual == expected_document(letter + " " + final, status) for letter in letters)
+
+
 def live_at_caret(status, columns):
     # A blinking insertion bar alone spans only a few columns.
     return status.get("imPhase") == "showing" and status.get("imAckCount", 0) > 0 and columns >= 32
@@ -889,7 +895,7 @@ class Driver:
                 key_leftover_count += 1
             if (mid_k.get("imPhase") == "stopped" and st_k.get("outcome") == "pasted"
                     and st_k.get("currentInputSource") != DEBUG_IM_ID
-                    and actual_key == expected_document("x " + self.streams["mkey.aiff"]["final"], st_k)
+                    and key_document_matches(surface_name, actual_key, self.streams["mkey.aiff"]["final"], st_k)
                     and not has_draft and lo_k == 0):
                 key_passed += 1
         key_stats = {
@@ -1138,7 +1144,7 @@ class Driver:
             has_draft = ("Key draft" in txt) or ("Key recovery" in txt and txt.count(key_final) == 0)
             if lo > 0 or has_draft:
                 key_leftover += 1
-            if mid.get("imPhase") == "stopped" and end.get("outcome") == "pasted" and txt == expected_document("x " + key_final, end) and not has_draft and lo == 0:
+            if mid.get("imPhase") == "stopped" and end.get("outcome") == "pasted" and key_document_matches(surface_name, txt, key_final, end) and not has_draft and lo == 0:
                 key_passed += 1
 
         same_stats = {"required": rounds, "tested": same_tested, "passed": same_passed, "not_tested": same_not_tested, "attempts": same_attempts, "cap_hit": same_tested < rounds}
