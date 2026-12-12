@@ -31,9 +31,10 @@ enum LiveTextMode: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Missing or unknown saved values are Off. Both saved `type` and `preview` read as Show.
+    /// Only an absent preference defaults to Show. Malformed values stay Off.
     static func saved(in defaults: UserDefaults = .standard) -> Self {
-        let raw = defaults.string(forKey: defaultsKey) ?? ""
+        guard let value = defaults.object(forKey: defaultsKey) else { return .showWords }
+        guard let raw = value as? String else { return .off }
         if raw == "preview" || raw == "show" || raw == "type" { return .showWords }
         return Self(rawValue: raw) ?? .off
     }

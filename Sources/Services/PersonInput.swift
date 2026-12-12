@@ -114,6 +114,9 @@ final class PersonInput: @unchecked Sendable {
     func setCachedOwnWindowRectsForTesting(_ rects: [CGRect]) {
         lock.withLock { cachedOwnWindowRects = rects }
     }
+    private var passThrough = false
+    var guardsLiveWords: Bool { lock.withLock { passThrough } && watching }
+
     private var tap: CFMachPort?
     private var runLoop: CFRunLoop?
     private var state = State.off
@@ -144,14 +147,14 @@ final class PersonInput: @unchecked Sendable {
 
     func follow(trusted: Bool) {
         followsTrust = trusted
-        if trusted { start() } else { stop() }
+        if !trusted { stop() } else if !watching { start() }
     }
 
     func start() {
         guard isTrusted() else { return }
         refreshOwnWindowRectsOnMain()
         let current = lock.withLock { state }
-        if current == .starting || (current == .on && watching) { return }
+        if current == .starting || (current == .on && guardsLiveWords) { return }
         if current == .on { stop() }
         lock.withLock { state = .starting }
         if let launcherForTesting { launcherForTesting(self); return }
@@ -168,6 +171,7 @@ final class PersonInput: @unchecked Sendable {
                 CFMachPortInvalidate(tap)
             }
             if let runLoop { CFRunLoopStop(runLoop) }
+            passThrough = false
             tap = nil
             runLoop = nil
             state = .off
@@ -175,7 +179,7 @@ final class PersonInput: @unchecked Sendable {
         }
     }
 
-    func markRunningForTesting() { lock.withLock { state = .on } }
+    func markRunningForTesting(active: Bool = true) { lock.withLock { passThrough = active; state = .on } }
 
     #if DEBUG
     func invalidateTapForTesting() {
@@ -275,6 +279,7 @@ final class PersonInput: @unchecked Sendable {
         CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         lock.withLock {
+            passThrough = usedPassThrough
             self.tap = tap
             runLoop = CFRunLoopGetCurrent()
             state = .on
@@ -302,6 +307,9 @@ final class PersonInput: @unchecked Sendable {
         #endif
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            lock.withLock { passThrough = false }
+            beforeUserInput?("guardLost", nil)
+            onUserInput?("guardLost", nil)
             if let tap = lock.withLock({ self.tap }) { CGEvent.tapEnable(tap: tap, enable: true) }
             workQueue.async { [weak self] in self?.record(keyCode: nil) }
         case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
@@ -323,16 +331,13 @@ final class PersonInput: @unchecked Sendable {
                 }
             } else {
                 let point = event.location
-                if liveShowing {
-                    let ownRects = cachedOwnWindowRectsSnapshot()
-                    if !CaretSpacing.clickInOwnWindow(point, ownVisibleWindows: ownRects) {
-                        beforeUserInput?("click", nil)
-                    }
-                }
+                // Classify at mouse-down. A drag can move the panel before the queue runs.
+                if CaretSpacing.clickInOwnWindow(point, ownVisibleWindows: cachedOwnWindowRectsSnapshot()) { return }
+                if liveShowing { beforeUserInput?("click", nil) }
                 workQueue.async { [weak self] in
                     guard let self else { return }
                     let commits = self.clickCommits(at: point)
-                    self.record(keyCode: nil, clickCommits: commits, clickPoint: point)
+                    self.record(keyCode: nil, clickCommits: commits)
                 }
             }
             #if DEBUG

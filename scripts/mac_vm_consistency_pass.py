@@ -119,11 +119,25 @@ case "key":
     let c = CGKeyCode(UInt16(args[2])!); postKey(c, down: true); usleep(40_000); postKey(c, down: false)
 case "cmd-key":
     let c = CGKeyCode(UInt16(args[2])!); postKey(c, down: true, flags: .maskCommand); usleep(40_000); postKey(c, down: false, flags: .maskCommand)
-case "click-point":
+case "capsule":
+    let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.pesh.pflow.debug").first
+    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String:Any]] ?? []
+    for window in windows where (window[kCGWindowOwnerPID as String] as? Int32) == app?.processIdentifier {
+        guard let bounds = window[kCGWindowBounds as String] as? [String:Double],
+              let w = bounds["Width"], let h = bounds["Height"], let x = bounds["X"], let y = bounds["Y"],
+              w >= 65, w < 300, h >= 20, h <= 44 else { continue }
+        print("\(x+w/2),\(y+h/2)")
+        exit(0)
+    }
+case "click-point", "right-click":
     let c = CGPoint(x: Double(args[2])!, y: Double(args[3])!)
-    CGEvent(mouseEventSource: sharedSource, mouseType: .leftMouseDown, mouseCursorPosition: c, mouseButton: .left)!.post(tap: .cghidEventTap)
+    let right = cmd == "right-click"
+    let button: CGMouseButton = right ? .right : .left
+    CGEvent(mouseEventSource: sharedSource, mouseType: right ? .rightMouseDown : .leftMouseDown,
+            mouseCursorPosition: c, mouseButton: button)!.post(tap: .cghidEventTap)
     usleep(40_000)
-    CGEvent(mouseEventSource: sharedSource, mouseType: .leftMouseUp, mouseCursorPosition: c, mouseButton: .left)!.post(tap: .cghidEventTap)
+    CGEvent(mouseEventSource: sharedSource, mouseType: right ? .rightMouseUp : .leftMouseUp,
+            mouseCursorPosition: c, mouseButton: button)!.post(tap: .cghidEventTap)
 case "focused-center":
     if let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).first {
         let ax = AXUIElementCreateApplication(app.processIdentifier); AXUIElementSetMessagingTimeout(ax, 1.0)
@@ -156,7 +170,7 @@ case "fast-drag":
 case "set-clip":
     let pb = NSPasteboard.general; pb.clearContents(); pb.setString(args[2], forType: .string)
 case "get-clip":
-    print(NSPasteboard.general.string(forType: .string) ?? "")
+    print(NSPasteboard.general.string(forType: .string) ?? "", terminator: "")
 case "current-im":
     if let cur = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
        let raw = TISGetInputSourceProperty(cur, kTISPropertyInputSourceID) {
@@ -200,31 +214,32 @@ case "click-field":
             CGEvent(mouseEventSource: sharedSource, mouseType: .leftMouseUp, mouseCursorPosition: c, mouseButton: .left)!.post(tap: .cghidEventTap)
         }
     }
-case "diff-png":
-    guard let imgA = NSImage(contentsOfFile: args[2])?.cgImage(forProposedRect: nil, context: nil, hints: nil),
-          let imgB = NSImage(contentsOfFile: args[3])?.cgImage(forProposedRect: nil, context: nil, hints: nil),
-          imgA.width == imgB.width, imgA.height == imgB.height else {
-        print("-1"); exit(0)
+case "caret-paint":
+    // The replay's last partial matches its final. Use the insertion's actual glyph
+    // footprint as the caret anchor, excluding pixels that moved with Live off.
+    let images = args.dropFirst(2).compactMap {
+        NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
-    let w = imgA.width, h = imgA.height, bpr = w * 4
-    var bufA = [UInt8](repeating: 0, count: h * bpr)
-    var bufB = [UInt8](repeating: 0, count: h * bpr)
-    let cs = CGColorSpaceCreateDeviceRGB()
-    let info = CGImageAlphaInfo.premultipliedLast.rawValue
-    guard let ctxA = CGContext(data: &bufA, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info),
-          let ctxB = CGContext(data: &bufB, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info) else {
-        print("-1"); exit(0)
+    guard images.count == 5 else { exit(2) }
+    let w = images[0].width, h = images[0].height
+    let pixels = images.map { image -> [UInt8] in
+        guard image.width == w && image.height == h else { exit(2) }
+        var bytes = [UInt8](repeating: 0, count: w*h)
+        bytes.withUnsafeMutableBytes { buffer in
+            let ctx = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        return bytes
     }
-    ctxA.draw(imgA, in: CGRect(x: 0, y: 0, width: w, height: h))
-    ctxB.draw(imgB, in: CGRect(x: 0, y: 0, width: w, height: h))
-    var changed = 0
-    for i in stride(from: 0, to: bufA.count, by: 4) {
-        let dr = abs(Int(bufA[i]) - Int(bufB[i]))
-        let dg = abs(Int(bufA[i+1]) - Int(bufB[i+1]))
-        let db = abs(Int(bufA[i+2]) - Int(bufB[i+2]))
-        if dr + dg + db > 30 { changed += 1 }
+    let (offBefore, off, before, mid, final) = (pixels[0], pixels[1], pixels[2], pixels[3], pixels[4])
+    var columns = Set<Int>()
+    for i in before.indices where abs(Int(before[i]) - Int(final[i])) > 40
+        && abs(Int(before[i]) - Int(mid[i])) > 40
+        && abs(Int(offBefore[i]) - Int(off[i])) < 15 {
+        columns.insert(i % w)
     }
-    print(changed)
+    print(columns.count)
 case "find-gdoc-findbox":
     if let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).first {
         let ax = AXUIElementCreateApplication(app.processIdentifier); AXUIElementSetMessagingTimeout(ax, 1.0)
@@ -396,10 +411,10 @@ case "select-im":
             TISSelectInputSource(s); usleep(100_000)
         }
     }
-case "disable-im":
+case "disable-im", "enable-im":
     let filter = [kTISPropertyInputSourceID: args[2]] as CFDictionary
     if let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource] {
-        for s in list { TISDisableInputSource(s) }
+        for s in list { if cmd == "enable-im" { TISEnableInputSource(s) } else { TISDisableInputSource(s) } }
     }
 default: exit(2)
 }
@@ -511,6 +526,16 @@ def build_fixtures(work_dir):
     return audio_dir, streams
 
 
+def expected_document(text, status):
+    # An empty or unreadable editor gets one trailing separator after a sentence.
+    return text + (" " if text.endswith(".") and "read=usable " not in status.get("spacingLog", "") else "")
+
+
+def live_at_caret(status, columns):
+    # A blinking insertion bar alone spans only a few columns.
+    return status.get("imPhase") == "showing" and status.get("imAckCount", 0) > 0 and columns >= 32
+
+
 class Driver:
     def __init__(self, work_dir, vmtools, audio_dir, streams):
         self.work_dir = work_dir
@@ -539,7 +564,7 @@ class Driver:
             if st.get("state") == target:
                 return st
             time.sleep(0.04)
-        raise RuntimeError(f"timeout waiting for state={target}: {self.read_status()}")
+        raise RuntimeError(f"timeout waiting for state={target}")
 
     def wait_putback(self, timeout=4.5):
         t0 = time.time()
@@ -570,37 +595,86 @@ class Driver:
             args.append("window")
         return sh(*args, check=False).stdout.strip() or "80,100,640,380"
 
-    def do_live_take_with_screen_diff(self, fname, way, bundle_id, rect, hold_ms=1050):
-        """Runs a live-ON take and captures the field before and mid-take to verify marked text pixels."""
+    def measure_take(self, fname, way, rect, hold_ms=1120, capsule_click=None):
+        def capture(name):
+            path = os.path.join(self.work_dir, name + ".png")
+            sh("screencapture", "-x", "-R", rect, path)
+            return path
+
+        # Cancel the paired control so both takes start at exactly the same insertion point.
+        self.prep(fname, live=False)
+        off_before = capture("off-before")
+        sh(self.vmtools, "double-tap-start")
+        time.sleep(0.78)
+        control = self.read_status()
+        off = capture("off")
+        with open(self.cancel_file, "w") as f:
+            f.write("1")
+        self.wait_state("idle")
+        valid = control.get("state") == "recording" and control.get("liveTextMode") == "off"
         self.prep(fname, live=True)
-        before_png = os.path.join(self.work_dir, "shot-before.png")
-        mid_png = os.path.join(self.work_dir, "shot-mid.png")
-        sh("screencapture", "-x", "-R", rect, before_png, check=False)
+        before_png = capture("before")
 
         if way == "double_tap":
             sh(self.vmtools, "double-tap-start")
-            time.sleep(0.78)
+            clicked = False
+            if capsule_click:
+                showing = self.wait_live_showing(min_wait=0.4)
+                point = sh(self.vmtools, "capsule").stdout.strip()
+                if showing and point:
+                    sh(self.vmtools, capsule_click, *point.split(","))
+                    clicked = True
+                time.sleep(0.4)
+            else:
+                time.sleep(0.78)
             mid_st = self.read_status()
-            sh("screencapture", "-x", "-R", rect, mid_png, check=False)
-            time.sleep(max(0.05, (hold_ms / 1000.0) - 0.78))
-            sh(self.vmtools, "tap-rcmd")
+            mid_png = capture("mid")
+            if capsule_click:
+                mid_st["clicked"] = clicked
+                mid_st["visible"] = bool(sh(self.vmtools, "capsule").stdout.strip())
+            else:
+                time.sleep(max(0.05, (hold_ms / 1000.0) - 0.78))
+            if mid_st.get("state") == "recording":
+                sh(self.vmtools, "tap-rcmd")
         else:
             proc = subprocess.Popen([self.vmtools, "hold-rcmd-start", str(hold_ms)], stdout=subprocess.PIPE, text=True)
             proc.stdout.readline()
             time.sleep(0.78)
             mid_st = self.read_status()
-            sh("screencapture", "-x", "-R", rect, mid_png, check=False)
+            mid_png = capture("mid")
             proc.wait()
 
         time.sleep(0.42)
         end_st = self.wait_state("idle")
-        diff_px = int((sh(self.vmtools, "diff-png", before_png, mid_png, check=False).stdout.strip() or "-1"))
-        return mid_st, end_st, diff_px
+        final = capture("final")
+        def painted_columns(mid):
+            return int(sh(self.vmtools, "caret-paint", off_before, off, before_png, mid, final).stdout)
+
+        if fname == "m01.aiff":
+            # A lying helper acknowledges a frame identical to the before frame.
+            if live_at_caret({"imAckCount": 1, "imPhase": "showing"}, painted_columns(before_png)):
+                raise AssertionError("acknowledgement without paint counted as live")
+        return mid_st, end_st, painted_columns(mid_png) if valid else -1
+
+    def capsule_clicks(self, read, reset, rect):
+        results = {}
+        for side, command in (("left", "click-point"), ("right", "right-click")):
+            reset()
+            mid, end, columns = self.measure_take("mclick.aiff", "double_tap", rect, capsule_click=command)
+            self.wait_putback()
+            exact = read() == expected_document(self.streams["mclick.aiff"]["final"], end)
+            live = live_at_caret(mid, columns)
+            recording = mid.get("state") == "recording"
+            results[side] = dict(tested=mid["clicked"], visible=mid["visible"], live=live,
+                                 recording=recording, exact=exact, outcome=end.get("outcome"),
+                                 ok=mid["clicked"] and mid["visible"] and live and recording and exact
+                                 and end.get("outcome") == "pasted" and end.get("imLeftoverCount") == 0)
+        return results
 
     def run_m1_surface(self, surface_name, bundle_id, activate_name, setup_fn, read_text_fn, reset_doc_fn, cleanup_fn, rect_mode="field"):
         """Runs the complete M1 pass line for one surface:
         20 takes (10 hold Right Cmd, 10 double-tap), 3 Cancels, 2 mid-take clicks,
-        2 mid-take keys, 2 focus steals, and 1 one-Undo check.
+        2 mid-take keys, 2 focus steals, a left and right capsule click, and 1 one-Undo check.
         """
         sh("osascript", "-e", 'tell application "Finder" to launch', check=False)
         ok_setup = setup_fn()
@@ -615,6 +689,7 @@ class Driver:
         time.sleep(0.1)
 
         # 1. 20 live-ON takes (10 hold, 10 double-tap)
+        original_source = self.read_status().get("currentInputSource")
         h0 = self.read_status()["historyCount"]
         pasted_20 = 0
         attached_20 = 0
@@ -625,7 +700,7 @@ class Driver:
         leftover_total = 0
         bounces_total = 0
         max_restore_ms = 0.0
-        min_diff_px = 999999
+        min_paint_columns = 999999
         expected_20 = []
         misses = []
 
@@ -633,18 +708,19 @@ class Driver:
             fname = f"m{idx+1:02d}.aiff"
             way = "hold" if idx < 10 else "double_tap"
             expected_20.append(self.streams[fname]["final"])
-            mid_st, end_st, diff_px = self.do_live_take_with_screen_diff(fname, way, bundle_id, rect, hold_ms=1120)
+            mid_st, end_st, paint_columns = self.measure_take(fname, way, rect)
             ok_att = bool(end_st.get("imAttached"))
-            ok_ack = end_st.get("imAckCount", 0) >= 1
+            ok_ack = mid_st.get("imAckCount", 0) >= 1
             ok_prev = end_st.get("recordingPreviewSamples", 0) == 0
             leftover_total += int(end_st.get("imLeftoverCount", 0) or 0)
             bounces_total += int(end_st.get("imAttachBounces", 0) or 0)
-            if not (ok_att and ok_ack and ok_prev and diff_px > 20):
+            live = ok_att and ok_prev and live_at_caret(mid_st, paint_columns)
+            if not live:
                 misses.append({
                     "idx": idx + 1, "way": way, "att": ok_att,
                     "ack": end_st.get("imAckCount", 0), "prev": end_st.get("recordingPreviewSamples", 0),
                     "bounces": end_st.get("imAttachBounces", 0),
-                    "intr": end_st.get("imInterruptedReason", ""), "diff": diff_px, "out": end_st.get("outcome"),
+                    "intr": end_st.get("imInterruptedReason", ""), "diff": paint_columns, "out": end_st.get("outcome"),
                 })
             if end_st.get("outcome") == "pasted":
                 pasted_20 += 1
@@ -652,17 +728,17 @@ class Driver:
                 attached_20 += 1
             if ok_ack:
                 acked_20 += 1
-            if diff_px > 20:
+            if live:
                 screen_changed_20 += 1
-            if diff_px >= 0:
-                min_diff_px = min(min_diff_px, diff_px)
+            if paint_columns >= 0:
+                min_paint_columns = min(min_paint_columns, paint_columns)
             if end_st.get("recordingPreviewSamples", 0) > 0:
                 preview_shown_20 += 1
             rm = end_st.get("imKeyboardRestoredMs")
             if isinstance(rm, (int, float)):
                 max_restore_ms = max(max_restore_ms, float(rm))
             cur_im = end_st.get("currentInputSource", "")
-            if cur_im != DEBUG_IM_ID and (not isinstance(rm, (int, float)) or rm < 500.0):
+            if cur_im and cur_im == original_source and cur_im != DEBUG_IM_ID and (not isinstance(rm, (int, float)) or rm < 500.0):
                 kbd_ok_20 += 1
 
         self.wait_putback()
@@ -670,9 +746,10 @@ class Driver:
         h1 = self.read_status()["historyCount"]
         actual_20 = read_text_fn()
         counts_20 = [actual_20.count(p) for p in expected_20]
-        counts_all_one = all(c == 1 for c in counts_20)
+        expected = expected_document(" ".join(expected_20), end_st)
+        whole_document = actual_20 == expected
         no_double_space = "  " not in actual_20
-        expected_joined_len = len(" ".join(expected_20))
+        expected_joined_len = len(expected)
 
         # Helper to seed a known marker before cancel/focus checks so an empty read-back cannot falsely pass.
         def seed_marker_in_doc(seed_text):
@@ -712,7 +789,7 @@ class Driver:
                 cancel_passed += 1
             time.sleep(0.15)
         actual_after_cancels = read_text_fn()
-        cancel_nothing_left = (actual_after_cancels.strip() == cancel_seed)
+        cancel_nothing_left = (actual_after_cancels == cancel_seed)
         cancel_clip_ok = (sh(self.vmtools, "get-clip").stdout.strip() == marker)
         cancel_stats = {
             "required": cancel_req, "tested": cancel_tested, "passed": cancel_passed,
@@ -765,7 +842,7 @@ class Driver:
                 click_leftover_count += 1
             if (mid_clk.get("imPhase") == "stopped" and st_clk.get("outcome") == "pasted"
                     and st_clk.get("currentInputSource") != DEBUG_IM_ID
-                    and actual_click.count(self.streams["mclick.aiff"]["final"]) == 1
+                    and actual_click == expected_document(self.streams["mclick.aiff"]["final"], st_clk)
                     and not has_draft and lo_clk == 0):
                 click_passed += 1
         click_stats = {
@@ -812,8 +889,8 @@ class Driver:
                 key_leftover_count += 1
             if (mid_k.get("imPhase") == "stopped" and st_k.get("outcome") == "pasted"
                     and st_k.get("currentInputSource") != DEBUG_IM_ID
-                    and actual_key.count(self.streams["mkey.aiff"]["final"]) == 1
-                    and actual_key.lower().count("x") >= 1 and not has_draft and lo_k == 0):
+                    and actual_key == expected_document("x " + self.streams["mkey.aiff"]["final"], st_k)
+                    and not has_draft and lo_k == 0):
                 key_passed += 1
         key_stats = {
             "required": key_req, "tested": key_tested, "passed": key_passed,
@@ -856,24 +933,26 @@ class Driver:
                 focus_passed += 1
         sh("osascript", "-e", f'tell application "{activate_name}" to activate', check=False); time.sleep(0.35)
         actual_focus = read_text_fn()
-        focus_nothing_left = (actual_focus.strip() == focus_seed)
+        focus_nothing_left = (actual_focus == focus_seed)
         focus_stats = {
             "required": focus_req, "tested": focus_tested, "passed": focus_passed,
             "not_tested": focus_not_tested, "attempts": focus_attempts,
             "cap_hit": focus_tested < focus_req,
         }
 
+        capsule = self.capsule_clicks(read_text_fn, reset_doc_fn, rect)
+
         # 6. One-Undo (Cmd+Z once after a clean live take)
         reset_doc_fn()
-        self.do_take("mundo.aiff", "hold", True, hold_ms=1020)
+        undo_status = self.do_take("mundo.aiff", "hold", True, hold_ms=1020)
         self.wait_putback()
         before_undo = read_text_fn()
         sh("osascript", "-e", f'tell application "{activate_name}" to activate', check=False); time.sleep(0.25)
         sh(self.vmtools, "cmd-key", "6")  # Cmd+Z
         time.sleep(0.45)
         after_undo = read_text_fn()
-        undo_landed = (before_undo.count(self.streams["mundo.aiff"]["final"]) == 1)
-        one_undo_removed = undo_landed and (self.streams["mundo.aiff"]["final"] not in after_undo)
+        undo_landed = (before_undo == expected_document(self.streams["mundo.aiff"]["final"], undo_status))
+        one_undo_removed = undo_landed and not after_undo.strip()
 
         summary = {
             "surface": surface_name,
@@ -882,14 +961,14 @@ class Driver:
             "im_attached_n": attached_20,
             "im_acked": f"{acked_20}/20",
             "im_acked_n": acked_20,
-            "screen_diff_ok": f"{screen_changed_20}/20",
-            "screen_diff_n": screen_changed_20,
-            "min_diff_px": min_diff_px if min_diff_px != 999999 else -1,
+            "live_at_caret": f"{screen_changed_20}/20",
+            "live_at_caret_n": screen_changed_20,
+            "min_paint_columns": min_paint_columns if min_paint_columns != 999999 else -1,
             "preview_shown_during_takes": preview_shown_20,
             "attach_bounces_total": bounces_total,
-            "leftover_count": leftover_total + click_leftover_count + key_leftover_count,
+            "leftover_count": leftover_total,
             "counts_20": counts_20,
-            "counts_all_one": counts_all_one,
+            "whole_document": whole_document,
             "actual_len": len(actual_20),
             "expected_len": expected_joined_len,
             "no_double_space": no_double_space,
@@ -910,6 +989,7 @@ class Driver:
             "focus_steals": focus_stats,
             "focus_steals_ok": f"{focus_passed}/{focus_req}",
             "focus_nothing_left": focus_nothing_left,
+            "capsule": capsule,
             "one_undo_removed": one_undo_removed,
             "misses": misses,
         }
@@ -976,7 +1056,7 @@ class Driver:
             has_draft = ("Click draft" in txt) or ("Click recovery" in txt and txt.count(click_final) == 0)
             if lo > 0 or has_draft:
                 same_leftover += 1
-            if mid.get("imPhase") == "stopped" and end.get("outcome") == "pasted" and txt.count(click_final) == 1 and not has_draft and lo == 0:
+            if mid.get("imPhase") == "stopped" and end.get("outcome") == "pasted" and txt == expected_document(click_final, end) and not has_draft and lo == 0:
                 same_passed += 1
 
         # 2. Mid-take clicks in ANOTHER field (same app; Find box in Google Docs / VS Code)
@@ -1016,8 +1096,8 @@ class Driver:
             if not doc_clean:
                 other_leftover += 1
             outcome = end.get("outcome", "")
-            pasted_once_other = (outcome == "pasted" and other_txt.count(click_final) == 1)
-            refused_clean = (outcome.startswith("refused.") and other_txt.strip() == "")
+            pasted_once_other = (outcome == "pasted" and other_txt == expected_document(click_final, end))
+            refused_clean = (outcome == "refused.focusChanged" and other_txt.strip() == "")
             if pasted_once_other:
                 other_pasted += 1
             elif refused_clean:
@@ -1058,7 +1138,7 @@ class Driver:
             has_draft = ("Key draft" in txt) or ("Key recovery" in txt and txt.count(key_final) == 0)
             if lo > 0 or has_draft:
                 key_leftover += 1
-            if mid.get("imPhase") == "stopped" and end.get("outcome") == "pasted" and txt.count(key_final) == 1 and txt.lower().count("x") >= 1 and not has_draft and lo == 0:
+            if mid.get("imPhase") == "stopped" and end.get("outcome") == "pasted" and txt == expected_document("x " + key_final, end) and not has_draft and lo == 0:
                 key_passed += 1
 
         same_stats = {"required": rounds, "tested": same_tested, "passed": same_passed, "not_tested": same_not_tested, "attempts": same_attempts, "cap_hit": same_tested < rounds}
@@ -1171,10 +1251,11 @@ class Driver:
             "selection_kept_on_cancel": (after_cancel_sel.strip() == "Selected keep me."),
             "im_attached_finish": st_sel.get("imAttached"),
             "preview_shown_finish": st_sel.get("recordingPreviewSamples", 0) > 0,
-            "finish_pasted": (st_sel.get("outcome") == "pasted" and self.streams["mbackup.aiff"]["final"] in after_finish_sel),
+            "finish_pasted": (st_sel.get("outcome") == "pasted" and after_finish_sel == expected_document(self.streams["mbackup.aiff"]["final"], st_sel)),
             "pass": (not mid_sel.get("imAttached") and mid_sel.get("recordingPreviewSamples", 0) > 0
                      and after_cancel_sel.strip() == "Selected keep me."
-                     and not st_sel.get("imAttached") and st_sel.get("outcome") == "pasted"),
+                     and not st_sel.get("imAttached") and st_sel.get("outcome") == "pasted"
+                     and after_finish_sel == expected_document(self.streams["mbackup.aiff"]["final"], st_sel)),
         }
 
         # 5. Japanese composition open at key-down (never switched, backup preview, Refusal 6)
@@ -1218,12 +1299,12 @@ class Driver:
             "im_attached": st_noim.get("imAttached"),
             "preview_shown": st_noim.get("recordingPreviewSamples", 0) > 0,
             "outcome": st_noim.get("outcome"),
-            "pasted_once": (noim_text.count(self.streams["mbackup.aiff"]["final"]) == 1),
+            "pasted_once": (noim_text == expected_document(self.streams["mbackup.aiff"]["final"], st_noim)),
             "clip_ok": (sh(self.vmtools, "get-clip").stdout.strip() == m),
             "pass": (not st_noim.get("imEnabled") and not st_noim.get("imAttached")
                      and st_noim.get("recordingPreviewSamples", 0) > 0
                      and st_noim.get("outcome") == "pasted"
-                     and noim_text.count(self.streams["mbackup.aiff"]["final"]) == 1
+                     and noim_text == expected_document(self.streams["mbackup.aiff"]["final"], st_noim)
                      and sh(self.vmtools, "get-clip").stdout.strip() == m),
         }
 
@@ -1256,7 +1337,7 @@ def main():
         parser.error(f"Unknown surface(s): {', '.join(unknown)}. Allowed: {', '.join(all_surfaces)}")
 
     work_dir = tempfile.mkdtemp(prefix="pf13-mac-m1-")
-    pflow_proc, http_proc = None, None
+    http_proc = None
     try:
         swift_src = os.path.join(work_dir, "vmtools.swift")
         vmtools = os.path.join(work_dir, "vmtools")
@@ -1315,7 +1396,7 @@ def main():
                 open_cmd += ["--env", f"{k}={env[k]}"]
             sh(*open_cmd)
         else:
-            pflow_proc = subprocess.Popen([args.app_bin], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            sys.exit("A Debug .app is required for Aqua launch")
         for _ in range(50):
             if os.path.exists(driver.status_file) and os.path.getsize(driver.status_file) > 0:
                 st0 = driver.read_status()
@@ -1340,6 +1421,8 @@ def main():
         vsc_dir = os.path.join(work_dir, "vsc-data")
         chr_dir = os.path.join(work_dir, "chr-data")
 
+        docs_copy_newline = set()
+
         def read_via_copy(app_name, slow=False):
             saved = sh(vmtools, "get-clip").stdout
             sh(vmtools, "set-clip", "")
@@ -1348,6 +1431,10 @@ def main():
             sh(vmtools, "cmd-key", "8"); time.sleep(0.45 if slow else 0.25)
             out = sh(vmtools, "get-clip").stdout
             sh(vmtools, "set-clip", saved)
+            # Docs includes the final paragraph terminator even for a one-character
+            # document. Remove exactly that transport newline only after calibration.
+            if slow and app_name in docs_copy_newline and out.endswith("\n"):
+                return out[:-1]
             return out
 
         def clear_via_select_delete(app_name, slow=False):
@@ -1433,7 +1520,9 @@ def main():
                 time.sleep(0.35)
                 probe = read_via_copy(app_name, slow=True)
                 clear_via_select_delete(app_name, slow=True)
-                if "x" in probe.lower():
+                if probe == "x\n":
+                    docs_copy_newline.add(app_name)
+                if probe in ("x", "x\n"):
                     return True
             return False
 
@@ -1443,7 +1532,7 @@ def main():
                 return False
             sh("pkill", "-9", "-x", "Safari", check=False); time.sleep(0.4)
             subprocess.run(["open", "-a", "Safari", u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(7.0)
+            time.sleep(14.0)
             sh("osascript", "-e", 'tell application "Safari" to activate'); time.sleep(0.8)
             return gdoc_verify_editable("Safari", "com.apple.Safari")
 
@@ -1701,7 +1790,12 @@ def main():
 
         backups = None
         if not args.skip_backups:
-            backups = driver.run_m1_backup_cases(args.port)
+            enabled_before = driver.read_status().get("imEnabled")
+            try:
+                backups = driver.run_m1_backup_cases(args.port)
+            finally:
+                if enabled_before:
+                    sh(vmtools, "enable-im", DEBUG_IM_ID)
 
         gdoc_path = os.path.expanduser("~/gdoc-url.txt")
         gdoc_status = "PRESENT" if os.path.exists(gdoc_path) else "NOT RUN (~/gdoc-url.txt absent)"
@@ -1712,10 +1806,10 @@ def main():
             and r["takes_pasted"] == "20/20"
             and r["im_attached_n"] >= 19
             and r["im_acked_n"] >= 19
-            and r["screen_diff_n"] >= 19
+            and r["live_at_caret_n"] >= 19
             and r["preview_shown_during_takes"] <= 1
-            and r["leftover_count"] == 0
-            and r["counts_all_one"]
+            and r["leftover_count"] == r["click_leftover_count"] == r["key_leftover_count"] == 0
+            and r["whole_document"]
             and r["no_double_space"]
             and r["clipboard_restored"]
             and r["keyboard_restored_under_500ms"] == "20/20"
@@ -1730,6 +1824,7 @@ def main():
             and r["focus_steals"]["tested"] == r["focus_steals"]["required"]
             and r["focus_steals"]["passed"] == r["focus_steals"]["required"]
             and r["focus_nothing_left"]
+            and all(v["ok"] for v in r["capsule"].values())
             for r in results
         )
         backups_ok = True if backups is None else all(v["pass"] for v in backups.values())
@@ -1737,8 +1832,6 @@ def main():
         if not (all_surfaces_ok and backups_ok):
             sys.exit(1)
     finally:
-        if pflow_proc:
-            pflow_proc.terminate()
         if http_proc:
             http_proc.terminate()
         sh("pkill", "-9", "-x", "pFlow", check=False)

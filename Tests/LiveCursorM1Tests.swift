@@ -60,6 +60,45 @@ private struct StateTableFile: Decodable {
 @MainActor
 struct LiveCursorM1Tests {
 
+    @Test func passiveGuardUsesPreviewAndLossClears() async {
+        let watch = PersonInput(isTrusted: { true })
+        var launches = 0
+        watch.healthForTesting = { true }
+        watch.launcherForTesting = { launches += 1; $0.markRunningForTesting(active: launches > 1) }
+        let link = InputMethodLink()
+        link.hooks.guardActive = { watch.guardsLiveWords }
+        link.hooks.isEnabled = { true }
+        link.hooks.currentSourceID = { "com.apple.keylayout.ABC" }
+        link.hooks.selectOurSource = { true }
+        link.hooks.restoreKeyboard = { _ in true }
+        link.hooks.saveRestoreSource = { _ in }
+        link.hooks.clearRestoreSource = {}
+        link.hooks.launchHelper = {}
+        var marks = 0, clears = 0
+        link.sendOverride = { message in
+            if message.kind == .mark { marks += 1 }
+            if message.kind == .clear { clears += 1 }
+            return true
+        }
+        watch.start()
+        #expect(watch.watching && !watch.guardsLiveWords)
+        #expect(link.beginTake(takeID: "1", liveEnabled: true, allowed: true, targetBundleID: "test"))
+        link.updateText("draft")
+        #expect(marks == 0)
+        link.endTake(clearMarked: true)
+        watch.start()
+        #expect(!link.beginTake(takeID: "2", liveEnabled: true, allowed: true, targetBundleID: "test"))
+        link.receive(.init(.attached, take: "2", bundle: "test"))
+        link.updateText("draft")
+        #expect(marks == 1)
+        watch.stop()
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(clears == 1)
+        link.updateText("later")
+        #expect(marks == 1)
+        link.endTake(clearMarked: true)
+    }
+
     // MARK: 1. Portable L3-L6 state machine table (shared/live-cursor/state-table.json)
 
     @Test func sharedStateTablePassesEveryRow() throws {
@@ -74,7 +113,44 @@ struct LiveCursorM1Tests {
         #expect(table.constants.all.maxBytes == LiveCursorState.maxBytes)
         #expect(table.constants.mac.attachTimeoutMs == LiveCursorState.attachTimeoutMs)
         #expect(table.constants.mac.maxAttachBounces == LiveCursorState.maxAttachBounces)
-        #expect(table.cases.count >= 30)
+        let required = Set([
+            "live_off_ignores_updates_and_delivers",
+            "l2_disallowed_starts_in_backup_preview",
+            "happy_path_attach_mark_ack_clear_deliver",
+            "early_update_before_attach_marks_upon_attach",
+            "attach_timeout_1800ms_restores_and_falls_back_to_preview",
+            "release_before_any_mark_restores_without_clear_wait",
+            "release_while_waiting_attach_restores_and_delivers",
+            "clear_timeout_500ms_with_open_composition_refuses_composing",
+            "helper_dies_during_release_clear_wait_refuses_composing",
+            "ack_timeout_unconfirmed_waits_for_clear_and_refuses_if_clear_times_out",
+            "ack_timeout_confirmed_clear_before_release_delivers",
+            "ack_timeout_confirmed_during_release_clear_wait_delivers",
+            "ack_timeout_after_ack_is_ignored",
+            "user_key_or_click_mid_take_clears_stops_and_switches_to_preview",
+            "app_ended_composition_mid_take_clears_stops_and_switches_to_preview",
+            "focus_changed_mid_take_clears_stops_and_switches_to_preview",
+            "helper_died_after_mark_switches_to_preview_and_refuses_composing_on_release",
+            "helper_died_while_armed_before_mark_delivers_on_release",
+            "helper_died_attached_before_any_mark_delivers_on_release",
+            "size_limit_exceeded_clears_stops_and_switches_to_preview",
+            "cancel_while_showing_marked_clears_restores_cancels",
+            "cancel_while_waiting_attach_restores_and_cancels",
+            "cancel_after_stopped_only_cancels_take",
+            "stopped_is_sticky_against_late_attach_and_ack",
+            "events_during_release_clear_wait_are_ignored_until_clear_confirmed",
+            "cancel_during_release_clear_wait_clears_restores_cancels",
+            "oversize_update_before_attach_stops_on_attach",
+            "second_key_down_resets_previous_take_state",
+            "l5_tap_clear_leftover_reports_leftover_and_delivers",
+            "l5_tap_clear_unconfirmed_rechecks_at_release_and_delivers_when_cleared",
+            "l5_tap_clear_unconfirmed_rechecks_at_release_and_delivers_with_leftover_when_app_kept",
+            "l5_tap_clear_unconfirmed_rechecks_at_release_and_refuses_6_on_timeout",
+            "l5_tap_clear_unconfirmed_helper_dies_before_release_refuses_6",
+            "ordinary_release_app_kept_words_delivers_with_leftover",
+            "late_clear_leftover_before_release_records_leftover_and_delivers",
+        ])
+        #expect(required.isSubset(of: Set(table.cases.map(\.name))))
 
         for row in table.cases {
             var sm = LiveCursorState()
@@ -271,6 +347,7 @@ struct LiveCursorM1Tests {
             var sent: [InputMethodWire.Message] = []
             var selectOurCount = 0
 
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectSource = { id in currentSource = id; return true }
@@ -321,6 +398,7 @@ struct LiveCursorM1Tests {
             var fallbackTexts: [String] = []
             var sent: [InputMethodWire.Message] = []
 
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectSource = { id in currentSource = id; return true }
@@ -372,6 +450,7 @@ struct LiveCursorM1Tests {
             var sourceAtPaste: String?
             var pasteCount = 0
 
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
@@ -430,6 +509,7 @@ struct LiveCursorM1Tests {
             var currentSource = "com.apple.keylayout.US"
             var pasteCount = 0
 
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
@@ -486,6 +566,7 @@ struct LiveCursorM1Tests {
         var currentSource = "com.apple.keylayout.British"
         var restoreCalls = 0
 
+        link.hooks.guardActive = { true }
         link.hooks.isEnabled = { true }
         link.hooks.currentSourceID = { currentSource }
         link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
@@ -588,6 +669,7 @@ struct LiveCursorM1Tests {
             let link = InputMethodLink()
             var currentSource = "com.apple.keylayout.US"
             var pasteCount = 0
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
@@ -630,6 +712,7 @@ struct LiveCursorM1Tests {
             let link = InputMethodLink()
             var currentSource = "com.apple.keylayout.US"
             var pasteCount = 0
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
@@ -678,6 +761,7 @@ struct LiveCursorM1Tests {
             let link = InputMethodLink()
             var currentSource = "com.apple.keylayout.US"
             var fallbackTexts: [String] = []
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
@@ -719,6 +803,7 @@ struct LiveCursorM1Tests {
         do {
             let link = InputMethodLink()
             var currentSource = "com.apple.keylayout.US"
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
@@ -930,6 +1015,7 @@ struct LiveCursorM1Tests {
             var sentKinds: [InputMethodWire.Message.Kind] = []
             let clearSent = DispatchSemaphore(value: 0)
 
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
@@ -990,6 +1076,7 @@ struct LiveCursorM1Tests {
             let clearCalls = NSLock()
             var clearCount = 0
 
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
@@ -1081,6 +1168,7 @@ struct LiveCursorM1Tests {
             let link = InputMethodLink()
             var currentSource = "com.apple.keylayout.US"
             var pasteCount = 0
+            link.hooks.guardActive = { true }
             link.hooks.isEnabled = { true }
             link.hooks.currentSourceID = { currentSource }
             link.hooks.selectOurSource = { currentSource = InputMethodWire.sourceID; return true }
@@ -1169,6 +1257,26 @@ struct LiveCursorM1Tests {
     }
 
     // MARK: 16. Question A: HUD card hide must not leave a stale own-window rect in PersonInput cache
+
+    @Test func capsuleClickIsClassifiedAtMouseDownEvenIfPanelMoves() async throws {
+        let input = PersonInput(isTrusted: { true })
+        input.isLiveWordsShowing = { true }
+        let center = CGPoint(x: 315, y: 500)
+        input.setCachedOwnWindowRectsForTesting([CGRect(x: 280, y: 489, width: 70, height: 22)])
+        // By the time deferred input tracking runs, a drag has moved the panel away.
+        input.ownVisibleWindowRects = { [] }
+        var interruptions = 0
+        input.beforeUserInput = { _, _ in interruptions += 1 }
+        input.onUserInput = { _, _ in interruptions += 1 }
+        for button: CGMouseButton in [.left, .right] {
+            let kind: CGEventType = button == .left ? .leftMouseDown : .rightMouseDown
+            let event = try #require(CGEvent(mouseEventSource: nil, mouseType: kind,
+                                             mouseCursorPosition: center, mouseButton: button))
+            input.handleTapEvent(kind, event)
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(interruptions == 0)
+    }
 
     @Test func hiddenHudCardSpotDoesNotStayStaleInOwnWindowCache() async throws {
         guard let primaryHeight = (NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main)?.frame.height else {

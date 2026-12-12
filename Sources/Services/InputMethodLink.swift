@@ -133,6 +133,7 @@ final class InputMethodLink: LiveCursorProviding {
 
     /// Overridable hooks for deterministic unit tests without live TIS/sockets.
     struct Hooks {
+        var guardActive: () -> Bool = { PersonInput.shared.guardsLiveWords }
         var isEnabled: () -> Bool = { InputMethodInstall.enabled }
         var currentSourceID: () -> String? = { KeyboardRestore.currentSourceID() }
         var selectOurSource: () -> Bool = { KeyboardRestore.select(InputMethodWire.sourceID) }
@@ -225,6 +226,7 @@ final class InputMethodLink: LiveCursorProviding {
     private var sourceSelected = false
     private var beginSent = false
 
+    private var guardTask: Task<Void, Never>?
     private var attachTask: Task<Void, Never>?
     private var ackTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
@@ -268,7 +270,15 @@ final class InputMethodLink: LiveCursorProviding {
             tapState.clearSem = nil
         }
 
-        let effectiveAllowed = allowed && targetBundleID != nil && hooks.isEnabled()
+        let effectiveAllowed = allowed && targetBundleID != nil && hooks.isEnabled() && hooks.guardActive()
+        if liveEnabled && effectiveAllowed {
+            guardTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+                    guard let self, self.takeID == takeID, self.checkGuard() else { return }
+                }
+            }
+        }
         if liveEnabled && !effectiveAllowed {
             ReasonLog.noteLine("live-cursor: disallowed allowed=\(allowed) hasBundle=\(targetBundleID != nil) enabled=\(hooks.isEnabled())")
         }
@@ -618,7 +628,16 @@ final class InputMethodLink: LiveCursorProviding {
         }
     }
 
+    private func checkGuard() -> Bool {
+        guard hooks.guardActive() else {
+            userInputObserved(kind: "guardLost", keyCode: nil, activationKey: .rightCommand)
+            return false
+        }
+        return true
+    }
+
     private func sendMark() {
+        guard checkGuard() else { return }
         guard let activeTake = takeID else { return }
         // Atomic check against tap clear claim: once clear is requested, never send another mark.
         guard tapLock.withLock({ tapState.clearedTakeID != activeTake }) else {
@@ -787,6 +806,7 @@ final class InputMethodLink: LiveCursorProviding {
     }
 
     private func cleanupTakeTimers() {
+        guardTask?.cancel()
         attachTask?.cancel()
         attachTask = nil
         ackTask?.cancel()

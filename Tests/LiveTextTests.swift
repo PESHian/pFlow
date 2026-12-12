@@ -63,16 +63,17 @@ struct LiveTextTests {
 
     // MARK: Setting
 
-    @Test func liveTextDefaultsToOffAndKeepsOtherSettings() throws {
+    @Test func liveTextDefaultsToShowAndKeepsOtherSettings() throws {
         let scratch = ScratchDefaults("pflow.livetext.tests")
         defer { withExtendedLifetime(scratch) {} }
         let name = scratch.name
         let defaults = scratch.defaults
+        #expect(LiveTextMode.saved(in: defaults) == .showWords)
         // An existing install: other choices saved, no Live text key yet.
         defaults.set("whisper", forKey: TranscriptionEngine.defaultsKey)
         defaults.set(false, forKey: "soundsEnabled")
         defaults.set("de-DE", forKey: "dictationLanguage")
-        #expect(LiveTextMode.saved(in: defaults) == .off)
+        #expect(LiveTextMode.saved(in: defaults) == .showWords)
         for unknown in ["", "inline", "Preview", "on", "1"] {
             defaults.set(unknown, forKey: LiveTextMode.defaultsKey)
             #expect(LiveTextMode.saved(in: defaults) == .off, "\(unknown)")
@@ -91,6 +92,8 @@ struct LiveTextTests {
         let retiredScratch = ScratchDefaults("pflow-live-text-retired-preview")
         defer { withExtendedLifetime(retiredScratch) {} }
         let retired = retiredScratch.defaults
+        retired.set("show", forKey: LiveTextMode.defaultsKey)
+        #expect(LiveTextMode.saved(in: retired) == .showWords)
         retired.set("preview", forKey: LiveTextMode.defaultsKey)
         #expect(LiveTextMode.saved(in: retired) == .showWords, "saved preview loads as Show")
         retired.set("type", forKey: LiveTextMode.defaultsKey)
@@ -515,6 +518,47 @@ struct LiveTextTests {
     /// never AppKit's moves on a resize (the owner's capsule was saved over his
     /// text that way). A spot off every screen goes back to bottom center; a spot
     /// saved by an older pFlow is not used.
+    @Test func capsuleContextMenuCanRestoreHome() throws {
+        let scratch = ScratchDefaults("pflow.hud.menu")
+        let model = HUDModel()
+        model.phase = .templateOn
+        let panel = HUDPanel(model: model, defaults: scratch.defaults)
+        panel.reposition()
+        let home = panel.frame
+        scratch.defaults.set(home.minX + 30, forKey: HUDPanel.spotX)
+        scratch.defaults.set(home.minY + 50, forKey: HUDPanel.spotY)
+        panel.reposition()
+        let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        let menu = try #require(panel.contentView?.menu(for: event))
+        #expect(menu.items.map(\.title) == ["Settings", "History", "Center at bottom"])
+        model.phase = .listening
+        #expect(panel.contentView?.menu(for: event) == nil)
+        model.phase = .templateOn
+        menu.performActionForItem(at: 2)
+        #expect(panel.frame == home)
+        #expect(scratch.defaults.object(forKey: HUDPanel.spotX) == nil)
+        #expect(scratch.defaults.object(forKey: HUDPanel.spotY) == nil)
+    }
+
+    @Test func tinyDragAndPartlyOffscreenSpotDoNotMoveCapsuleHome() throws {
+        let scratch = ScratchDefaults("pflow.hud.drag")
+        let panel = HUDPanel(model: HUDModel(), defaults: scratch.defaults)
+        panel.reposition()
+        let home = panel.frame
+        let visible = try #require(panel.screen).visibleFrame
+        panel.personBeganDrag()
+        panel.setFrameOrigin(NSPoint(x: home.minX + 2, y: home.minY + 3))
+        panel.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        #expect(scratch.defaults.object(forKey: HUDPanel.spotX) == nil)
+        panel.reposition()
+        #expect(panel.frame == home)
+        scratch.defaults.set(visible.maxX - 3, forKey: HUDPanel.spotX)
+        scratch.defaults.set(visible.midY, forKey: HUDPanel.spotY)
+        panel.reposition()
+        #expect(panel.frame == home)
+    }
+
     @Test func onlyThePersonsDragSavesTheCapsuleSpot() throws {
         let scratch = ScratchDefaults("pflow.hud.tests")
         let defaults = scratch.defaults
