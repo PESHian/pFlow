@@ -8,6 +8,8 @@
 #include <bcrypt.h>
 #endif
 
+static constexpr wchar_t RemovalKey[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\pFlowTextService";
+
 typedef HRESULT (STDAPICALLTYPE *DllRegFn)();
 
 static bool IsSidMatchWellKnown(PSID sid, WELL_KNOWN_SID_TYPE kind) {
@@ -229,6 +231,20 @@ static bool WriteLockedFile(const std::wstring& path, const uint8_t* bytes, size
     return true;
 }
 
+static bool AddRemovalEntry(const std::wstring& helper) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, RemovalKey, 0, nullptr, 0, KEY_WRITE | KEY_WOW64_64KEY,
+                        nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
+    auto write = [key](const wchar_t* name, const std::wstring& value) {
+        return RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+                              (DWORD)((value.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+    };
+    bool ok = write(L"UninstallString", L"\"" + helper + L"\" --unregister") &&
+              write(L"DisplayName", L"pFlow Live Words");
+    RegCloseKey(key);
+    return ok;
+}
+
 static int DoInstall() {
     std::wstring pfDir;
     if (!ReadHklmProgramFiles(pfDir) || !VerifyProgramFilesChain(pfDir)) return 10;
@@ -251,6 +267,7 @@ static int DoInstall() {
     if (!EnsureTrustedAdminDir(verDir)) return 14;
     if (!WriteLockedFile(targetHelper, uninstBytes, uninstLen)) return 15;
     if (!WriteLockedFile(targetDll, dllBytes, dllLen)) return 16;
+    if (!AddRemovalEntry(targetHelper)) return 17;
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HRESULT hr = InvokeDllEntry(targetDll, "DllRegisterServer");
@@ -323,8 +340,12 @@ static int DoUnregister() {
         RegCloseKey(hk);
     }
 
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, clsidKey.c_str());
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, tipKey.c_str());
+    for (auto path : {clsidKey.c_str(), tipKey.c_str(), static_cast<const wchar_t*>(RemovalKey)}) {
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, path);
+        auto result = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ | KEY_WOW64_64KEY, &hk);
+        if (result == ERROR_SUCCESS) RegCloseKey(hk);
+        if (result != ERROR_FILE_NOT_FOUND) return 22;
+    }
 
     if (GetFileAttributesW(tsRoot.c_str()) != INVALID_FILE_ATTRIBUTES)
         DeleteTrustedTree(tsRoot, true);

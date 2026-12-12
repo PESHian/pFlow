@@ -70,11 +70,11 @@ internal static class Uninstaller
                     try { folder.Delete(true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { later.Add(folder.FullName); }
                 }
             if (later.Count > 0) RemoveAfterExit(later);
-            const string stayedNote = "Live words at the cursor stayed registered without administrator permission; it does nothing without pFlow, and installing pFlow and uninstalling again with administrator permission will remove it.";
-            string done = textServiceRemoved ? UninstallEntry.Done : UninstallEntry.Done + "\n\n" + stayedNote;
+            const string stayedNote = "To finish removing pFlow, uninstall “pFlow Live Words” in Windows Settings > Apps > Installed apps.";
+            string done = textServiceRemoved ? UninstallEntry.Done : stayedNote;
             if (!quiet) MessageBox.Show(done, Title, MessageBoxButton.OK, MessageBoxImage.Information);
             else if (!textServiceRemoved) Console.Error.WriteLine(stayedNote);
-            return 0;
+            return textServiceRemoved ? 0 : 1;
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
             string message = "pFlow could not be removed completely: " + PrivateLog.Scrub(error.Message);
             if (!quiet) MessageBox.Show(message, Title, MessageBoxButton.OK, MessageBoxImage.Error); else Console.Error.WriteLine(message);

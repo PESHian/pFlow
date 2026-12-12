@@ -262,10 +262,10 @@ internal static class LiveCursorPipelineChecks
         // 9. Leftover flag: still delivers once and logs word-free `live: leftover=1`
         {
             var chan = new FakeLiveChannel { ClearLeftover = true };
-            using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { });
+            var logs = new List<string>();
+            using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { }, log: logs.Add);
             cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Stubborn words");
-            var logs = new List<string>();
             var lease = new ClipboardLease();
             ClipboardLease.NextReady = lease;
             var target = new InsertionTarget("") {
@@ -367,13 +367,15 @@ internal static class LiveCursorPipelineChecks
         // 14. L5 hook-clear with leftover delivers once; unconfirmed hook-clear + disconnect refuses composing (Refusal 6)
         {
             var chan = new FakeLiveChannel { ClearLeftover = true };
-            using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { });
+            var logs = new List<string>();
+            using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { }, log: logs.Add);
             cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Hook leftover words");
             cursor.OnPersonInputInHook(LiveCursorState.L5ClearHoldMs);
+            Check("hook leftover recorded before release", logs.Count(l => l == "live: leftover=1") == 1);
             var rel = await cursor.ClearBeforePasteAsync(CancellationToken.None);
             Check("L5 hook-clear leftover delivers once without second Clear",
-                !rel.RefuseComposing && rel.Leftover && chan.Events.Count(e => e.StartsWith("clear:10:")) == 1);
+                !rel.RefuseComposing && !rel.Leftover && logs.Count(l => l == "live: leftover=1") == 1 && chan.Events.Count(e => e.StartsWith("clear:10:")) == 1);
         }
         {
             var chan = new FakeLiveChannel { AutoAckClear = false };
@@ -388,14 +390,16 @@ internal static class LiveCursorPipelineChecks
         }
 
         // 15. Late clearLeftover after unconfirmed hook clear logs word-free leftover=1 once, never twice at release
-        {
+        foreach (bool terminated in new[] { true, false }) {
             var chan = new FakeLiveChannel { AutoAckClear = false };
             var logs = new List<string>();
             using var cursor = new LiveCursorSession(chan, () => { }, _ => { }, () => { }, clearTimeoutMs: 50, log: logs.Add);
             cursor.BeginTake(CleanFacts(), connectionId: 10, contextId: 1);
             cursor.ApplyUpdate("Late leftover words");
             cursor.OnPersonInputInHook(25);
-            chan.EmitAck(10, new TextServiceAck(chan.LastToken, chan.LastClearSeq, TextServiceAckFlags.Ok | TextServiceAckFlags.Cleared | TextServiceAckFlags.Leftover, 0));
+            var flags = TextServiceAckFlags.Ok | TextServiceAckFlags.Cleared | TextServiceAckFlags.Leftover;
+            if (terminated) chan.EmitTerminated(10, new TextServiceTerminated(chan.LastToken, chan.LastClearSeq, flags));
+            else chan.EmitAck(10, new TextServiceAck(chan.LastToken, chan.LastClearSeq, flags, 0));
             Check("late clearLeftover after unconfirmed hook clear immediately logs leftover=1 once",
                 logs.Count(l => l.Contains("live: leftover=1")) == 1);
 

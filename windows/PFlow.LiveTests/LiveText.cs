@@ -187,12 +187,12 @@ internal static partial class Program
                 Check("Live text offers the two choices as visible tiles, no drop-down", tiles.Select(x => (string)x.Tag).SequenceEqual(new[] { LiveTextModes.Off, LiveTextModes.Show })
                     && tiles.All(x => x.IsVisible) && !Descendants<System.Windows.Controls.ComboBox>(window).Any(x => System.Windows.Automation.AutomationProperties.GetName(x) == "Live text"));
                 if (theme == "light" && width > 500) {
-                    Check("Live text starts Off", tiles.Single(x => x.IsChecked == true).Tag as string == LiveTextModes.Off);
+                    Check("Live text starts on", tiles.Single(x => x.IsChecked == true).Tag as string == LiveTextModes.Show);
                     tiles[1].IsChecked = true; await Task.Delay(50); window.UpdateLayout();
                     Check("Show words while I talk is saved", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Show);
-                    Check("Settings explains typing into the app", Descendants<System.Windows.Controls.TextBlock>(window).Any(x => x.Text.StartsWith("Types your words into the app as you talk")));
+                    Check("Settings explains typing into the app", Descendants<System.Windows.Controls.TextBlock>(window).Any(x => x.Text.StartsWith("Shows your words at the cursor")));
                 }
-                Descendants<System.Windows.Controls.TextBlock>(window).First(x => x.Text.StartsWith("Types your words into the app") || x.Text.StartsWith("Words appear in your app")).BringIntoView();
+                Descendants<System.Windows.Controls.TextBlock>(window).First(x => x.Text.StartsWith("Shows your words at the cursor") || x.Text.StartsWith("Words appear in your app")).BringIntoView();
                 await Task.Delay(150); window.UpdateLayout();
                 // The tiles keep whole words at the narrow width too: the owner saw a cut-off segmented control on the Mac.
                 Check($"{theme} {width:F0} Live text tiles show their whole labels", tiles.All(x => Descendants<System.Windows.Controls.TextBlock>(x).All(t => t.ActualWidth <= x.ActualWidth)));

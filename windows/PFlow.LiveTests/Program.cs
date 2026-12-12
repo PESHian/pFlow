@@ -522,18 +522,19 @@ internal static partial class Program
                 capsule.Left = oldLeft; capsule.Top = oldTop;
 
                 for (int i = 0; i < 2; i++) {
-                    string label = i == 0 ? "Start recording" : "Stop recording";
+                    string label = i == 0 ? "Start recording" : "Recording";
                     var record = AutomationElement.FromHandle(capsule.Handle).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, label));
                     Check("capsule exposes " + label, record != null);
                     var rectangle = record!.Current.BoundingRectangle;
                     Check("point to physical capsule control", SetPhysicalCursorPos((int)(rectangle.X + rectangle.Width / 2), (int)(rectangle.Y + rectangle.Height / 2)));
                     Native.Send(new Native.Input { Type = 0, Data = new() { Mouse = new() { Flags = 2 } } }, new Native.Input { Type = 0, Data = new() { Mouse = new() { Flags = 4 } } });
                     await Task.Delay(150);
-                    Check("real capsule mouse click routes start or stop", clicks == i + 1);
+                    Check("only the idle click starts a take", clicks == 1 && capsule.IsVisible);
                     Check("capsule click keeps original foreground", Native.GetForegroundWindow() == foreground);
                     Check("capsule click keeps original text field", AutomationElement.FocusedElement.GetRuntimeId().SequenceEqual(focused));
                 }
             } finally { SetPhysicalCursorPos(cursor.X, cursor.Y); }
+            capsule.Set(PFlow.Core.Phase.Idle);
             Check("idle capsule hides after stop", !capsule.IsVisible);
             await CheckCapsuleVisuals(capsule);
         } finally { capsule?.Close(); window.Close(); Directory.Delete(directory, true); }

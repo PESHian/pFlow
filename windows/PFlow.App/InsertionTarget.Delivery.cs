@@ -74,7 +74,6 @@ internal sealed partial class InsertionTarget
         bool ownCompositionCleared = false;
         if (liveClear != null) {
             var cleared = await liveClear(cancel);
-            if (cleared.Leftover) Log("live: leftover=1");
             forceComposing = cleared.RefuseComposing;
             ownCompositionCleared = cleared.Cleared && !forceComposing;
         }

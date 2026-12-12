@@ -177,8 +177,7 @@ internal sealed partial class Program : Application
     void ToggleRecording()
     {
         if (!store.Preferences.Enabled) { Notify("Turn on Dictation enabled in the tray menu first."); return; }
-        if (recorder != null) OnTrigger(TriggerAction.Stop);
-        else if (!operations.Busy) { triggerSource = "recording control"; try { OnTrigger(TriggerAction.Continuous); } finally { triggerSource = "key"; } }
+        if (recorder == null && !operations.Busy) { triggerSource = "recording control"; try { OnTrigger(TriggerAction.Continuous); } finally { triggerSource = "key"; } }
     }
     void Set(Phase value, string? detail = null)
     {
@@ -219,6 +218,7 @@ internal sealed partial class Program : Application
     void EndLive()
     {
         var ending = live; live = null; transcript.Cancel(); previewBackupActive = false; preview.Clear();
+        spacingWatch?.Disarm();
         var endingCursor = Interlocked.Exchange(ref liveCursor, null);
         if (endingCursor != null) { endingCursor.CancelTake(); endingCursor.Dispose(); }
         if (ending != null) _ = ending.Stop();
@@ -301,7 +301,7 @@ internal sealed partial class Program : Application
                     HasSelection: focusReport?.HasSelection ?? false,
                     OtherComposing: focusReport?.OtherComposing ?? false,
                     ReadOnly: focusReport?.ReadOnly ?? false,
-                    StartChecksPassed: startOk,
+                    StartChecksPassed: startOk && focusHit != null && spacingWatch?.Arm() == true,
                     ImeComposing: imeComp);
                 previewBackupActive = false;
                 var takeTarget = target;

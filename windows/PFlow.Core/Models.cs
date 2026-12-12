@@ -86,7 +86,7 @@ public sealed class Preferences
     // speechModel (0.1.25's speech model choice) is gone. A saved file
     // that still has it is read without it and loses it at the next save (SpeechModels.RetiredFiles).
     /// Live text choice, read once when a take starts. Same saved values as the Mac app.
-    public string LiveTextMode { get; set; } = LiveTextModes.Off;
+    public string LiveTextMode { get; set; } = LiveTextModes.Show;
     /// W5: Settings > Troubleshooting log, off until the person turns it on. A settings file saved before 0.1.29
     /// has no such field and reads as off (TroubleshootingLog).
     public bool TroubleshootingLog { get; set; }

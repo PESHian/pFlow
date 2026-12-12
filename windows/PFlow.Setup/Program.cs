@@ -128,7 +128,7 @@ internal static class Program
         return allowTrustedInstaller && sid.Equals(new SecurityIdentifier(TrustedInstallerSid));
     }
 
-    static bool VerifyDirectoryChain(string dir, bool allowTrustedInstaller)
+    static bool VerifyDirectoryChain(string dir)
     {
         if (!TextServiceInstallPolicy.IsValidProgramFilesPath(dir) || !Directory.Exists(dir)) return false;
         int pos = 3;
@@ -137,7 +137,7 @@ internal static class Program
             string part = next < 0 ? dir : dir[..next];
             if (File.GetAttributes(part).HasFlag(FileAttributes.ReparsePoint)) return false;
             var acl = new DirectoryInfo(part).GetAccessControl(AccessControlSections.Owner);
-            if (!IsTrustedOwner(acl.GetOwner(typeof(SecurityIdentifier)), allowTrustedInstaller || next > 0)) return false;
+            if (!IsTrustedOwner(acl.GetOwner(typeof(SecurityIdentifier)), allowTrustedInstaller: true)) return false;
             if (next < 0) break;
             pos = next + 1;
         }
@@ -152,7 +152,7 @@ internal static class Program
             string? value = cv?.GetValue("ProgramFilesDir") as string;
             if (!TextServiceInstallPolicy.IsValidProgramFilesPath(value)) return null;
             string clean = value!.Trim().TrimEnd('\\');
-            return VerifyDirectoryChain(clean, allowTrustedInstaller: true) ? clean : null;
+            return VerifyDirectoryChain(clean) ? clean : null;
         } catch {
             return null;
         }
@@ -189,7 +189,9 @@ internal static class Program
                 string? regPath = inproc?.GetValue(null) as string;
                 string? regSha = clsid?.GetValue(TextServiceInstallPolicy.ShaValueName) as string;
                 uint regProto = clsid?.GetValue(TextServiceInstallPolicy.ProtocolVersionValueName) is int i && i >= 0 ? (uint)i : 0u;
-                needs = TextServiceInstallPolicy.NeedsRegistration(
+                using var removal = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\pFlowTextService");
+                needs = removal?.GetValue("UninstallString") as string != $"\"{helperPath}\" --unregister" ||
+                    TextServiceInstallPolicy.NeedsRegistration(
                     tip != null && !string.IsNullOrWhiteSpace(regPath),
                     regPath,
                     !string.IsNullOrWhiteSpace(regPath) && IsTrustedFile(regPath),

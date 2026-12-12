@@ -13,7 +13,38 @@ internal sealed class SpacingWatch : IDisposable
     IntPtr[] ownWindows = [];
     IntPtr keyboard, mouse;
     uint threadId;
-    volatile bool ended;
+    volatile bool ended, guarded;
+    const uint Renew = 0x8001, Timer = 0x113;
+    TaskCompletionSource<bool>? request;
+    internal Func<int, Native.HookProc, IntPtr> InstallHook = (id, callback) =>
+        Native.SetWindowsHookEx(id, callback, Native.GetModuleHandle(null), 0);
+
+    // Fresh handles prove both callbacks are installed and the message loop is responsive.
+    internal bool Arm()
+    {
+        if (ended || threadId == 0) return false;
+        var reply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref request, reply);
+        return PostThreadMessage(threadId, Renew, 0, 0) && reply.Task.Wait(100) && reply.Task.Result;
+    }
+
+    internal void Disarm() => guarded = false;
+
+    void Refresh(bool starting)
+    {
+        var nextKey = InstallHook(13, keyboardCallback);
+        var nextMouse = InstallHook(14, mouseCallback);
+        bool intact = keyboard != 0 && Native.UnhookWindowsHookEx(keyboard);
+        intact &= mouse != 0 && Native.UnhookWindowsHookEx(mouse);
+        keyboard = nextKey;
+        mouse = nextMouse;
+        bool readyNow = keyboard != 0 && mouse != 0;
+        if (starting) guarded = readyNow;
+        else if (guarded && (!readyNow || !intact)) {
+            guarded = false;
+            onBeforePersonInput?.Invoke();
+        }
+    }
 
     internal SpacingWatch(Action<uint, bool, bool, bool, char?> onKey, Action onClick, Func<Native.HookKey, bool>? activationKey = null, Action? onBeforePersonInput = null)
     {
@@ -47,13 +78,22 @@ internal sealed class SpacingWatch : IDisposable
     void Run()
     {
         threadId = GetCurrentThreadId();
-        keyboard = Native.SetWindowsHookEx(13, keyboardCallback, Native.GetModuleHandle(null), 0);
-        mouse = Native.SetWindowsHookEx(14, mouseCallback, Native.GetModuleHandle(null), 0);
-        ready.Set();
+        var timer = SetTimer(0, 0, 500, 0);
         try {
-            while (keyboard != IntPtr.Zero && mouse != IntPtr.Zero && GetMessage(out var message, IntPtr.Zero, 0, 0) > 0)
-                DispatchMessage(ref message);
+            Refresh(false);
+            ready.Set();
+            while (GetMessage(out var message, IntPtr.Zero, 0, 0) > 0) {
+                if (message.Id == Renew) {
+                    var reply = Interlocked.Exchange(ref request, null);
+                    Refresh(true);
+                    reply?.TrySetResult(guarded && timer != 0);
+                } else if (message.Id == Timer) {
+                    if (guarded) Refresh(false);
+                } else DispatchMessage(ref message);
+            }
         } finally {
+            if (guarded) onBeforePersonInput?.Invoke();
+            if (timer != 0) KillTimer(0, timer);
             if (keyboard != IntPtr.Zero) Native.UnhookWindowsHookEx(keyboard);
             if (mouse != IntPtr.Zero) Native.UnhookWindowsHookEx(mouse);
             keyboard = mouse = IntPtr.Zero;
@@ -128,6 +168,8 @@ internal sealed class SpacingWatch : IDisposable
 
     [StructLayout(LayoutKind.Sequential)] struct HookMouse { public int X, Y; public uint Data, Flags, Time; public nuint Extra; }
     [StructLayout(LayoutKind.Sequential)] struct Msg { public IntPtr Window; public uint Id; public IntPtr WParam, LParam; public uint Time; public int X, Y; }
+    [DllImport("user32.dll")] static extern nuint SetTimer(IntPtr window, nuint id, uint ms, IntPtr callback);
+    [DllImport("user32.dll")] static extern bool KillTimer(IntPtr window, nuint id);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern int GetMessage(out Msg message, IntPtr window, uint min, uint max);

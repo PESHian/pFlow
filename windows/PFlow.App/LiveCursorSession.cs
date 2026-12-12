@@ -419,8 +419,6 @@ internal sealed class LiveCursorSession : IDisposable
                 return;
             }
             if (hookClearWait != null) {
-                var waitActions = term.Leftover ? state.Handle(LiveCursorEvent.ClearLeftover()) : state.Handle(LiveCursorEvent.ClearConfirmed());
-                if (waitActions.Contains(LiveCursorAction.RecordLeftover)) RecordLeftoverLocked();
                 hookClearWait.Set();
                 return;
             }
@@ -491,7 +489,7 @@ internal sealed class LiveCursorSession : IDisposable
     bool TakeReleaseLeftoverLocked()
     {
         if (!tracker.LeftoverReported || leftoverLogged) return false;
-        leftoverLogged = true;
+        RecordLeftoverLocked();
         return true;
     }
 

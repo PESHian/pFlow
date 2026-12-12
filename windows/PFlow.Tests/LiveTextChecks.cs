@@ -74,20 +74,24 @@ internal static class LiveTextChecks
     static void Settings()
     {
         Check("Live text labels match contract", LiveTextModes.All.Select(x => x.ToString()).SequenceEqual(new[] { "Off", "Show words while I talk" }));
-        Check("Live text is Off for new users", new Preferences().LiveTextMode == LiveTextModes.Off);
+        Check("A missing value defaults to Show", new Preferences().LiveTextMode == LiveTextModes.Show);
         foreach (string? unknown in new[] { null, "", "Off", "Preview", "inline", "type ", "on" }) {
             var preferences = new Preferences { LiveTextMode = unknown! }; preferences.Validate();
             Check($"unknown Live text value '{unknown}' becomes Off", preferences.LiveTextMode == LiveTextModes.Off);
         }
         string directory = Path.Combine(Path.GetTempPath(), "pflow-live-text-fictional-" + Guid.NewGuid().ToString("N"));
         try {
-            Directory.CreateDirectory(directory);
+            var fresh = new StateStore(Path.Combine(directory, "fresh"));
+            Check("Live words on for fresh profile", fresh.Preferences.LiveTextMode == LiveTextModes.Show);
+            fresh.Preferences.LiveTextMode = LiveTextModes.Off;
+            fresh.SavePreferences();
+            Check("Explicit Off survives restart", new StateStore(fresh.DirectoryPath).Preferences.LiveTextMode == LiveTextModes.Off);
             string settings = Path.Combine(directory, "settings.json");
             // A copy of a settings file written before Live text existed; the original fixture is never touched.
             File.Copy(Path.Combine(AppContext.BaseDirectory, "settings-before-live-text.json"), settings);
             string original = File.ReadAllText(settings);
             var store = new StateStore(directory);
-            Check("settings from before Live text load as Off", store.Preferences.LiveTextMode == LiveTextModes.Off);
+            Check("settings from before Live text load as Show", store.Preferences.LiveTextMode == LiveTextModes.Show);
             Check("catalog upgrade keeps the original settings backup", File.ReadAllText(Path.Combine(directory, "settings-before-custom-templates.json")) == original);
             var before = JsonNode.Parse(original)!.AsObject();
             var loaded = JsonNode.Parse(JsonSerializer.Serialize(store.Preferences, StateStore.Json))!.AsObject();
@@ -95,7 +99,7 @@ internal static class LiveTextChecks
             var changed = before.Where(pair => pair.Key is not ("useAICleanup" or "templateCatalogVersion" or "templates") && !JsonNode.DeepEquals(pair.Value, loaded[pair.Key])).Select(pair => pair.Key).ToList();
             Check("every earlier setting survives unchanged " + string.Join(",", changed), changed.Count == 0);
             Check("the retired AI cleanup switch is dropped", before.ContainsKey("useAICleanup") && !loaded.ContainsKey("useAICleanup"));
-            Check("new fields keep Live text and logs off and the old listener on Whisper",
+            Check("new fields keep logs off and the old listener on Whisper",
                 loaded.Select(x => x.Key).Except(before.Select(x => x.Key)).SequenceEqual(new[] { "speechListener", "listenerNoticeSeen", "templateDownloadNoticeSeen", "liveTextMode", "troubleshootingLog" }) && loaded["troubleshootingLog"]!.GetValue<bool>() == false && loaded["speechListener"]!.GetValue<string>() == SpeechListeners.Whisper);
             store.Preferences.LiveTextMode = "preview"; store.SavePreferences();
             Check("a saved Preview in pFlow choice loads as Show words while I talk", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Show);

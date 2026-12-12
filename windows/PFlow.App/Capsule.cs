@@ -141,11 +141,11 @@ internal sealed class Capsule : Window
         // The Mac's sweep has no shadow; both waveform styles do.
         wave.Effect = wave.Processing ? null : wave.Shadow;
         wave.InvalidateVisual();
-        canToggle = !wave.Processing;
+        canToggle = !wave.Active && !wave.Processing;
         cancelItem.Visibility = TakeControls.CanCancel(phase) ? Visibility.Visible : Visibility.Collapsed;
         System.Windows.Automation.AutomationProperties.SetName(this, "pFlow " + phase);
         System.Windows.Automation.AutomationProperties.SetHelpText(this, detail ?? phase.ToString());
-        System.Windows.Automation.AutomationProperties.SetName(record, wave.Processing ? "Processing" : wave.Active ? "Stop recording" : "Start recording");
+        System.Windows.Automation.AutomationProperties.SetName(record, wave.Processing ? "Processing" : wave.Active ? "Recording" : "Start recording");
         if (wave.Active || wave.Processing) Reveal(); else HideControl();
     }
     protected override void OnClosed(EventArgs e) { CompositionTarget.Rendering -= Frame; rendering = false; base.OnClosed(e); }

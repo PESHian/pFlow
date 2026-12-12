@@ -68,7 +68,7 @@ internal static class TextServiceRegistration
             using var process = Process.Start(info);
             if (process == null) return false;
             process.WaitForExit(120000);
-            return process.HasExited && process.ExitCode == 0;
+            return process.HasExited && process.ExitCode == 0 && !HasRegistryKeys();
         } catch (System.ComponentModel.Win32Exception) {
             return false;
         } catch (Exception error) when (error is IOException or InvalidOperationException) {
