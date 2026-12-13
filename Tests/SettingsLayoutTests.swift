@@ -139,6 +139,24 @@ struct SettingsLayoutTests {
         }
     }
 
+    @Test func soundChoiceFitsWhenShownAndCollapsesWhenOff() throws {
+        for (look, name) in Self.looks {
+            var heights = [CGFloat]()
+            for on in [false, true] {
+                var model = Self.fixture()
+                model.sounds = .constant(on)
+                model.soundChoice = .constant("soft-chime")
+                let section = try #require(SettingsContent(model: model).sections.first { $0.name == "General" })
+                let result = try fit(ScrollView { section.view.padding(Theme.pageInset) },
+                                     width: MainWindowView.minimumSize.width, look: name, text: .large,
+                                     shot: "sounds-\(on ? "on" : "off")-\(look)")
+                #expect(!result.clipped)
+                heights.append(result.contentHeight)
+            }
+            #expect(heights[1] > heights[0])
+        }
+    }
+
     @Test func bothTroubleshootingStatesFitTheWindow() throws {
         var on = Self.fixture()
         on.troubleshootingLog = .constant(true)

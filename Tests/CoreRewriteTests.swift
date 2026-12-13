@@ -13,7 +13,7 @@ struct CoreRewriteTests {
 
     @Test func disabledSoundIsSilentAndChangingTheSettingAppliesToBothCuesImmediately() {
         var cues: [SystemSoundPlayer.Cue] = []
-        let player = SystemSoundPlayer(play: { cues.append($0) })
+        let player = SystemSoundPlayer { _, cue in cues.append(cue) }
         var enabled = false
         player.enabled = { enabled }
         player.playStart()

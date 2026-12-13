@@ -44,7 +44,10 @@ final class AppState {
         }
     }
     var recordingCuesOn: Bool {
-        didSet { savePreference(recordingCuesOn, "soundsEnabled") }
+        didSet {
+            savePreference(recordingCuesOn, "soundsEnabled")
+            if !recordingCuesOn { recordingSounds.silence() }
+        }
     }
 
     /// Settings → Troubleshooting log, off until turned on. Off deletes what was kept.
@@ -106,7 +109,7 @@ final class AppState {
     // Recording feedback has the same lifetime as the app.
     private let recordingCard = HUDController()
     func centerCapsule() { recordingCard.centerCapsule() }
-    private let recordingSounds = SystemSoundPlayer()
+    let recordingSounds = SystemSoundPlayer()
     private let inputDeviceEvents = DefaultInputObserver()
 
     // Input subscriptions stay alive between takes.

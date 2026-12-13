@@ -36,6 +36,9 @@ targets:
     platform: macOS
     sources:
       - path: Sources
+      - path: shared/sounds
+        excludes: [generate.py]
+        buildPhase: resources
       - path: shared/us-english/rules.json
         buildPhase: resources
       - path: THIRD-PARTY-LICENSES.txt

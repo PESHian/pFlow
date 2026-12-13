@@ -852,7 +852,7 @@ struct ConsistencySlice2aTests {
 
         let model = SettingsView.makeModel(app: app)
         var played: [SystemSoundPlayer.Cue] = []
-        let spyPlayer = SystemSoundPlayer { played.append($0) }
+        let spyPlayer = SystemSoundPlayer { _, cue in played.append(cue) }
         spyPlayer.enabled = { app.recordingSoundsEnabled }
 
         // Unticking the Settings "Play a sound when recording starts and ends" toggle silences the sound player.

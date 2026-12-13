@@ -78,6 +78,9 @@ struct SettingsView: View {
             showInDock: $app.dockIconOn,
             showInMenuBar: $app.menuIconOn,
             sounds: $app.recordingCuesOn,
+            soundChoice: Binding(get: { app.recordingSounds.selection }, set: { id in
+                if app.coordinator.state == .idle { app.recordingSounds.choose(id) }
+            }),
             copyDictation: $clipboard.copyDictation,
             cleanup: $app.transcriptCleanupOn,
             cleanupAvailable: app.cleanup.isAvailable,
@@ -126,6 +129,7 @@ struct SettingsPageModel {
     var showInDock: Binding<Bool>
     var showInMenuBar: Binding<Bool>
     var sounds: Binding<Bool>
+    var soundChoice: Binding<String> = .constant("classic")
     var copyDictation: Binding<Bool>
     var cleanup: Binding<Bool>
     var cleanupAvailable = true
@@ -319,6 +323,23 @@ struct SettingsContent: View {
                 }
                 Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                 SettingsToggleRow(setting: .sounds, isOn: model.sounds)
+                if model.sounds.wrappedValue {
+                    HStack {
+                        Text("Choose the sound").peshText(13, .medium)
+                        Spacer()
+                        Picker("Choose the sound", selection: model.soundChoice) {
+                            ForEach(SoundChoice.all) { choice in
+                                Text(choice.name).tag(choice.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                    }
+                    .disabled(!model.idle)
+                    .padding(.horizontal, Theme.rowInset)
+                    .padding(.bottom, Theme.rowGap)
+                }
                 Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                 SettingsToggleRow(setting: .clipboard, isOn: model.copyDictation)
                 Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
