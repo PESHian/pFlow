@@ -7,6 +7,7 @@ static class SettingsChecks
     public static void Run()
     {
         checks = 0;
+        SoundChoices().GetAwaiter().GetResult();
         var prefs = new Preferences();
         Check(SoundPreference.Label == "Play a sound when recording starts and ends", "Sounds label matches contract");
         SoundPreference.Apply(prefs, ticked: true);
@@ -67,7 +68,7 @@ static class SettingsChecks
         string? unsupportedReason = TemplateAvailability.UnavailableReason(aiTemplate, unsupported);
         Check(!TemplateAvailability.CanChoose(aiTemplate, missing) && missingReason != null && missingReason.Contains("Download", StringComparison.OrdinalIgnoreCase) && !missingReason.Contains('\n') && missingReason.Length < 100,
             "AI template disabled with one-line download reason when model missing");
-        Check(!TemplateAvailability.CanChoose(aiTemplate, disabled) && disabledReason != null && disabledReason.Contains("Use the local text model for report templates", StringComparison.Ordinal) && !disabledReason.Contains('\n') && disabledReason.Length < 100,
+        Check(!TemplateAvailability.CanChoose(aiTemplate, disabled) && disabledReason != null && disabledReason.Contains("Use the local text model for reports and spelling", StringComparison.Ordinal) && !disabledReason.Contains('\n') && disabledReason.Length < 100,
             "AI template disabled with one-line real switch label reason when switch off");
         Check(!TemplateAvailability.CanChoose(aiTemplate, unsupported) && unsupportedReason != null && !unsupportedReason.Contains('\n') && unsupportedReason.Count(c => c == '.') == 1 && unsupportedReason.Length < 80,
             "AI template disabled with one short line when unsupported");
@@ -106,6 +107,42 @@ static class SettingsChecks
         Check(gate.TakeNotice(TemplateTakeOutcome.SavedReadyFailed, delivered: true) == null, "second consecutive saved ready failure stays quiet");
         Check(gate.TakeNotice(TemplateTakeOutcome.Succeeded, delivered: true) == null, "working template take resets gate quietly");
         Check(gate.TakeNotice(TemplateTakeOutcome.SavedReadyFailed, delivered: true) == TemplateAvailability.DidNotRunNotice, "saved ready failure after working template shows notice again");
+    }
+
+    static async Task SoundChoices()
+    {
+        var choices = PFlow.Windows.RecordingSound.All;
+        Check(choices.Select(c => c.Name).SequenceEqual(["Classic", "Soft chime", "Pop", "Tick", "Bell"]), "sound order");
+        Check(choices.SelectMany(c => new[] { c.Start, c.End }).Order().SequenceEqual(
+            Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "sounds"), "*.wav").Select(Path.GetFileName).Order()), "sound files match list");
+        string folder = Directory.CreateTempSubdirectory().FullName;
+        try {
+            var store = new StateStore(folder);
+            foreach (var choice in choices) {
+                store.Preferences.RecordingSound = choice.Id; store.SavePreferences();
+                Check(new StateStore(folder).Preferences.RecordingSound == choice.Id, "saved sound survives reopening");
+                foreach (bool start in new[] { true, false }) {
+                    var wave = PFlow.Windows.RecordingSound.Wave(choice.Id, start);
+                    Check(wave.Length > 44 && wave.AsSpan(0, 4).SequenceEqual("RIFF"u8) && wave.Skip(44).Any(x => x != 0), "cue loads");
+                }
+            }
+            Check(PFlow.Windows.RecordingSound.Resolve(null) == choices[0] && PFlow.Windows.RecordingSound.Resolve("unknown") == choices[0], "Classic fallback");
+            Check(PFlow.Windows.RecordingSound.Wave(null, true).AsSpan(44).SequenceEqual(
+                MemoryMarshal.AsBytes(CueSound.Pcm(true).AsSpan())), "unchanged Windows start tone for existing profile");
+            var calls = new List<bool>();
+            bool busy = false;
+            var preview = new PFlow.Windows.SoundPreview(store.Preferences, () => busy, calls.Add);
+            await preview.Play();
+            Check(calls.SequenceEqual([true, false]), "one preview pair");
+            calls.Clear(); store.Preferences.Sounds = false; await preview.Play();
+            store.Preferences.Sounds = true; busy = true; await preview.Play();
+            Check(calls.Count == 0, "no preview while off or busy");
+            busy = false;
+            var play = preview.Play(); preview.Cancel(); await play;
+            Check(calls.SequenceEqual([true]), "recording cancels pending end");
+            calls.Clear(); play = preview.Play(); store.Preferences.Sounds = false; await play;
+            Check(calls.SequenceEqual([true]), "Off suppresses pending end");
+        } finally { Directory.Delete(folder, true); }
     }
 
     static void Check(bool condition, string message) { if (!condition) throw new Exception("FAIL: " + message); checks++; }

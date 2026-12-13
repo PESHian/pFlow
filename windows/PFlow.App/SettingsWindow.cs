@@ -11,6 +11,9 @@ internal sealed partial class SettingsWindow : Window
     readonly KeyboardHook keyboard;
     readonly Action appearance;
     readonly Func<bool> busy;
+    readonly SoundPreview soundPreview;
+    readonly ComboBox soundChoice = new() { DisplayMemberPath = "Name", Margin = new Thickness(0, 0, 0, 10) };
+    internal void StopPreview() { soundPreview.Cancel(); soundChoice.IsEnabled = false; }
     readonly Action? checkUpdates;
     Action? cancelKeySelection;
     DownloadControl textDownload = null!;
@@ -24,6 +27,7 @@ internal sealed partial class SettingsWindow : Window
     {
         this.store = store; this.whisper = whisper; this.keyboard = keyboard; this.appearance = appearance; this.busy = busy;
         this.textModel = textModel; this.checkUpdates = checkUpdates;
+        soundPreview = new SoundPreview(store.Preferences, busy, start => Program.PlaySound(store.Preferences.RecordingSound, start, preview: true));
         OnSettingsLoad(store, textModel);
         Title = "pFlow by Pesh"; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var area = SystemParameters.WorkArea; double availableWidth = Math.Max(240, area.Width - 32), availableHeight = Math.Max(240, area.Height - 32);
@@ -36,8 +40,8 @@ internal sealed partial class SettingsWindow : Window
         canvas.Children.Add(glow); canvas.Children.Add(blend); canvas.Children.Add(page); Content = canvas;
         home = Scroll(General()); ShowHome(); ApplyTheme(); SourceInitialized += (_, _) => ApplyTheme();
         processingTime.Text = ProcessingTimes.Read(store.DirectoryPath);
-        var timingRefresh = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(1), System.Windows.Threading.DispatcherPriority.Background, (_, _) => { if (IsVisible && !busy()) { processingTime.Text = ProcessingTimes.Read(store.DirectoryPath); } }, Dispatcher);
-        Closed += (_, _) => { textDownload?.Cancel(); speechDownload?.Cancel(); timingRefresh.Stop(); };
+        var timingRefresh = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(1), System.Windows.Threading.DispatcherPriority.Background, (_, _) => { if (IsVisible && !busy()) { soundChoice.IsEnabled = true; processingTime.Text = ProcessingTimes.Read(store.DirectoryPath); } }, Dispatcher);
+        Closed += (_, _) => { soundPreview.Cancel(); textDownload?.Cancel(); speechDownload?.Cancel(); timingRefresh.Stop(); };
     }
     static StackPanel Panel() => new() { Margin = new Thickness(20) };
     static TextBlock Text(string value) => new() { Text = value, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 5), LineHeight = 19 };
@@ -218,8 +222,25 @@ internal sealed partial class SettingsWindow : Window
         Check(p, "Keep my words on the clipboard after pasting",
             "On: you can paste your words again. Off: you keep what you copied before.",
             store.Preferences.CopyDictationToClipboard, x => store.Preferences.CopyDictationToClipboard = x);
+        var soundRow = new StackPanel { Visibility = store.Preferences.Sounds ? Visibility.Visible : Visibility.Collapsed };
         Check(p, SoundPreference.Label, "On: you hear a short sound each time. Off: no sound.",
-            store.Preferences.Sounds, x => SoundPreference.Apply(store.Preferences, x));
+            store.Preferences.Sounds, on => {
+                SoundPreference.Apply(store.Preferences, on);
+                if (!on) soundPreview.Cancel();
+                soundRow.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            });
+        soundRow.Children.Add(Text("Choose the sound"));
+        System.Windows.Automation.AutomationProperties.SetName(soundChoice, "Choose the sound");
+        soundChoice.ItemsSource = RecordingSound.All;
+        soundChoice.SelectedItem = RecordingSound.Resolve(store.Preferences.RecordingSound);
+        soundChoice.IsEnabled = !busy();
+        soundChoice.SelectionChanged += (_, _) => {
+            if (soundChoice.SelectedItem is not RecordingSound choice) return;
+            store.Preferences.RecordingSound = choice.Id;
+            Save();
+            _ = soundPreview.Play();
+        };
+        soundRow.Children.Add(soundChoice); p.Children.Add(soundRow);
         Check(p, "Split long dictations into paragraphs",
             "On: pFlow starts new paragraphs between sentences. Off: pFlow adds no paragraph breaks.",
             store.Preferences.Paragraphs, x => store.Preferences.Paragraphs = x);

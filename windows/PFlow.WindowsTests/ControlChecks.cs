@@ -54,18 +54,14 @@ internal static partial class Program
                 settings.Show(); settings.UpdateLayout(); Drain();
                 var headings = Descendants<TextBlock>(settings).Where(x => x.FontFamily.Source == "Consolas" && x.FontSize == 10).Select(x => x.Text).ToList();
                 Check("Live text has its own section right after Shortcut", headings.Count(x => x == "LIVE TEXT") == 1 && headings.IndexOf("LIVE TEXT") == headings.IndexOf("SHORTCUT") + 1);
-                var liveChoices = Descendants<RadioButton>(settings).Where(x => x.GroupName == "LiveText").ToList();
-                Check("Settings shows both Live text choices, no drop-down", liveChoices.Count == 2 && liveChoices.Select(x => (string)x.Tag).SequenceEqual(LiveTextModes.All.Select(c => c.Id))
-                    && liveChoices.All(x => x.IsVisible) && !Descendants<ComboBox>(settings).Any(x => System.Windows.Automation.AutomationProperties.GetName(x) == "Live text"));
-                Check("Show words is selected on first launch", liveChoices.Single(x => x.IsChecked == true).Tag as string == LiveTextModes.Show);
-                liveChoices[0].IsChecked = true; Drain();
-                Check("picking Off saves it", new StateStore(root).Preferences.LiveTextMode == LiveTextModes.Off);
-                liveChoices[1].IsChecked = true; Drain();
-                Check("picking Show words while I talk saves it for the next take", new StateStore(root).Preferences.LiveTextMode == LiveTextModes.Show && liveChoices.Count(x => x.IsChecked == true) == 1);
-                liveChoices[0].IsChecked = true; Drain();
-                Check("picking Off saves it again", new StateStore(root).Preferences.LiveTextMode == LiveTextModes.Off);
-                var sound = Descendants<CheckBox>(settings).Single(x => x.Content as string == "Start and stop sounds");
-                Check("Copy dictation uses unified label", Descendants<CheckBox>(settings).Any(x => x.Content as string == "Copy dictation to clipboard"));
+                var live = Descendants<CheckBox>(settings).Single(x => x.Content as string == "Show my words in the app while I talk");
+                Check("Live words start on", live.IsVisible && live.IsChecked == true);
+                foreach (bool on in new[] { false, true, false }) {
+                    live.IsChecked = on; Drain();
+                    Check("Live words save each change", new StateStore(root).Preferences.LiveTextMode == (on ? LiveTextModes.Show : LiveTextModes.Off));
+                }
+                var sound = Descendants<CheckBox>(settings).Single(x => x.Content as string == SoundPreference.Label);
+                Check("Copy dictation uses unified label", Descendants<CheckBox>(settings).Any(x => x.Content as string == "Keep my words on the clipboard after pasting"));
                 bool previous = store.Preferences.Sounds;
                 var toggle = (IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(sound).GetPattern(PatternInterface.Toggle);
                 toggle.Toggle(); Drain();

@@ -91,10 +91,10 @@ internal static partial class Program
                     SaveDraft(null);
                     choices = Descendants<RadioButton>(window).Where(x => x.GroupName == "ActiveTemplate").ToList();
                     ((ISelectionItemProvider)UIElementAutomationPeer.CreatePeerForElement(choices[1]).GetPattern(PatternInterface.SelectionItem)).Select(); Drain();
-                    // Go Back and turn off "Use the local text model for report templates" -> clears saved General notes back to Plain dictation.
+                    // Go Back and turn off "Use the local text model for reports and spelling" -> clears saved General notes back to Plain dictation.
                     var back = Descendants<Button>(window).Single(x => x.Content as string == "Back");
                     ((IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(back).GetPattern(PatternInterface.Invoke)).Invoke(); Drain();
-                    var modelSwitch = Descendants<CheckBox>(window).Single(x => (x.Content as string) == "Use the local text model for report templates");
+                    var modelSwitch = Descendants<CheckBox>(window).Single(x => (x.Content as string) == "Use the local text model for reports and spelling");
                     ((IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(modelSwitch).GetPattern(PatternInterface.Toggle)).Toggle(); Drain();
                     Check("turning off local text model switch clears saved AI template", store.Preferences.ActiveTemplateId == null && new StateStore(root).Preferences.ActiveTemplateId == null);
                     var navAgain = Descendants<Button>(window).Single(x => System.Windows.Automation.AutomationProperties.GetName(x) == "Templates");
@@ -103,7 +103,7 @@ internal static partial class Program
                     var offText = Descendants<TextBlock>(window).Select(x => x.Text).ToList();
                     Check("Templates page after switch off shows Plain dictation and greyed General notes with real switch label",
                         offChoices[0].IsChecked == true && !offChoices[1].IsEnabled && offText.Any(x => x == "In use: Plain dictation")
-                        && offText.Any(x => x.Contains("Use the local text model for report templates", StringComparison.Ordinal)));
+                        && offText.Any(x => x.Contains("Use the local text model for reports and spelling", StringComparison.Ordinal)));
                 } finally { window.Close(); Drain(); }
             } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
         }

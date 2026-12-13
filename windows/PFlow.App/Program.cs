@@ -224,20 +224,21 @@ internal sealed partial class Program : Application
     void Cue(bool start)
     {
         if (!SoundPreference.ShouldPlay(store.Preferences)) return;
-        // Quiet generated PCM cues (CueSound); no system notification sound or network dependency.
-        var memory = new MemoryStream(); using (var writer = new BinaryWriter(memory, System.Text.Encoding.ASCII, true)) {
-            const int rate = CueSound.Rate, count = CueSound.Count;
-            writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); writer.Write(36 + count * 2); writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));
-            writer.Write(16); writer.Write((short)1); writer.Write((short)1); writer.Write(rate); writer.Write(rate * 2); writer.Write((short)2); writer.Write((short)16);
-            writer.Write(System.Text.Encoding.ASCII.GetBytes("data")); writer.Write(count * 2);
-            foreach (short sample in CueSound.Pcm(start)) writer.Write(sample);
-        }
-        void Play() { using (memory) { memory.Position = 0; using var player = new System.Media.SoundPlayer(memory); player.PlaySync(); } }
+        var id = store.Preferences.RecordingSound;
+        void Play() => PlaySound(id, start);
         // W11c: the start sound plays at the key press, while pFlow already listens, on a thread of its own so the field
         // lookup never waits for it; a sound that cannot play never stops the take. The words stay the same with it
         // (checked with fictional recordings: the sound mixed into their first 0.5 s).
-        if (start) _ = Task.Run(() => { try { Play(); } catch (Exception) { } });
+        if (start) _ = Task.Run(Play);
         else Play();
+    }
+    internal static void PlaySound(string? id, bool start, bool preview = false)
+    {
+        try {
+            using var memory = new MemoryStream(RecordingSound.Wave(id, start));
+            using var player = new System.Media.SoundPlayer(memory);
+            if (preview) player.Play(); else player.PlaySync();
+        } catch (Exception) { } // A sound failure must never interrupt a take.
     }
     void OnTrigger(TriggerAction action)
     {
@@ -256,6 +257,7 @@ internal sealed partial class Program : Application
             // W11c: listening starts at the key press, before the field lookup, so the first word is never cut off. Until
             // the lookup lets the take go ahead, what the microphone hears stays in memory (WaveRecorder.Keep): a refused
             // or failed start stops the microphone and drops it, and nothing reaches disk, History or the log.
+            settings?.StopPreview();
             whisper.TakeStarted();
             starting.Begin(); WaveRecorder? listening = null;
             try {

@@ -6,4 +6,8 @@
     <Content Include="../fixtures/settings/settings-before-live-text.json" Link="settings-before-live-text.json"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content></ItemGroup>
   <ItemGroup><ProjectReference Include="../PFlow.Core/PFlow.Core.csproj"/></ItemGroup>
   <ItemGroup><Compile Include="../PFlow.App/Native.cs" Link="Native.cs"/><Using Include="System.Runtime.InteropServices"/></ItemGroup>
+  <ItemGroup>
+    <Content Include="../../shared/sounds/*.wav;../../shared/sounds/sounds.json" Link="sounds/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="../PFlow.App/RecordingSound.cs" Link="RecordingSound.cs" />
+  </ItemGroup>
 </Project>

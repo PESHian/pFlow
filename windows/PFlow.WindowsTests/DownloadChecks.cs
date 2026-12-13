@@ -65,7 +65,7 @@ internal static partial class Program
                     var language = Descendants<ComboBox>(settings).Single(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Speech language");
                     var textCard = CardAround(textControl); var speechCard = CardAround(language);
                     Check(tag + "the text model control is in the Report templates card with its bar under its button; Speech recognition names Whisper small and has no download",
-                        textCard != speechCard && Descendants<CheckBox>(textCard).Any(c => (string)c.Content == "Use the local text model for report templates") && Descendants<TextBlock>(speechCard).Any(t => t.IsVisible && t.Text == SpeechModels.SettingsLine)
+                        textCard != speechCard && Descendants<CheckBox>(textCard).Any(c => (string)c.Content == "Use the local text model for reports and spelling") && Descendants<TextBlock>(speechCard).Any(t => t.IsVisible && t.Text == SpeechModels.SettingsLine)
                         && Descendants<ProgressBar>(textControl).Count() == 1 && !Descendants<DownloadControl>(speechCard).Any() && controls.Count == 1 && !Descendants<ProgressBar>(textCard).Except(Descendants<ProgressBar>(textControl)).Any());
                     Check(tag + "before any download Settings shows one Download button, the text model's, and no Cancel", Descendants<Button>(textCard).Count(b => b.IsVisible && b.Content is string s && s.StartsWith("Download")) == 1
                         && Descendants<Button>(settings).Count(b => b.IsVisible && b.Content is string s && s.StartsWith("Download")) == 1 && !Descendants<Button>(settings).Any(b => b.IsVisible && b.Content as string == "Cancel")

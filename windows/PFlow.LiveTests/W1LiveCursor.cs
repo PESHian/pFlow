@@ -865,7 +865,7 @@ internal static partial class Program
                 return;
             }
 
-            if (Want("notepad") || Want("hooks") || appArg == "behind") {
+            if (Want("notepad") || Want("hooks") || appArg is "behind" or "sound") {
                 string npFile = Path.Combine(directory, "w1-notepad.txt");
                 File.WriteAllText(npFile, "");
                 foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(true); p.WaitForExit(2000); } catch { } }
@@ -883,7 +883,29 @@ internal static partial class Program
                     await Front(npWin, "Notepad"); npDoc?.SetFocus(); await Task.Delay(400);
                     async Task ClearNp() { await Front(npWin, "Notepad"); npDoc?.SetFocus(); await Task.Delay(80); Keys(0x11, 0x41); await Task.Delay(80); Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(180); }
                     async Task<string> ReadNp() { await Front(npWin, "Notepad"); npDoc?.SetFocus(); await Task.Delay(60); return await DocsSnapshot(stripDocTrailingBreak: false); }
-                    if (appArg == "behind") {
+                    if (appArg == "sound") {
+                        var settings = new SettingsWindow(store, whisper, textModel, keys, () => { }, AppBusy);
+                        settings.Show();
+                        try {
+                            await Task.Delay(300);
+                            var sound = Descendants<System.Windows.Controls.CheckBox>(settings).Single(c => c.Content as string == SoundPreference.Label);
+                            var picker = Descendants<System.Windows.Controls.ComboBox>(settings).Single(c => c.ItemsSource == RecordingSound.All);
+                            Check("sound choices hidden while Off", !picker.IsVisible);
+                            sound.IsChecked = true; settings.UpdateLayout();
+                            Check("Classic visible while On", picker.IsVisible && picker.SelectedIndex == 0);
+                            foreach (int index in new[] { 1, 2, 3, 4, 0 }) {
+                                picker.SelectedIndex = index;
+                                await Task.Delay(600);
+                                Check("sound choice persisted", new StateStore(directory).Preferences.RecordingSound == RecordingSound.All[index].Id);
+                            }
+                            await ClearNp();
+                            var take = await RunRealAppTake("sound", npWin, wav1, false, LiveTextModes.Show);
+                            bool clip = await MarkerReturned();
+                            bool exact = DocsMatch.Exact(DocsMatch.TrimSingleTerminator(await ReadNp()), take.FinalText, true);
+                            Console.WriteLine($"W1_SOUND choices=5 shown={take.ConfirmedShown} exact={exact} clip={clip} leftovers={leftovers}");
+                            Check("dictation after changing sound", take.HistoryAdded && take.ConfirmedShown > 0 && !take.PromptShown && exact && clip && leftovers == 0);
+                        } finally { settings.Close(); }
+                    } else if (appArg == "behind") {
                         var settings = new SettingsWindow(store, whisper, textModel, keys, () => { }, AppBusy);
                         settings.Show();
                         try {

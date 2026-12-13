@@ -68,6 +68,8 @@ public sealed class Preferences
     public string? MovedActivationKey { get; set; }
     public bool CopyDictationToClipboard { get; set; }
     public bool Sounds { get; set; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecordingSound { get; set; }
     public bool Paragraphs { get; set; } = true;
     public bool UseLocalAI { get; set; } = true;
     /// Rule-based cleanup (fillers, capitals, spacing). The AI cleanup switch that was here until

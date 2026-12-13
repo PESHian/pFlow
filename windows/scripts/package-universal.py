@@ -210,12 +210,26 @@ for name in ('Install.cmd', 'install-universal.ps1', 'WindowsArchitecture.ps1'):
     shutil.copyfile(scripts / name, stage / name)
 shutil.copyfile(scripts.parent / 'INSTALLATION.txt', stage / 'INSTALLATION.txt')
 
+# Only the catalogued cues may be shipped. Recordings and test audio remain forbidden.
+sounds = scripts.parents[1] / 'shared/sounds'
+catalog = sounds / 'sounds.json'
+cues = {entry[side] for entry in json.loads(catalog.read_text()) for side in ('start', 'end')}
+assert len(cues) == 10 and all(re.fullmatch(r'[a-z-]+\.wav', cue) for cue in cues)
+allowed_audio = set()
+for arch in machines:
+    folder = stage / 'payloads' / ('win-' + arch) / 'sounds'
+    assert (folder / catalog.name).read_bytes() == catalog.read_bytes()
+    for cue in cues:
+        assert (folder / cue).read_bytes() == (sounds / cue).read_bytes(), cue
+        allowed_audio.add(folder / cue)
+
 entries = []
 for path in sorted(stage.rglob('*')):
     if not path.is_file():
         continue
     name = path.relative_to(stage).as_posix()
-    assert not path.suffix.lower() in ('.pdb', '.wav', '.gguf', '.cs', '.cpp', '.sqlite', '.jsonl'), name
+    assert path.suffix.lower() != '.wav' or path in allowed_audio, name
+    assert not path.suffix.lower() in ('.pdb', '.gguf', '.cs', '.cpp', '.sqlite', '.jsonl'), name
     assert path.name.lower() not in ('settings.json', 'history.json', 'last-processing-times.json'), name
     if path not in (model, live_model):
         data = path.read_bytes()
