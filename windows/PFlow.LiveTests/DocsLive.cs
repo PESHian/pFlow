@@ -19,6 +19,7 @@ internal static partial class Program
     {
         var timer = Stopwatch.StartNew();
         do {
+            RequirePrivateClipboard();
             try { System.Windows.Forms.Clipboard.SetDataObject(value, true, 1, 10); return true; }
             catch (ExternalException) { await Task.Delay(100); }
         } while (timer.ElapsedMilliseconds < 5000);
@@ -107,6 +108,7 @@ internal static partial class Program
         await using var whisper = new Whisper(directory, PackageAssets);
         var capsule = new Capsule(store); var preview = new LivePreview(store);
         using var owner = new HwndSource(new HwndSourceParameters("pFlow fictional Docs owner") { Width = 10, Height = 10 });
+        RequirePrivateClipboard();
         var original = System.Windows.Forms.Clipboard.GetDataObject();
         var pipeline = new DictationPipeline(store, whisper, new LocalTextModel(directory, PackageAssets));
         IntPtr chromeWindow = Process.GetProcessesByName("chrome").Select(p => p.MainWindowHandle).First(h => h != IntPtr.Zero);
@@ -144,6 +146,7 @@ internal static partial class Program
                 await DocsClipboard(marker);
                 var target = InsertionTarget.Capture();
                 var report = await FeedTake("docs-" + take, audioTakes[i], mode, continuous, whisper, store, preview, capsule, showCard: LiveTextModes.ShowsPreview(mode));
+                RequirePrivateClipboard();
                 var result = await pipeline.Run(Path.Combine(root, audioTakes[i]), report.AudioMs / 1000, target, directory, owner.Handle, (_, _) => { }, CancellationToken.None, report.LiveWords, spacing);
                 preview.Clear();
                 LogBufferKinds("after-paste-" + take);
@@ -168,6 +171,7 @@ internal static partial class Program
                 Front(chromeWindow); await Task.Delay(300);
                 await DocsClipboard(marker);
                 var target = InsertionTarget.Capture();
+                RequirePrivateClipboard();
                 var result = await pipeline.Deliver(new DictationPipeline.Prepared(longSpecial, null, TextProcessing.WordCount(longSpecial)), 4.0, target, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: spacing);
                 bool clipboard = DocsRead() == marker;
                 expectedDoc = expectedDoc + " " + longSpecial;
@@ -189,6 +193,7 @@ internal static partial class Program
                 await DocsClipboard(marker);
                 var target = InsertionTarget.Capture();
                 var report = await FeedTake("docs-typed-comma", "short-1.wav", LiveTextModes.Show, false, whisper, store, preview, capsule, showCard: true);
+                RequirePrivateClipboard();
                 var result = await pipeline.Run(Path.Combine(root, "short-1.wav"), report.AudioMs / 1000, target, directory, owner.Handle, (_, _) => { }, CancellationToken.None, report.LiveWords, typedSpacing);
                 preview.Clear();
                 string final = store.History[0].Text;
@@ -203,15 +208,18 @@ internal static partial class Program
                 var extraSpacing = new CaretSpacing();
                 await ClearDoc(chromeWindow);
                 await DocsClipboard(marker);
+                RequirePrivateClipboard();
                 var r1 = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights.", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: extraSpacing);
                 bool clip1 = DocsRead() == marker;
                 await DocsClipboard(marker);
+                RequirePrivateClipboard();
                 var r2 = await pipeline.Deliver(new DictationPipeline.Prepared("Boats are in.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: extraSpacing);
                 bool clip2 = DocsRead() == marker;
                 SetCursorPos(650, 372); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); await Task.Delay(250);
                 extraSpacing.OnClick();
                 Keys(0x11, 0x23); await Task.Delay(150); // Ctrl+End back to end of sentence
                 await DocsClipboard(marker);
+                RequirePrivateClipboard();
                 var r3 = await pipeline.Deliver(new DictationPipeline.Prepared("Rain is coming.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: extraSpacing);
                 bool clip3 = DocsRead() == marker;
                 string afterClick = await DocsSnapshot();
@@ -225,6 +233,7 @@ internal static partial class Program
                 await ClearDoc(chromeWindow);
                 var commaSpacing = new CaretSpacing();
                 await DocsClipboard(marker);
+                RequirePrivateClipboard();
                 var rc = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: commaSpacing);
                 bool commaClip = DocsRead() == marker;
                 DocsText(","); await Task.Delay(250);
@@ -245,6 +254,7 @@ internal static partial class Program
                 var midSpacing = new CaretSpacing();
                 var target = InsertionTarget.Capture();
                 var report = await FeedTake("docs-mid", "short-1.wav", LiveTextModes.Off, false, whisper, store, preview, capsule, showCard: false);
+                RequirePrivateClipboard();
                 var result = await pipeline.Run(Path.Combine(root, "short-1.wav"), report.AudioMs / 1000, target, directory, owner.Handle, (_, _) => { }, CancellationToken.None, report.LiveWords, midSpacing);
                 string final = store.History[0].Text;
                 bool midClip = DocsRead() == marker;
@@ -260,6 +270,7 @@ internal static partial class Program
                 await ClearDoc(chromeWindow);
                 await DocsClipboard(marker);
                 var copySpacing = new CaretSpacing();
+                RequirePrivateClipboard();
                 var sent = await pipeline.Deliver(new DictationPipeline.Prepared("Copy setting active.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: copySpacing);
                 string sentClipboard = DocsRead();
                 string actualSent = await DocsSnapshot();
@@ -270,6 +281,7 @@ internal static partial class Program
                 string beforeRefused = await DocsSnapshot();
                 var targetRefused = InsertionTarget.Capture();
                 SetForegroundWindow(owner.Handle); await Task.Delay(200);
+                RequirePrivateClipboard();
                 var refusedCopy = await pipeline.Deliver(new DictationPipeline.Prepared("Refused copy words.", null, 3), 1.0, targetRefused, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: copySpacing);
                 string keptClipboard = DocsRead();
                 Front(chromeWindow); await Task.Delay(250);
@@ -287,6 +299,7 @@ internal static partial class Program
                 await DocsClipboard(marker);
                 var target = InsertionTarget.Capture();
                 SetForegroundWindow(owner.Handle); await Task.Delay(200);
+                RequirePrivateClipboard();
                 var refused = await pipeline.Deliver(new DictationPipeline.Prepared("Fictional switched text.", null, 3), 1.0, target, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                 string refusedClipboard = DocsRead();
                 Front(chromeWindow); await Task.Delay(250);
@@ -309,12 +322,14 @@ internal static partial class Program
                     await ClearDoc(chromeWindow, y: 300);
                     var pageSpacing = new CaretSpacing();
                     await DocsClipboard(marker);
+                    RequirePrivateClipboard();
                     var t1 = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights.", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: pageSpacing);
                     bool clip1 = DocsRead() == marker;
                     string s1 = await DocsSnapshot(stripDocTrailingBreak: false);
                     Check($"Chrome {kind} take 1 in empty box has no leading space and restores clipboard",
                         t1.Status == "Inserted" && t1.Prompt == null && DocsMatch.Exact(s1, "Harbor lights.", allowSingleSentenceSpace: true) && clip1);
                     await DocsClipboard(marker);
+                    RequirePrivateClipboard();
                     var t2 = await pipeline.Deliver(new DictationPipeline.Prepared("Boats are in.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: pageSpacing);
                     bool clip2 = DocsRead() == marker;
                     string s2 = await DocsSnapshot(stripDocTrailingBreak: false);
@@ -342,6 +357,7 @@ internal static partial class Program
                     Check("Chrome password box refused at key-down", keyDownRefused);
                     store.Preferences.CopyDictationToClipboard = true;
                     await DocsClipboard(marker);
+                    RequirePrivateClipboard();
                     var pwRefused = await pipeline.Deliver(new DictationPipeline.Prepared("Password copy words.", null, 3), 1.0, sameWinTarget, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                     Check("Chrome password paste-time refusal with Copy-on keeps unpadded words on clipboard with CopyOnly card",
                         pwRefused.Prompt is { Card: DeliveryCard.CopyOnly } && DocsRead() == "Password copy words.");

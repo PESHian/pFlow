@@ -234,6 +234,7 @@ internal static partial class Program
             Check("premise: after every move away from the document accFocus names an object outside it, and it gives nothing only while the focus is in the document", failures.Count == 0 && awayMoves > 0);
         } finally {
             rig.Preview.Close(); rig.Capsule.Close(); rig.Owner.Dispose(); await rig.Whisper.DisposeAsync();
+            RequirePrivateClipboard();
             try { System.Windows.Forms.Clipboard.Clear(); } catch (ExternalException) { }
         }
     }

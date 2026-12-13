@@ -141,6 +141,7 @@ internal static partial class Program
                 async () => { Keys(0x11, 0x24); await Task.Delay(300); return (await AppCopy()).Trim(); });
         } finally {
             rig.Preview.Close(); rig.Capsule.Close(); rig.Owner.Dispose(); await rig.Whisper.DisposeAsync();
+            RequirePrivateClipboard();
             try { System.Windows.Forms.Clipboard.Clear(); } catch (ExternalException) { }
         }
     }
@@ -244,6 +245,7 @@ internal static partial class Program
                     AccentColors.Contrast(measured["hover"].Fill, rest.Fill) >= AccentColors.HoverStep - .02 && AccentColors.Contrast(measured["pressed"].Fill, rest.Fill) >= AccentColors.PressedStep - .02);
             } finally {
                 LeftButton(false); card.Close(); anchor.Close();
+                RequirePrivateClipboard();
                 try { System.Windows.Forms.Clipboard.Clear(); } catch (ExternalException) { }
                 try { Directory.Delete(directory, true); } catch (IOException) { }
             }

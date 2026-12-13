@@ -148,15 +148,9 @@ internal sealed class SpacingWatch : IDisposable
 
     bool InOwnWindow(int x, int y)
     {
-        var windows = Volatile.Read(ref ownWindows);
-        if (windows.Length == 0) return false;
-        Span<WorkArea> bounds = stackalloc WorkArea[windows.Length];
-        int count = 0;
-        foreach (var w in windows) {
-            if (w != IntPtr.Zero && IsWindowVisible(w) && Native.GetWindowRect(w, out var r))
-                bounds[count++] = new WorkArea(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
-        }
-        return CaretSpacing.ClickInOwnWindow(x, y, bounds[..count]);
+        // An app covering a floating window owns the click, even inside pFlow's bounds.
+        var hit = WindowFromPoint(new Native.PointerPoint { X = x, Y = y });
+        return hit != 0 && CaretSpacing.ClickInOwnWindow(GetAncestor(hit, 2 /* GA_ROOT */), Volatile.Read(ref ownWindows));
     }
 
     static bool Down(int vk) => (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -171,7 +165,8 @@ internal sealed class SpacingWatch : IDisposable
     [DllImport("user32.dll")] static extern nuint SetTimer(IntPtr window, nuint id, uint ms, IntPtr callback);
     [DllImport("user32.dll")] static extern bool KillTimer(IntPtr window, nuint id);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Native.PointerPoint point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] static extern int GetMessage(out Msg message, IntPtr window, uint min, uint max);
     [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref Msg message);
     [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint message, IntPtr wp, IntPtr lp);

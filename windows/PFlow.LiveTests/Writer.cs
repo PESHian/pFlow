@@ -57,6 +57,7 @@ internal static partial class Program
 
     static void Keys(params ushort[] chord)
     {
+        if (chord.Contains((ushort)0x11) && chord.Any(k => k is 0x43 or 0x58)) RequirePrivateClipboard();
         var inputs = chord.Select(k => Native.Key(k)).Concat(chord.Reverse().Select(k => Native.Key(k, true))).ToArray();
         Native.Send(inputs);
     }
@@ -106,6 +107,7 @@ internal static partial class Program
     static void SetClipboard(string text)
     {
         for (int i = 0; ; i++) {
+            RequirePrivateClipboard();
             try { Forms.Clipboard.SetDataObject(text, true, 1, 50); return; }
             // The VM's SPICE agent (vdagent) can hold the clipboard for seconds while it syncs a copy to the host.
             catch (System.Runtime.InteropServices.ExternalException) when (i < 300) { if (i % 10 == 0) Console.WriteLine("WRITER clipboard busy (write), held by " + ClipboardHolder()); Thread.Sleep(100); }
@@ -138,6 +140,7 @@ internal static partial class Program
                 } catch (Exception error) { facts = "facts unreadable: " + error.GetType().Name; }
                 uint sequence = Native.GetClipboardSequenceNumber();
                 string status;
+                RequirePrivateClipboard();
                 try { var t = InsertionTarget.Capture(); status = (await t.DeliverTake("Fictional words that must not run.\necho fictional", owner, false, new CaretSpacing(), () => false, CancellationToken.None)).Status + " (kind " + t.Kind + ")"; }
                 catch (InvalidOperationException error) { status = "refused at the start: " + error.Message; }
                 Console.WriteLine($"WRITER terminal {what}: {facts} -> status=[{status}] clipboard touched={Native.GetClipboardSequenceNumber() != sequence}");
@@ -224,6 +227,7 @@ internal static partial class Program
             // Two lines: Writer makes a second paragraph.
             await Front(writer.Window, "Writer two lines");
             var two = InsertionTarget.Capture();
+            RequirePrivateClipboard();
             string lines = (await two.DeliverTake("Fictional line one.\nFictional line two.", rig.Owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None)).Status;
             string afterTwo = await SavedText(writer.Window, file, "two lines");
             bool twoExact = Normalize(afterTwo).TrimEnd('\n') == Normalize(expected + " Fictional line one.\nFictional line two.");
@@ -245,6 +249,7 @@ internal static partial class Program
             for (int i = 0; i < 20; i++) { uint quiet = Native.GetClipboardSequenceNumber(); await Task.Delay(1000); if (Native.GetClipboardSequenceNumber() == quiet) break; }
             uint sequence = Native.GetClipboardSequenceNumber();
             string moved;
+            RequirePrivateClipboard();
             try { moved = (await away.DeliverTake("Fictional words that must not land.", rig.Owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None)).Status; }
             catch (InvalidOperationException error) { moved = error.Message; }
             await Task.Delay(800);
@@ -345,6 +350,7 @@ internal static partial class Program
                     try {
                         var t = InsertionTarget.Capture();
                         outcome = "captured: " + (t.CanInsert ? "insertable" : "not insertable");
+                        RequirePrivateClipboard();
                         try { outcome += " / insert: " + (await t.DeliverTake("fictional words", rig.Owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None)).Status; }
                         catch (InvalidOperationException error) { outcome += " / insert refused: " + error.Message; }
                     } catch (InvalidOperationException error) { outcome = "refused at the start: " + error.Message; }
@@ -400,6 +406,7 @@ internal static partial class Program
             string status;
             {
                 await Front(window, app); SetClipboard(marker);
+                RequirePrivateClipboard();
                 try { status = (await InsertionTarget.Capture().DeliverTake(words, rig.Owner.Handle, keep, new CaretSpacing(), () => false, CancellationToken.None)).Status; } catch (InvalidOperationException error) { status = error.Message; }
             }
             // Composing: real key codes K, A, N, A (the input method makes it "かな", not yet committed).
@@ -410,6 +417,7 @@ internal static partial class Program
                 foreach (ushort key in new ushort[] { 0x4B, 0x41, 0x4E, 0x41 }) { Native.Send(Native.Key(key), Native.Key(key, true)); await Task.Delay(80); }
                 await Task.Delay(1000);
                 seen = InputComposition.InProgress(WindowCheck.FocusedControl(window)) ?? "nothing";
+                RequirePrivateClipboard();
                 try { composing = (await InsertionTarget.Capture().DeliverTake(composed, rig.Owner.Handle, keep, new CaretSpacing(), () => false, CancellationToken.None)).Status; } catch (InvalidOperationException error) { composing = error.Message; }
                 foreach (int _ in new[] { 1, 2, 3 }) { Native.Send(Native.Key(0x1B), Native.Key(0x1B, true)); await Task.Delay(150); }
             }

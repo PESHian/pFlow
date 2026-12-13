@@ -288,10 +288,11 @@ static class DeliverySpacingChecks
         Check(InsertionSpacing.EndsSentence("He said \"hi.\""), "closing quote after period ends sentence");
         Check(InsertionSpacing.EndsSentence("Done!\u201D"), "curly closing quote after exclamation ends sentence");
 
-        // Clicking pFlow's own capsule/waveform is detected by ClickInOwnWindow so SpacingWatch does not call OnClick.
-        var ownBounds = new[] { new WorkArea(100, 200, 120, 40) };
-        Check(CaretSpacing.ClickInOwnWindow(150, 220, ownBounds), "click inside capsule rect is own window");
-        Check(!CaretSpacing.ClickInOwnWindow(50, 50, ownBounds), "click outside capsule rect is not own window");
+        IntPtr[] ownWindows = [100, 200];
+        Check(CaretSpacing.ClickInOwnWindow(100, ownWindows) && CaretSpacing.ClickInOwnWindow(200, ownWindows),
+            "frontmost capsule and card clicks are pFlow's");
+        Check(!CaretSpacing.ClickInOwnWindow(300, ownWindows) && !CaretSpacing.ClickInOwnWindow(0, ownWindows),
+            "an app over a pFlow window and unknown targets count as outside clicks");
 
         // Readable field with placeholder (empty T3 Code / Chat box): no stray space before first word, sentence-end space after.
         var emptyWeb = new FieldState(1, 2, "id", "Write a message", 15, 0);

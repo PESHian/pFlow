@@ -4,9 +4,9 @@ namespace PFlow.Core;
 /// activation key, never from the menu, so there is no start item.
 public static class TrayMenu
 {
-    public const string ShowControl = "Show recording control", Settings = "Settings", Updates = "Check for updates",
+    public const string CenterCapsule = "Center capsule at bottom", Settings = "Settings", Updates = "Check for updates",
         History = "History", Enabled = "Dictation enabled", Cancel = "Cancel", Quit = "Quit";
-    public static readonly IReadOnlyList<string> Items = [ShowControl, Settings, Updates, History, Enabled, Cancel, Quit];
+    public static readonly IReadOnlyList<string> Items = [CenterCapsule, Settings, Updates, History, Enabled, Cancel, Quit];
 }
 
 /// Older copies of pFlow left behind by an install to another folder. The

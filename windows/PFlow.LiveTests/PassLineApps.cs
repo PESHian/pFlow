@@ -27,6 +27,7 @@ internal static partial class Program
         var capsule = new Capsule(store);
         var preview = new LivePreview(store);
         using var owner = new HwndSource(new HwndSourceParameters("pFlow fictional passline owner") { Width = 10, Height = 10 });
+        RequirePrivateClipboard();
         var original = System.Windows.Forms.Clipboard.GetDataObject();
         var pipeline = new DictationPipeline(store, whisper, new LocalTextModel(directory, PackageAssets));
         const string marker = "pflow fictional passline clipboard marker";
@@ -55,10 +56,12 @@ internal static partial class Program
                 string final;
                 if (wavs[i].Length > 0) {
                     var report = await FeedTake($"{appName}-{take}", wavs[i], mode, continuous, whisper, store, preview, capsule, showCard: LiveTextModes.ShowsPreview(mode));
+                    RequirePrivateClipboard();
                     result = await pipeline.Run(Path.Combine(root, wavs[i]), report.AudioMs / 1000, target, directory, owner.Handle, (_, _) => { }, CancellationToken.None, report.LiveWords, spacing);
                     preview.Clear();
                     final = store.History[0].Text;
                 } else {
+                    RequirePrivateClipboard();
                     result = await pipeline.Deliver(new DictationPipeline.Prepared(longSpecial, null, TextProcessing.WordCount(longSpecial)), 4.0, target, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: spacing);
                     final = longSpecial;
                 }
@@ -131,7 +134,7 @@ internal static partial class Program
                     string a = DocsMatch.TrimSingleTerminator(actual);
                     bool exact = DocsMatch.Exact(a, expected, allowSingleSentenceSpace: allowTrail);
                     if (!(res.Status == "Inserted" && res.Prompt == null && clip && exact))
-                        Console.WriteLine($"EXTRA_FAIL [{label}] status={res.Status} card={res.Prompt?.Card} clip={clip} act=[{a}] exp=[{expected}]");
+                        Console.WriteLine($"EXTRA_FAIL [{label}] status={res.Status} card={res.Prompt?.Card} clip={clip} actualLength={a.Length} expectedLength={expected.Length}");
                     Check(label, res.Status == "Inserted" && res.Prompt == null && clip && exact);
                 }
 
@@ -142,6 +145,7 @@ internal static partial class Program
                 var sp = new CaretSpacing(); sp.OnWindowChanged(npWin1.ToInt64());
                 await TypeSlow("Call Sam ("); await Task.Delay(250); sp.OnKeyDown(0x39, false, false, false, '(');
                 await DocsClipboard(marker); await Task.Delay(350);
+                RequirePrivateClipboard();
                 var rOpen = await pipeline.Deliver(new DictationPipeline.Prepared("noon", null, 1), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: sp);
                 CheckExtra("Notepad typed 'Call Sam (' then take has no space after (", rOpen, await ReadNotepad(), "Call Sam (noon");
 
@@ -149,12 +153,14 @@ internal static partial class Program
                 sp = new CaretSpacing(); sp.OnWindowChanged(npWin1.ToInt64());
                 await TypeSlow("Hi Sam,"); await Task.Delay(250); sp.OnKeyDown(0xBC, false, false, false, ',');
                 await DocsClipboard(marker); await Task.Delay(350);
+                RequirePrivateClipboard();
                 var rComma = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights.", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: sp);
                 CheckExtra("Notepad typed 'Hi Sam,' then take has one space", rComma, await ReadNotepad(), "Hi Sam, Harbor lights.", allowTrail: true);
 
                 await ClearNotepad();
                 sp = new CaretSpacing(); sp.OnWindowChanged(npWin1.ToInt64());
                 await DocsClipboard(marker); await Task.Delay(350);
+                RequirePrivateClipboard();
                 var rBeforeComma = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: sp);
                 await TypeSlow(","); await Task.Delay(200);
                 CheckExtra("Notepad take then typed comma has no stray space", rBeforeComma, await ReadNotepad(), "Harbor lights,");
@@ -162,9 +168,11 @@ internal static partial class Program
                 await ClearNotepad();
                 sp = new CaretSpacing(); sp.OnWindowChanged(npWin1.ToInt64());
                 await DocsClipboard(marker); await Task.Delay(350);
+                RequirePrivateClipboard();
                 var rEnd1 = await pipeline.Deliver(new DictationPipeline.Prepared("Harbor lights.", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: sp);
                 sp.OnClick(); Keys(0x11, 0x23); await Task.Delay(150);
                 await DocsClipboard(marker); await Task.Delay(350);
+                RequirePrivateClipboard();
                 var rEnd2 = await pipeline.Deliver(new DictationPipeline.Prepared("Boats are in.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: sp);
                 CheckExtra("Notepad click back to end then take is spaced cleanly", rEnd2, await ReadNotepad(), "Harbor lights. Boats are in.", allowTrail: true);
 
@@ -183,11 +191,13 @@ internal static partial class Program
                 await Front(npWin1, "Notepad 1"); npDoc?.SetFocus(); await Task.Delay(200);
                 var tWin1 = InsertionTarget.Capture();
                 await Front(npWin2, "Notepad 2"); await Task.Delay(200);
+                RequirePrivateClipboard();
                 var rSwitch = await pipeline.Deliver(new DictationPipeline.Prepared("Switched notepad take.", null, 3), 1.0, tWin1, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                 Check("Notepad two-window switch refused with ClipboardPaste card and keeps focus in Notepad 2",
                     rSwitch.Prompt is { Card: DeliveryCard.ClipboardPaste } && Native.GetForegroundWindow() == npWin2 && DocsRead() == "Switched notepad take.");
                 await Front(npWin1, "Notepad 1 recovery"); npDoc?.SetFocus(); await Task.Delay(200);
                 await DocsClipboard(marker);
+                RequirePrivateClipboard();
                 var rRecover = await pipeline.Deliver(new DictationPipeline.Prepared("Recovered take.", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                 Check("Notepad next take after two-window refusal lands cleanly",
                     rRecover.Status == "Inserted" && DocsRead() == marker && DocsMatch.Exact(DocsMatch.TrimSingleTerminator(await ReadNotepad()), "Recovered take.", allowSingleSentenceSpace: true));
@@ -198,6 +208,7 @@ internal static partial class Program
                 await Front(npWin1, "Notepad menu test"); await Task.Delay(200);
                 var tMenu = InsertionTarget.Capture();
                 Keys(0x12, 0x20); await Task.Delay(350); // Alt+Space opens Win32 system menu
+                RequirePrivateClipboard();
                 var rMenu = await pipeline.Deliver(new DictationPipeline.Prepared("Menu open take.", null, 3), 1.0, tMenu, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                 Keys(0x1B); await Task.Delay(150); Keys(0x1B); await Task.Delay(200);
                 if (rMenu.Prompt is not { Card: DeliveryCard.ClickAndPaste })
@@ -206,6 +217,7 @@ internal static partial class Program
                     rMenu.Prompt is { Card: DeliveryCard.ClickAndPaste } && DocsRead() == "Menu open take.");
                 await Front(npWin1, "Notepad post-menu"); npDoc?.SetFocus(); await Task.Delay(200);
                 await DocsClipboard(marker);
+                RequirePrivateClipboard();
                 var rAfterMenu = await pipeline.Deliver(new DictationPipeline.Prepared("After menu take.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                 Check("Notepad next take after open-menu refusal lands cleanly",
                     rAfterMenu.Status == "Inserted" && DocsRead() == marker && DocsMatch.Exact(DocsMatch.TrimSingleTerminator(await ReadNotepad()), "After menu take.", allowSingleSentenceSpace: true));
@@ -215,11 +227,13 @@ internal static partial class Program
                 await Front(npWin1, "Notepad held-key"); await Task.Delay(200);
                 var tHeld = InsertionTarget.Capture();
                 var heldClock = Stopwatch.StartNew();
+                RequirePrivateClipboard();
                 var rHeld = await pipeline.Deliver(new DictationPipeline.Prepared("Held key take.", null, 3), 1.0, tHeld, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing(), triggerKeyDown: () => true);
                 heldClock.Stop();
                 Check("Notepad key held past 2 s refused with ClipboardPaste card and no focus taken",
                     rHeld.Prompt is { Card: DeliveryCard.ClipboardPaste } && heldClock.ElapsedMilliseconds >= 1900 && Native.GetForegroundWindow() == npWin1 && DocsRead() == "Held key take.");
                 await DocsClipboard(marker);
+                RequirePrivateClipboard();
                 var rAfterHeld = await pipeline.Deliver(new DictationPipeline.Prepared("After held take.", null, 3), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                 Check("Notepad next take after held-key refusal lands cleanly",
                     rAfterHeld.Status == "Inserted" && DocsRead() == marker && DocsMatch.Exact(DocsMatch.TrimSingleTerminator(await ReadNotepad()), "After held take.", allowSingleSentenceSpace: true));
@@ -247,6 +261,7 @@ internal static partial class Program
                 try {
                     await Front(edgeRo.Window, "Edge readonly"); await Task.Delay(250);
                     var tRo = InsertionTarget.Capture();
+                    RequirePrivateClipboard();
                     var rRo = await pipeline.Deliver(new DictationPipeline.Prepared("Readonly refusal words.", null, 3), 1.0, tRo, owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                     Check("Edge read-only box refused at once with ClickAndPaste card and focus unchanged",
                         rRo.Prompt is { Card: DeliveryCard.ClickAndPaste } && Native.GetForegroundWindow() == edgeRo.Window && DocsRead() == "Readonly refusal words.");
@@ -260,6 +275,7 @@ internal static partial class Program
                 await Front(edgeEdit.Window, "Edge textarea recovery"); await Task.Delay(250);
                 Keys(0x11, 0x41); await Task.Delay(100); Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(200);
                 await DocsClipboard(marker);
+                RequirePrivateClipboard();
                 var rEdgeRec = await pipeline.Deliver(new DictationPipeline.Prepared("Editable again.", null, 2), 1.0, InsertionTarget.Capture(), owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                 Check("Edge editable textarea recovers cleanly after read-only refusal",
                     rEdgeRec.Status == "Inserted" && DocsRead() == marker && DocsMatch.Exact(await ReadEdge(), "Editable again.", allowSingleSentenceSpace: true));

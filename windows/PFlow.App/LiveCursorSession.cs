@@ -46,6 +46,7 @@ internal sealed class LiveCursorSession : IDisposable
     internal LiveCursorPhase Phase { get { lock (sync) return state.Phase; } }
     internal int UpdatesSent { get { lock (sync) return updatesSent; } }
     internal int ConfirmedShownUpdates { get { lock (sync) return confirmedShownUpdates; } }
+    internal int MaxMarkBytes { get; private set; }
     internal uint MaxConfirmedChars { get { lock (sync) return maxConfirmedChars; } }
     internal bool LeftoverReported { get { lock (sync) return tracker.LeftoverReported; } }
 
@@ -85,6 +86,7 @@ internal sealed class LiveCursorSession : IDisposable
             previousCut = 0;
             updatesSent = 0;
             confirmedShownUpdates = 0;
+            MaxMarkBytes = 0;
             maxConfirmedChars = 0;
             anyClearConfirmed = false;
             leftoverLogged = false;
@@ -135,6 +137,7 @@ internal sealed class LiveCursorSession : IDisposable
 
         if (sendMark) {
             if (tracker.TryTakePending(out uint latestSeq, out string latestText)) {
+                MaxMarkBytes = Math.Max(MaxMarkBytes, System.Text.Encoding.UTF8.GetByteCount(latestText));
                 if (!channel.SendMark(connId, token, latestSeq, latestText))
                     HandleTransportFailure();
             }

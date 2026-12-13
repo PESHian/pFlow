@@ -122,6 +122,7 @@ internal static partial class Program
         await Place(host, plain);
         using var owner = new HwndSource(new HwndSourceParameters("pFlow elevated owner") { Width = 10, Height = 10 });
         var target = InsertionTarget.Capture();
+        RequirePrivateClipboard();
         var delivered = await target.DeliverTake("Fictional elevated words.", owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None);
         Check("elevated window refused with paste card and text unchanged", !delivered.Sent && delivered.Card == DeliveryCard.ClipboardPaste && (await AskHost(directory)).plain == HostPlain);
         QuitHost(directory);

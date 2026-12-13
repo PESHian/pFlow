@@ -43,6 +43,7 @@ internal static partial class Program
     static async Task<TakeReport> FeedTake(string name, string audio, string mode, bool continuous, Whisper whisper, StateStore store, LivePreview preview,
         Capsule capsule, Func<TakeReport, LiveRecognizer?, Task>? during = null, Action? eachBlock = null, Action<string, string>? typed = null, TimeSpan? windowLimit = null, bool showCard = true)
     {
+        RequirePrivateClipboard();
         var report = new TakeReport { Name = name, Mode = LiveTextModes.Resolve(mode) };
         var trigger = new PFlow.Core.Trigger();
         var start = continuous ? Enumerable.Repeat(0, 1).Select(_ => { trigger.Press(0); trigger.Release(90); var action = trigger.Press(220); trigger.Release(300); return action; }).Single() : trigger.Press(0);
@@ -295,6 +296,7 @@ internal static partial class Program
                 if (take != "preview") Check(take + " live failure is shown, words kept", report.FailedAtMs > 0 && preview.Caption == "Live words stopped" && report.LiveWords.Length > 0);
                 capsule.Set(PFlow.Core.Phase.Processing); preview.Finishing();
                 string audio = Path.Combine(directory, take + ".wav"); File.Copy(Path.Combine(root, "latency-long.wav"), audio, true);
+                RequirePrivateClipboard();
                 var result = await pipeline.Run(audio, report.AudioMs / 1000, target, directory, owner.Handle, (phase, detail) => capsule.Set(phase, detail), CancellationToken.None, report.LiveWords);
                 preview.Clear();
                 var saved = new StateStore(directory).History;

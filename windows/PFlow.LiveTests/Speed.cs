@@ -170,6 +170,7 @@ internal static partial class Program
                 var target = InsertionTarget.Capture(); var timing = new Dictionary<string, double>();
                 var pipeline = new DictationPipeline(store, whisper, new LocalTextModel(directory, PackageAssets)) { Timing = (name, ms) => timing[name] = ms };
                 var watch = Stopwatch.StartNew();
+                RequirePrivateClipboard();
                 var result = await pipeline.Run(Path.Combine(root, audio), 20, target, directory, owner.Handle, (_, _) => { }, CancellationToken.None);
                 double total = watch.Elapsed.TotalMilliseconds;
                 var after = await AskHost(hostDirectory);

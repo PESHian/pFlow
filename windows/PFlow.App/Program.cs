@@ -38,8 +38,6 @@ internal sealed partial class Program : Application
     bool quitting;
     readonly OperationGate operations = new();
     long sessionId;
-    // How the next take was started: the activation key, unless the recording control was clicked.
-    string triggerSource = "key";
     // The Live text mode the current take read when it began.
     string takeMode = LiveTextModes.Off;
     // W6: the release and pFlow Dev each hold their own lock (AppIdentity), so a dev build runs beside the installed pFlow.
@@ -90,7 +88,7 @@ internal sealed partial class Program : Application
             _ = Task.Run(async () => { try { await textModel.Prewarm(); } catch { /* The next take verifies the file and reports it. */ } });
             // Only our abandoned private recording folders are removed. History/settings remain.
             foreach (var stale in Directory.EnumerateDirectories(directory, "recording-*")) Directory.Delete(stale, true);
-            capsule = new Capsule(store); capsule.OpenSettings += OpenSettings; capsule.ToggleRecording += ToggleRecording; capsule.OpenHistory += OpenHistory;
+            capsule = new Capsule(store);
             capsule.AudioLevel = () => recorder?.Level ?? 0;
             preview = new LivePreview(store) { KeepOpen = true };
             prompt = new PromptCard(store); prompt.SecondaryPressed += OpenSettings;
@@ -110,18 +108,7 @@ internal sealed partial class Program : Application
                 if (w != preview) spacingWatch.AddOwnWindow(h);
             };
             spacingWatch.Start();
-            var menu = new Forms.ContextMenuStrip();
-            menu.Items.Add(TrayMenu.ShowControl, null, (_, _) => Dispatcher.Invoke(capsule.Reveal));
-            menu.Items.Add(TrayMenu.Settings, null, (_, _) => Dispatcher.Invoke(OpenSettings));
-            menu.Items.Add(TrayMenu.Updates, null, (_, _) => Dispatcher.Invoke(OpenUpdates));
-            menu.Items.Add(TrayMenu.History, null, (_, _) => Dispatcher.Invoke(OpenHistory));
-            var enabled = new Forms.ToolStripMenuItem(TrayMenu.Enabled) { Checked = store.Preferences.Enabled, CheckOnClick = true };
-            enabled.CheckedChanged += (_, _) => { store.Preferences.Enabled = keyboard.Enabled = enabled.Checked; store.SavePreferences(); if (!enabled.Checked) Cancel(); };
-            menu.Items.Add(enabled);
-            trayCancel = menu.Items.Add(TrayMenu.Cancel, null, (_, _) => Dispatcher.Invoke(Cancel));
-            trayCancel.Visible = false;
-            menu.Opening += (_, _) => { if (trayCancel != null) trayCancel.Visible = TakeControls.CanCancel(phase); };
-            menu.Items.Add(TrayMenu.Quit, null, (_, _) => Dispatcher.Invoke(Quit));
+            var menu = CreateTrayMenu();
             trayIcon = TrayIcon.Current();
             tray = new Forms.NotifyIcon { Icon = trayIcon, Text = ThisCopy.Identity.DisplayName, Visible = true, ContextMenuStrip = menu };
             // The frame follows the taskbar: a DPI or theme change picks the icon again.
@@ -168,16 +155,27 @@ internal sealed partial class Program : Application
         try { return take(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { InsertionLog.Record("notice not saved: " + error.GetType().Name); return false; }
     }
+    internal Forms.ContextMenuStrip CreateTrayMenu()
+    {
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add(TrayMenu.CenterCapsule, null, (_, _) => Dispatcher.Invoke(capsule.ResetPosition));
+        menu.Items.Add(TrayMenu.Settings, null, (_, _) => Dispatcher.Invoke(OpenSettings));
+        menu.Items.Add(TrayMenu.Updates, null, (_, _) => Dispatcher.Invoke(OpenUpdates));
+        menu.Items.Add(TrayMenu.History, null, (_, _) => Dispatcher.Invoke(OpenHistory));
+        var enabled = new Forms.ToolStripMenuItem(TrayMenu.Enabled) { Checked = store.Preferences.Enabled, CheckOnClick = true };
+        enabled.CheckedChanged += (_, _) => { store.Preferences.Enabled = keyboard.Enabled = enabled.Checked; store.SavePreferences(); if (!enabled.Checked) Cancel(); };
+        menu.Items.Add(enabled);
+        trayCancel = menu.Items.Add(TrayMenu.Cancel, null, (_, _) => Dispatcher.Invoke(Cancel));
+        trayCancel.Visible = false;
+        menu.Opening += (_, _) => { if (trayCancel != null) trayCancel.Visible = TakeControls.CanCancel(phase); };
+        menu.Items.Add(TrayMenu.Quit, null, (_, _) => Dispatcher.Invoke(Quit));
+        return menu;
+    }
     void RefreshTrayIcon()
     {
         if (tray == null || quitting) return;
         var fresh = TrayIcon.Current(); var old = trayIcon;
         tray.Icon = trayIcon = fresh; old?.Dispose();
-    }
-    void ToggleRecording()
-    {
-        if (!store.Preferences.Enabled) { Notify("Turn on Dictation enabled in the tray menu first."); return; }
-        if (recorder == null && !operations.Busy) { triggerSource = "recording control"; try { OnTrigger(TriggerAction.Continuous); } finally { triggerSource = "key"; } }
     }
     void Set(Phase value, string? detail = null)
     {
@@ -261,7 +259,7 @@ internal sealed partial class Program : Application
             whisper.TakeStarted();
             starting.Begin(); WaveRecorder? listening = null;
             try {
-                Diagnostics.Recorder.BeginTake(new DiagField("trigger", action == TriggerAction.Continuous ? triggerSource == "key" ? "double tap (hands-free)" : triggerSource : "hold"),
+                Diagnostics.Recorder.BeginTake(new DiagField("trigger", action == TriggerAction.Continuous ? "double tap (hands-free)" : "hold"),
                     new DiagField("key", store.Preferences.ActivationKey), new DiagField("liveText", LiveTextModes.Resolve(store.Preferences.LiveTextMode)));
                 if (!whisper.FilesPresent) throw new InvalidOperationException("Install the Whisper model in Settings first. The complete Windows package must include its engine.");
                 sessionId = operations.Start(); takePressed = at;

@@ -40,6 +40,9 @@ internal static partial class Program
     static string Normalize(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
     [STAThread] static int Main(string[] args)
     {
+        bool simulate = args.Contains("--simulate-sharing");
+        RequirePrivateClipboard(simulate);
+        if (simulate) return 3; // The refusal test must never fall through into real desktop work.
         if (args.Length == 3 && args[1] == "--inline-host") return InlineHost(args[2]);
         if (args.Length == 3 && args[1] == "--hang-host") return HangHost(args[2]);
         // --touch-scroll: the VM has no touch digitizer, so the finger is a synthetic pointer device, which only WPF's
@@ -190,7 +193,9 @@ internal static partial class Program
             // The Copy card's copy stays on the clipboard: clipboard history (Win+V) must still leave it out. A copy of
             // the harness's own right after it is the positive control (the probe looks for both).
             string kept = "pflow fictional kept copy " + Guid.NewGuid().ToString("N")[..8], control = "pflow fictional history control " + Guid.NewGuid().ToString("N")[..8];
+            RequirePrivateClipboard();
             ClipboardLease.KeepCopy(IntPtr.Zero, kept); await Task.Delay(3000);
+            RequirePrivateClipboard();
             System.Windows.Forms.Clipboard.SetDataObject(control, true, 100, 100); await Task.Delay(3000);
             Console.WriteLine("HISTORY kept copy: " + kept); Console.WriteLine("HISTORY control: " + control);
             return;
@@ -236,11 +241,13 @@ internal static partial class Program
         string notepadVersion = "unknown"; try { notepadVersion = Process.GetProcessById(notepad.Current.ProcessId).MainModule?.FileVersionInfo.ProductVersion ?? "unknown"; } catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         Console.WriteLine($"NOTEPAD Windows {Environment.OSVersion.Version} ({RuntimeInformation.OSArchitecture}, test process {RuntimeInformation.ProcessArchitecture}); Notepad {notepadVersion}; field {target.Kind}");
         string transcript = File.ReadAllText(Path.Combine(root, "fictional-output.txt")).Trim();
+        RequirePrivateClipboard();
         var result = await target.DeliverTake(transcript, owner.Handle, false, new PFlow.Core.CaretSpacing(), () => false, CancellationToken.None);
         Check("Notepad offline speech fixture inserted", Normalize(Read(edit)) == Normalize(before + transcript));
         Check("Notepad insertion acknowledged", result.Sent && result.Status == "Inserted");
         End(edit); target = InsertionTarget.Capture(); before = Read(edit);
         string narration = string.Concat(Enumerable.Repeat("Fictional 李 👮🏽‍♀️ 123.\n\nRelated sentence. ", 1000));
+        RequirePrivateClipboard();
         result = await target.DeliverTake(narration, owner.Handle, false, new PFlow.Core.CaretSpacing(), () => false, CancellationToken.None);
         Check("Notepad long multiline Unicode inserted", Normalize(Read(edit)) == Normalize(before + " " + narration));
         Check("Notepad long insertion acknowledged", result.Sent && result.Status == "Inserted");
@@ -254,8 +261,10 @@ internal static partial class Program
         var edge = new ProcessStartInfo(edgePath) { UseShellExecute = false };
         foreach (var arg in new[] { "--user-data-dir=" + Path.Combine(root, "edge-fictional-profile"), "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--force-renderer-accessibility", "--app=" + new Uri(html).AbsoluteUri }) edge.ArgumentList.Add(arg);
         Process.Start(edge); var edgeWindow = await WindowWith(name + " form"); var edgeField = await Editor(edgeWindow); await Focus(edgeWindow, edgeField);
+        RequirePrivateClipboard();
         if (priorTarget != null) { var moved = await priorTarget.DeliverTake("Must not insert", owner.Handle, false, new PFlow.Core.CaretSpacing(), () => false, CancellationToken.None); Check("focus change to Edge refused", !moved.Sent && moved.Card == PFlow.Core.DeliveryCard.ClipboardPaste); }
         End(edgeField); var edgeTarget = InsertionTarget.Capture(); string edgeBefore = Read(edgeField);
+        RequirePrivateClipboard();
         var edgeResult = await edgeTarget.DeliverTake("Fictional Edge 李 123.\n\nSecond paragraph.", owner.Handle, false, new PFlow.Core.CaretSpacing(), () => false, CancellationToken.None);
         Check("Edge Unicode paragraphs inserted", Normalize(Read(edgeField)) == Normalize(edgeBefore + "Fictional Edge 李 123.\n\nSecond paragraph."));
         Check("Edge insertion acknowledged", edgeResult.Sent && edgeResult.Status == "Inserted");
@@ -494,16 +503,15 @@ internal static partial class Program
             var metadata = target.ApplicationId;
             text.Focus(); await Task.Delay(100);
             Check("target application identity retained", target.ApplicationId == metadata && metadata.Length > 0);
-            var store = new PFlow.Core.StateStore(directory); capsule = new Capsule(store); int clicks = 0;
+            var store = new PFlow.Core.StateStore(directory); capsule = new Capsule(store);
             Check("capsule starts hidden", !capsule.IsVisible);
-            capsule.ToggleRecording += () => { clicks++; capsule.Set(clicks == 1 ? PFlow.Core.Phase.Continuous : PFlow.Core.Phase.Idle); };
             var focused = AutomationElement.FocusedElement.GetRuntimeId(); var foreground = Native.GetForegroundWindow();
-            capsule.Reveal(); await Task.Delay(150);
+            capsule.Set(PFlow.Core.Phase.Recording); await Task.Delay(150);
             Check("showing capsule preserves original field", Native.GetForegroundWindow() == foreground && AutomationElement.FocusedElement.GetRuntimeId().SequenceEqual(focused));
             ScreenPoint cursor; Check("read fixture cursor position", GetPhysicalCursorPos(out cursor));
             try {
                 double oldLeft = capsule.Left, oldTop = capsule.Top;
-                var dragButton = AutomationElement.FromHandle(capsule.Handle).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, "Start recording"));
+                var dragButton = AutomationElement.FromHandle(capsule.Handle).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, "Recording"));
                 var dragRect = dragButton.Current.BoundingRectangle;
                 int dragX = (int)(dragRect.X + dragRect.Width / 2), dragY = (int)(dragRect.Y + dragRect.Height / 2);
                 SetPhysicalCursorPos(dragX, dragY);
@@ -514,22 +522,22 @@ internal static partial class Program
                     Native.Send(new Native.Input { Type = 0, Data = new() { Mouse = new() { Flags = 4 } } });
                 });
                 await Task.Delay(150);
-                Console.WriteLine($"Drag diagnostic before={oldLeft:F1},{oldTop:F1} after={capsule.Left:F1},{capsule.Top:F1} clicks={clicks}");
-                Check("drag moves capsule without recording", Math.Abs(capsule.Left - oldLeft) > 4 && clicks == 0);
+                Console.WriteLine($"Drag diagnostic before={oldLeft:F1},{oldTop:F1} after={capsule.Left:F1},{capsule.Top:F1}");
+                Check("drag moves capsule", Math.Abs(capsule.Left - oldLeft) > 4);
                 Check("drag position persisted", new PFlow.Core.StateStore(directory).Preferences.CapsuleX == capsule.Left);
                 Check("drag preserves original foreground", Native.GetForegroundWindow() == foreground);
                 Check("drag preserves original field", AutomationElement.FocusedElement.GetRuntimeId().SequenceEqual(focused));
                 capsule.Left = oldLeft; capsule.Top = oldTop;
 
-                for (int i = 0; i < 2; i++) {
-                    string label = i == 0 ? "Start recording" : "Recording";
+                foreach (bool right in new[] { false, true }) {
+                    const string label = "Recording";
                     var record = AutomationElement.FromHandle(capsule.Handle).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, label));
                     Check("capsule exposes " + label, record != null);
                     var rectangle = record!.Current.BoundingRectangle;
                     Check("point to physical capsule control", SetPhysicalCursorPos((int)(rectangle.X + rectangle.Width / 2), (int)(rectangle.Y + rectangle.Height / 2)));
-                    Native.Send(new Native.Input { Type = 0, Data = new() { Mouse = new() { Flags = 2 } } }, new Native.Input { Type = 0, Data = new() { Mouse = new() { Flags = 4 } } });
+                    Native.Send(new Native.Input { Type = 0, Data = new() { Mouse = new() { Flags = right ? 8u : 2u } } }, new Native.Input { Type = 0, Data = new() { Mouse = new() { Flags = right ? 16u : 4u } } });
                     await Task.Delay(150);
-                    Check("only the idle click starts a take", clicks == 1 && capsule.IsVisible);
+                    Check("click leaves the recording capsule alone", capsule.IsVisible && capsule.ContextMenu == null);
                     Check("capsule click keeps original foreground", Native.GetForegroundWindow() == foreground);
                     Check("capsule click keeps original text field", AutomationElement.FocusedElement.GetRuntimeId().SequenceEqual(focused));
                 }
@@ -829,6 +837,7 @@ internal static partial class Program
                 var timing = new Dictionary<string, double>();
                 var pipeline = new DictationPipeline(store, whisper, model) { Timing = (name, ms) => timing[name] = ms };
                 var watch = Stopwatch.StartNew();
+                RequirePrivateClipboard();
                 var result = await pipeline.Run(Path.Combine(directory, "speech.wav"), 2.6, target, directory, owner.Handle, (phase, detail) => { stages.Add(phase); details.Add(detail); }, CancellationToken.None);
                 if (insertionLatencyOnly) { Console.WriteLine($"TOTAL_PIPELINE_MS={watch.Elapsed.TotalMilliseconds:F0}"); foreach (var stage in timing) Console.WriteLine($"STAGE {stage.Key}={stage.Value:F0}"); }
                 Check("production pipeline inserts in Notepad", result.Status == "Inserted" && Normalize(Read(edit)) == Normalize(before + "Morgan checked the blue bicycle."));

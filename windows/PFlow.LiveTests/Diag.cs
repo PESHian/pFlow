@@ -44,6 +44,7 @@ internal static partial class Program
         var final = Stopwatch.StartNew();
         DictationPipeline.Result run;
         try {
+            RequirePrivateClipboard();
             run = await pipeline.Run(wav, result.Report.AudioMs / 1000, target, directory, owner, (_, _) => { }, CancellationToken.None, result.Report.LiveWords,
                 spacing ?? new CaretSpacing(), null, result.Report.FinishedPieces);
         } catch (RecognitionFailure error) {

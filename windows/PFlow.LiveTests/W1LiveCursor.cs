@@ -74,6 +74,13 @@ internal static partial class Program
 
     static void W1GuardChecks()
     {
+        using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--simulate-sharing") {
+            UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true
+        })!;
+        string reason = child.StandardError.ReadToEnd().Trim();
+        child.WaitForExit();
+        Check("sharing refuses launch", child.ExitCode == 2 && reason.Contains("VM clipboard sharing") && !reason.Contains('\n'));
+
         var blank = new int[128 * 24];
         var blink = new int[blank.Length];
         for (int i = 0; i < 24; i++) blink[i * 128] = 0xffffff;
@@ -81,18 +88,6 @@ internal static partial class Program
         Check("ack without paint fails even with blinking caret", !Painted(true, PaintedColumns(128, blank, blink, ink, [])));
         Check("Live Off motion excluded", !Painted(true, PaintedColumns(128, blank, ink, ink, Enumerable.Range(0, ink.Length).ToHashSet())));
         Check("visible synthetic ink passes", Painted(true, PaintedColumns(128, blank, ink, ink, [])));
-    }
-
-    static string CharKind(string s)
-    {
-        if (s.Length == 0) return "none";
-        var kinds = new List<string>();
-        foreach (char c in s) {
-            if (c is '\r' or '\n') kinds.Add("lineBreak");
-            else if (char.IsWhiteSpace(c)) kinds.Add("space");
-            else kinds.Add("other");
-        }
-        return string.Join(",", kinds);
     }
 
     static Rectangle CaretArea(IntPtr hwnd)
@@ -200,6 +195,34 @@ internal static partial class Program
         store.Preferences.ActivationKey = "rightAlt";
         store.SavePreferences();
 
+        if (appArg == "tray") {
+            var control = new Capsule(store);
+            try {
+                typeof(PFlow.Windows.Program).GetField("store", AppFields)!.SetValue(app, store);
+                typeof(PFlow.Windows.Program).GetField("capsule", AppFields)!.SetValue(app, control);
+                using var menu = app.CreateTrayMenu();
+                var items = menu.Items.Cast<System.Windows.Forms.ToolStripItem>().ToArray();
+                foreach (var phase in Enum.GetValues<Phase>()) {
+                    control.Set(phase);
+                    await Task.Delay(100);
+                    Console.WriteLine($"W1_VISIBILITY phase={phase} visible={control.IsVisible}");
+                    Check("capsule visible only for active phases", control.IsVisible == TakeControls.CanCancel(phase));
+                }
+                var center = items.SingleOrDefault(item => item.Text == "Center capsule at bottom");
+                Check("tray centers capsule without an idle control", center != null && !items.Any(item => item.Text == "Show recording control") && !control.IsVisible);
+                Check("capsule has no idle actions", control.ContextMenu == null && typeof(Capsule).GetEvent("ToggleRecording") == null);
+                store.Preferences.CapsuleX = 100;
+                store.Preferences.CapsuleY = 100;
+                store.Preferences.CapsulePositionVersion = 1;
+                store.SavePreferences();
+                center!.PerformClick();
+                var saved = new StateStore(directory).Preferences;
+                Check("tray resets the saved position without showing the capsule", !control.IsVisible &&
+                    saved.CapsuleX == -1 && saved.CapsuleY == -1 && saved.CapsulePositionVersion == 0);
+            } finally { control.Close(); }
+            return;
+        }
+
         var diag = new DiagnosticRecorder();
         Diagnostics.Recorder = diag;
         var logLines = new List<string>();
@@ -209,6 +232,9 @@ internal static partial class Program
         diag.Compact = line => { InsertionLog.Append(line); lock (logLock) logLines.Add(line); };
 
         await using var whisper = new Whisper(directory, assets);
+        string? longScript = harnessArgs.Contains("--long20") ? "long20" : harnessArgs.Contains("--long6") ? "long6" : null;
+        bool lateCancel = harnessArgs.Contains("--late-cancel");
+        if (longScript != null) whisper.SelectedEngine = () => store.Preferences.SpeechListener;
         await whisper.Prewarm();
         var textModel = new LocalTextModel(directory, assets);
         var capsule = new Capsule(store);
@@ -224,8 +250,6 @@ internal static partial class Program
         var cancelMethod = (Action)Delegate.CreateDelegate(typeof(Action), app,
             typeof(PFlow.Windows.Program).GetMethod("Cancel", AppFields)!);
 
-        capsule.ToggleRecording += (Action)Delegate.CreateDelegate(typeof(Action), app,
-            typeof(PFlow.Windows.Program).GetMethod("ToggleRecording", AppFields)!);
         KeyboardHook.PersonTag = PersonTag;
         using var keys = new KeyboardHook(onTrigger, "rightAlt") { Enabled = true };
         using var spacingWatch = app.CreateSpacingWatch(keys.IsActivationKey);
@@ -244,7 +268,7 @@ internal static partial class Program
         var restoreTimer = new System.Windows.Threading.DispatcherTimer(
             TimeSpan.FromMilliseconds(200),
             System.Windows.Threading.DispatcherPriority.Background,
-            (_, _) => ClipboardLease.RestorePending(),
+            (_, _) => { if (ClipboardLease.Waiting) RequirePrivateClipboard(); ClipboardLease.RestorePending(); },
             app.Dispatcher);
         restoreTimer.Start();
         spacingWatch.Start();
@@ -269,6 +293,7 @@ internal static partial class Program
 
         async Task<bool> MarkerReturned()
         {
+            RequirePrivateClipboard();
             if (DocsRead(true) == marker) return true;
             Console.WriteLine($"W1_MARKER_MISS {markerStart} after={Native.GetClipboardSequenceNumber()} ownerAfter={ClipboardOwner()} pending={ClipboardLease.Waiting}");
             var clock = Stopwatch.StartNew();
@@ -279,6 +304,9 @@ internal static partial class Program
             return restored;
         }
 
+        var release = new Stopwatch();
+        long lastAck = 0, longestGap = 0, landedMs = -1;
+        int maxBytes = 0;
         Phase AppPhase() => (Phase)typeof(PFlow.Windows.Program).GetField("phase", AppFields)!.GetValue(app)!;
         bool AppBusy() => ((OperationGate)typeof(PFlow.Windows.Program).GetField("operations", AppFields)!.GetValue(app)!).Busy;
         LiveCursorSession? AppLiveCursor() => (LiveCursorSession?)typeof(PFlow.Windows.Program).GetField("liveCursor", AppFields)!.GetValue(app);
@@ -289,9 +317,10 @@ internal static partial class Program
             RunRealAppTake(string label, IntPtr win, string wavPath, bool continuous, string mode,
                 Func<LiveCursorSession, Task<bool>>? interrupt = null)
         {
+            RequirePrivateClipboard(harnessArgs.Contains("--simulate-sharing-at-take"));
             if (store.Preferences.LiveTextMode != mode) store.Preferences.LiveTextMode = mode;
             int histBefore = store.History.Count;
-            byte[] pcm = Pcm(wavPath);
+            byte[] pcm = longScript == null ? Pcm(wavPath) : File.ReadAllBytes(wavPath);
             WaveRecorder.TestAudioPcm = () => pcm;
             WaveRecorder.TestAudioFinished = false;
 
@@ -301,7 +330,9 @@ internal static partial class Program
 
             bool control = label.EndsWith("-control");
             bool measure = control || label.Contains("-take");
-            var area = measure ? CaretArea(win) : System.Drawing.Rectangle.Empty;
+            // Every take starts in the same empty field. Writer sometimes exposes its
+            // caret only after the control, so keep the control's screen coordinates.
+            var area = control ? CaretArea(win) : measure ? controlArea : System.Drawing.Rectangle.Empty;
             // Never retain browser chrome, including the document address.
             if (measure && label.Contains("Google-Docs")) {
                 GetWindowRect(win, out var bounds);
@@ -339,13 +370,23 @@ internal static partial class Program
 
             // Let fictional audio stream through WaveRecorder -> LiveRecognizer -> Program.ShowLive -> LiveCursorSession.
             var takeWatch = Stopwatch.StartNew();
-            while (takeWatch.ElapsedMilliseconds < 25000) {
+            long progressAt = 60000;
+            while (takeWatch.ElapsedMilliseconds < pcm.Length / 32 + 25000) {
                 if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
                 activeCursor = AppLiveCursor();
                 if (activeCursor != null) {
+                    if (longScript != null && activeCursor.ConfirmedShownUpdates > confirmedShown) {
+                        longestGap = Math.Max(longestGap, takeWatch.ElapsedMilliseconds - lastAck);
+                        lastAck = takeWatch.ElapsedMilliseconds;
+                        maxBytes = activeCursor.MaxMarkBytes;
+                    }
                     confirmedShown = Math.Max(confirmedShown, activeCursor.ConfirmedShownUpdates);
                     maxChars = Math.Max(maxChars, activeCursor.MaxConfirmedChars);
                     if (activeCursor.UsingCursor) startedCursor = true;
+                }
+                if (longScript != null && takeWatch.ElapsedMilliseconds >= progressAt) {
+                    Console.WriteLine($"W1_PROGRESS {label} ms={takeWatch.ElapsedMilliseconds} shown={confirmedShown} lastMs={lastAck} maxBytes={maxBytes} preview={previewSeen}");
+                    progressAt += 60000;
                 }
                 if (measure && takeWatch.ElapsedMilliseconds >= nextSample && Native.GetForegroundWindow() == win) {
                     samples.Add((Frame(area), activeCursor?.ConfirmedShownUpdates > 0 && activeCursor.IsComposingActive));
@@ -382,6 +423,11 @@ internal static partial class Program
             }
             if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
 
+            if (longScript != null) {
+                maxBytes = Math.Max(maxBytes, activeCursor?.MaxMarkBytes ?? 0);
+                longestGap = Math.Max(longestGap, takeWatch.ElapsedMilliseconds - lastAck);
+                canceled = lateCancel;
+            }
             if (canceled) {
                 if (!continuous) Native.Send(Person(0xA5, true, true));
                 cancelMethod();
@@ -391,19 +437,35 @@ internal static partial class Program
                 return (startedCursor, confirmedShown, maxChars, maxPaintColumns, previewSeen, false, "", AppPromptVisible());
             }
 
+            RequirePrivateClipboard();
             // Release trigger key (or second tap for continuous) to trigger Program.DelayedFinish -> Program.Finish.
             if (continuous) {
                 Native.Send(Person(0xA5, false, true)); await Task.Delay(45);
+                release.Restart();
                 Native.Send(Person(0xA5, true, true));
             } else {
                 Native.Send(Person(0xA5, true, true));
             }
 
+            // A long final insertion is larger than any possible composing mark.
+            void ObserveLanding()
+            {
+                if (longScript == null || landedMs >= 0 || Native.GetForegroundWindow() != win) return;
+                try {
+                    if (AutomationElement.FocusedElement?.TryGetCurrentPattern(TextPattern.Pattern, out var value) == true) {
+                        var range = ((TextPattern)value).DocumentRange;
+                        if (range.GetText(LiveCursorState.DefaultMaxBytes + 1).Length > LiveCursorState.DefaultMaxBytes)
+                            landedMs = release.ElapsedMilliseconds;
+                    }
+                } catch (Exception error) when (error is ElementNotAvailableException or InvalidOperationException or COMException) { }
+            }
             var waitEnd = Stopwatch.StartNew();
-            while (waitEnd.ElapsedMilliseconds < 45000 && (AppBusy() || AppPhase() is Phase.Recording or Phase.Continuous or Phase.Processing or Phase.Inserting)) {
+            while (waitEnd.ElapsedMilliseconds < (longScript == null ? 45000 : 3600000) && (AppBusy() || AppPhase() is Phase.Recording or Phase.Continuous or Phase.Processing or Phase.Inserting)) {
                 if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
+                if (AppPhase() == Phase.Inserting) ObserveLanding();
                 await Task.Delay(50);
             }
+            ObserveLanding();
             await Task.Delay(300);
             WaveRecorder.TestAudioPcm = null;
             if (control && samples.Count > 0) {
@@ -441,6 +503,39 @@ internal static partial class Program
             await clearField();
             caretSpacing.OnWindowChanged(win.ToInt64());
             await Tap(0x23, extended: true);
+
+            if (longScript != null) {
+                string path = Path.Combine(wavDir, longScript);
+                int oldCount = store.History.Count;
+                var take = await RunRealAppTake(longScript, win, path + ".pcm", true, LiveTextModes.Show);
+                long appDone = release.ElapsedMilliseconds;
+                long memory = Environment.WorkingSet / 1048576;
+                bool clip = await MarkerReturned();
+                string document = await readField();
+                long readAt = release.ElapsedMilliseconds;
+                if (stripTrailingBreak) document = DocsMatch.TrimSingleTerminator(document);
+                static string Words(string text) => string.Join(" ", System.Text.RegularExpressions.Regex.Matches(
+                    text.ToLowerInvariant(), "[a-z]+").Select(match => match.Value));
+                string[] script = File.ReadAllLines(path + ".txt");
+                string expected = Words(string.Join(" ", script)), actual = Words(document);
+                bool first = actual.StartsWith(Words(script[0]) + " "), last = actual.EndsWith(" " + Words(script[^1]));
+                int duration = (int)(new FileInfo(path + ".pcm").Length / 32);
+                bool exact = lateCancel ? document.Length == 0 && store.History.Count == oldCount
+                    : take.HistoryAdded && DocsMatch.Exact(document, take.FinalText, true);
+                double dispatch = -1;
+                if (!lateCancel && File.Exists(Path.Combine(directory, "last-processing-times.json"))) {
+                    using var time = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "last-processing-times.json")));
+                    dispatch = time.RootElement.GetProperty("releaseToTextMs").GetDouble();
+                }
+                int wordCount = actual.Length == 0 ? 0 : actual.Split(' ').Length;
+                bool parakeet = whisper.FinishedEngine.StartsWith("Parakeet");
+                Console.WriteLine($"W1_LONG {appName} duration={duration} cancel={lateCancel} parakeet={parakeet} started={take.StartedCursor} updates={take.ConfirmedShown} lastAckMs={lastAck} longestGapMs={longestGap} maxBytes={maxBytes} preview={take.PreviewShown} exact={exact} first={first} last={last} words={wordCount} scriptWords={expected.Split(' ').Length} dispatchMs={dispatch} landedMs={landedMs} doneMs={appDone} readByMs={readAt} processMiB={memory} clip={clip} leftovers={leftovers}");
+                await clearField();
+                Check("long take stayed live and cleared cleanly", take.StartedCursor && !take.PreviewShown && !take.PromptShown
+                    && maxBytes is > 0 and <= LiveCursorState.DefaultMaxBytes && lastAck >= duration - 5000 && WaveRecorder.TestAudioFinished
+                    && exact && clip && leftovers == 0 && (lateCancel || parakeet && first && last));
+                return;
+            }
 
             noise = null;
             var control = await RunRealAppTake(appName + "-control", win, wav1, false, LiveTextModes.Off);
@@ -489,7 +584,15 @@ internal static partial class Program
             await clearField();
             caretSpacing.OnWindowChanged(win.ToInt64());
             const string seed = "West East";
-            DocsText(seed); await Task.Delay(300);
+            // Notepad can reorder a burst of Unicode key events before the take even starts.
+            if (appName == "Notepad") {
+                Check("Notepad Undo seed available", await DocsClipboard(seed));
+                Keys(0x11, 0x56);
+            } else DocsText(seed);
+            await Task.Delay(300);
+            string seeded = await readField();
+            if (stripTrailingBreak) seeded = DocsMatch.TrimSingleTerminator(seeded);
+            Check($"{appName} Undo seed exact before dictation", seeded == seed);
             for (int n = 0; n < 4; n++) await Tap(0x25, extended: true);
             await Task.Delay(250);
             var undoTake = await RunRealAppTake($"{appName}-undo", win, wav1, false, LiveTextModes.Show);
@@ -719,6 +822,7 @@ internal static partial class Program
             Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(350);
         }
 
+        RequirePrivateClipboard();
         var original = System.Windows.Forms.Clipboard.GetDataObject();
         try {
             bool Want(string name) => appArg == "all" || appArg == name;
@@ -747,7 +851,7 @@ internal static partial class Program
                         Keys(0x11, 0x5A); await Task.Delay(500);
                         string afterUndoRaw = await DocsSnapshot(stripDocTrailingBreak: false);
                         string afterUndoTrim = DocsMatch.TrimSingleTerminator(afterUndoRaw);
-                        Console.WriteLine($"W1_UNDO_COMPARE {label} mode={mode} cursor={take.StartedCursor} hist={take.HistoryAdded} finalLen={take.FinalText.Length} emptyLen={emptyRaw.Length} emptyKinds={CharKind(emptyRaw)} beforeLen={beforeUndoRaw.Length} afterRawLen={afterUndoRaw.Length} afterTrimLen={afterUndoTrim.Length} rawKinds={CharKind(afterUndoRaw)} trimKinds={CharKind(afterUndoTrim)}");
+                        Console.WriteLine($"W1_UNDO_COMPARE {label} mode={mode} cursor={take.StartedCursor} hist={take.HistoryAdded} finalLen={take.FinalText.Length} emptyLen={emptyRaw.Length} beforeLen={beforeUndoRaw.Length} afterRawLen={afterUndoRaw.Length} afterTrimLen={afterUndoTrim.Length}");
                     }
                     await ClearGoogleDoc(docsWin);
                 }
@@ -755,7 +859,7 @@ internal static partial class Program
                 return;
             }
 
-            if (Want("notepad") || Want("hooks")) {
+            if (Want("notepad") || Want("hooks") || appArg == "behind") {
                 string npFile = Path.Combine(directory, "w1-notepad.txt");
                 File.WriteAllText(npFile, "");
                 foreach (var p in Process.GetProcessesByName("Notepad")) { try { p.Kill(true); p.WaitForExit(2000); } catch { } }
@@ -773,7 +877,34 @@ internal static partial class Program
                     await Front(npWin, "Notepad"); npDoc?.SetFocus(); await Task.Delay(400);
                     async Task ClearNp() { await Front(npWin, "Notepad"); npDoc?.SetFocus(); await Task.Delay(80); Keys(0x11, 0x41); await Task.Delay(80); Native.Send(Native.Key(8), Native.Key(8, true)); await Task.Delay(180); }
                     async Task<string> ReadNp() { await Front(npWin, "Notepad"); npDoc?.SetFocus(); await Task.Delay(60); return await DocsSnapshot(stripDocTrailingBreak: false); }
-                    if (Want("hooks")) {
+                    if (appArg == "behind") {
+                        var settings = new SettingsWindow(store, whisper, textModel, keys, () => { }, AppBusy);
+                        settings.Show();
+                        try {
+                            await Task.Delay(400);
+                            await ClearNp();
+                            bool covered = false, cleared = false;
+                            var result = await RunRealAppTake("settings-behind", npWin, wavLong, true, LiveTextModes.Show, async cursor => {
+                                var handle = new WindowInteropHelper(settings).Handle;
+                                GetWindowRect(handle, out var bounds);
+                                var point = new ScreenPoint { X = (bounds.Left + bounds.Right) / 2, Y = (bounds.Top + bounds.Bottom) / 2 };
+                                covered = settings.IsVisible && GetAncestor(WindowFromPoint(point), 2) == npWin;
+                                if (!covered) return true;
+                                GetPhysicalCursorPos(out var previous);
+                                SetPhysicalCursorPos(point.X, point.Y);
+                                mouse_event(2, 0, 0, 0, 0); await Task.Delay(60);
+                                mouse_event(4, 0, 0, 0, 0); await Task.Delay(250);
+                                SetPhysicalCursorPos(previous.X, previous.Y);
+                                cleared = !cursor.IsComposingActive && AppPreviewActive();
+                                return false;
+                            });
+                            bool clip = await MarkerReturned();
+                            bool exact = DocsMatch.Exact(DocsMatch.TrimSingleTerminator(await ReadNp()), result.FinalText, true);
+                            Console.WriteLine($"W1_BEHIND covered={covered} cleared={cleared} preview={result.PreviewShown} exact={exact} clip={clip} leftovers={leftovers}");
+                            Check("Settings behind the editor does not intercept the click", covered && cleared && result.ConfirmedShown > 0
+                                && result.PreviewShown && result.HistoryAdded && !result.PromptShown && exact && clip && leftovers == 0);
+                        } finally { settings.Close(); }
+                    } else if (Want("hooks")) {
                         var install = spacingWatch.InstallHook;
                         foreach (int fail in new[] { 13, 14, 0 }) {
                             spacingWatch.InstallHook = (id, callback) => id == fail ? 0 : install(id, callback);
@@ -1121,6 +1252,7 @@ internal static partial class Program
             preview.Close();
             capsule.Close();
             InsertionLog.Written -= CountLeftover;
+            RequirePrivateClipboard();
             if (original == null) System.Windows.Forms.Clipboard.Clear();
             else await DocsClipboard(original);
         }

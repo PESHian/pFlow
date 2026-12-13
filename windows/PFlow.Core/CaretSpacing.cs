@@ -31,13 +31,8 @@ public sealed class CaretSpacing
         lock (sync) state = BeforeCaret.Unknown;
     }
 
-    public static bool ClickInOwnWindow(int x, int y, ReadOnlySpan<WorkArea> ownVisibleWindows)
-    {
-        foreach (var r in ownVisibleWindows)
-            if (x >= r.X && x < r.X + r.Width && y >= r.Y && y < r.Y + r.Height)
-                return true;
-        return false;
-    }
+    public static bool ClickInOwnWindow(IntPtr topWindow, ReadOnlySpan<IntPtr> ownWindows) =>
+        topWindow != IntPtr.Zero && ownWindows.Contains(topWindow);
 
     /// A dead key (< 0), no character (0), more than one character (> 1), or a control/surrogate char gives null (Unknown).
     public static char? SingleTypedChar(int unicodeCount, ReadOnlySpan<char> chars) =>

@@ -44,7 +44,6 @@ internal static partial class Program
         var store = new StateStore(directory);
         var capsule = new Capsule(store) { AudioLevel = () => 0.5 };
         var messages = new List<string>();
-        capsule.ToggleRecording += () => messages.Add("CLICK");
         try {
             capsule.Set(Phase.Recording); await Task.Delay(400); await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
             HwndSource.FromHwnd(capsule.Handle)?.AddHook((IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled) => {
@@ -132,6 +131,7 @@ internal static partial class Program
                 var selection = ((TextPattern)field.GetCurrentPattern(TextPattern.Pattern)).GetSelection();
                 Console.WriteLine($"CHROMIUM {label}: before text=[{Show(before)}] value=[{Show(valueBefore)}] selections={selection.Length} selectionText=[{(selection.Length > 0 ? Show(selection[0].GetText(-1)) : "")}]");
                 string result;
+                RequirePrivateClipboard();
                 try { result = (await target.DeliverTake("Fictional words one two.", owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None)).Status; }
                 catch (Exception error) { result = "EXCEPTION " + error.GetType().Name + ": " + error.Message; }
                 await Task.Delay(300);
@@ -195,6 +195,7 @@ internal static partial class Program
             string outcome; string result; uint clipboardBefore = Native.GetClipboardSequenceNumber();
             try {
                 var target = InsertionTarget.Capture();
+                RequirePrivateClipboard();
                 var delivered = await target.DeliverTake(text, owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None);
                 result = delivered.Status;
                 outcome = delivered.Sent ? "delivered" : "card";
@@ -222,12 +223,15 @@ internal static partial class Program
             var pipeline = new DictationPipeline(store, whisper, model);
             var prepared = new DictationPipeline.Prepared("Fictional card words.", null, 3);
             var results = new List<DictationPipeline.Result>(); uint clipboard = Native.GetClipboardSequenceNumber();
+            RequirePrivateClipboard();
             for (int i = 0; i < 3; i++) results.Add(await pipeline.Deliver(prepared, 1.0, new RefusedTarget(Delivery.PasswordStatus, DeliveryCard.CopyOnly), IntPtr.Zero, (_, _) => { }, CancellationToken.None));
             Check("the card is offered on every refused take (3 of 3)", results.All(r => r.Prompt is { } p && p.Text == "Fictional card words." && p.Reason == Delivery.PasswordStatus && p.Card == DeliveryCard.CopyOnly));
             Check("each refused take is in History with its status", store.History.Count == 3 && store.History.All(h => h.Text == "Fictional card words." && h.InsertionStatus == Delivery.PasswordStatus));
             Check("the clipboard was never touched for password refusal", Native.GetClipboardSequenceNumber() == clipboard);
+            RequirePrivateClipboard();
             var sent = await pipeline.Deliver(prepared, 1.0, new InsertingTarget(), IntPtr.Zero, (_, _) => { }, CancellationToken.None);
             Check("an inserted take never offers the card", sent.Prompt == null && sent.Status == "Inserted");
+            RequirePrivateClipboard();
             var keptShown = await pipeline.Run(Path.Combine(directory, "missing-fictional.wav"), 1.0, new RefusedTarget(Delivery.ClipboardStatus, DeliveryCard.CopyOnly), directory, IntPtr.Zero, (_, _) => { }, CancellationToken.None, "Fictional live words.");
             Check("a failed final with live words shown offers them in the card", keptShown.Status == LiveTake.KeptStatus && keptShown.Prompt is { } k && k.Text == "Fictional live words." && k.Reason.StartsWith(LiveTake.KeptStatus));
         } finally { Directory.Delete(directory, true); }
