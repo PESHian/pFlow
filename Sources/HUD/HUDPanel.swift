@@ -2,6 +2,9 @@ import AppKit
 import SwiftUI
 
 final class HUDPanel: NSPanel, NSWindowDelegate {
+    // WindowServer passes fully clear pixels through to the window underneath.
+    // Keep the pill's four corners hittable without squaring the card's shadow.
+    private static let capsuleBacking = NSColor(white: 0, alpha: 0.01)
     private var positioning = false
     private let model: HUDModel
     /// Where the saved spot lives (tests pass a scratch domain).
@@ -31,7 +34,8 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
         isOpaque = false
         // Closed when replaced by a fresh panel; ARC owns it, not AppKit.
         isReleasedWhenClosed = false
-        backgroundColor = .clear
+        ignoresMouseEvents = false
+        backgroundColor = Self.capsuleBacking
         hasShadow = false // the capsule draws its own look; the card turns the window shadow on
 
         let hosting = DraggableHUDView(rootView: RecordingHUDView(model: model))
@@ -49,6 +53,7 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
     /// shadow follows the rounded card because the window itself is clear.
     func showsCardShadow(_ on: Bool) {
         guard hasShadow != on else { return }
+        backgroundColor = on ? .clear : Self.capsuleBacking
         hasShadow = on
         invalidateShadow()
     }

@@ -418,9 +418,11 @@ struct LiveTextTests {
         hud.offerCopy("The harbor opens at dawn.")
         hud.model.onCopy?()
         #expect(!hud.model.copied, "still Copy, to press again")
+        #expect(ReasonLog.recent.contains("card: copyPressed=1 wrote=false"))
         hud.writeClipboard = { _ in true }
         hud.model.onCopy?()
         #expect(hud.model.copied)
+        #expect(ReasonLog.recent.contains("card: copyPressed=1 wrote=true"))
     }
 
     /// The capsule is one low pill (70x22 pt) in every phase;

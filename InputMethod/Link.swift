@@ -146,6 +146,10 @@ final class Link {
     }
 
     func deactivated(_ controller: PFlowInputController) {
+        if current === controller {
+            current = nil
+            currentClient = nil
+        }
         let event = core.deactivated(controller: ObjectIdentifier(controller))
         note("deactivated event=\(event == .none ? "none" : "fired")")
         apply(event)

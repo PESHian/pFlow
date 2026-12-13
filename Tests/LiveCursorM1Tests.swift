@@ -10,6 +10,7 @@ private final class FakeMarkedClient: LiveMarkedClient {
     var currentMarked: String = ""
     var markedHistory: [String] = []
     var stickMarkedOnClear = false
+    var reportsEmpty = false
 
     init(bundle: String? = "com.apple.TextEdit") { self.bundle = bundle }
 
@@ -19,7 +20,7 @@ private final class FakeMarkedClient: LiveMarkedClient {
         currentMarked = text
     }
 
-    var markedLength: Int { (currentMarked as NSString).length }
+    var markedLength: Int { reportsEmpty ? 0 : (currentMarked as NSString).length }
 }
 
 private final class DummyController {}
@@ -64,6 +65,167 @@ private struct StateTableFile: Decodable {
 
 @MainActor
 struct LiveCursorM1Tests {
+
+    @Test func anInactiveClientCannotAnswerTheFirstMark() {
+        let core = InputMethodHelperCore()
+        let old = DummyController(), fresh = DummyController()
+        let stale = FakeMarkedClient(bundle: "test"), new = FakeMarkedClient(bundle: "test")
+        _ = core.begin(takeID: "t", bundle: "test", after: 10)
+        _ = core.activated(controller: ObjectIdentifier(old), client: stale, at: 11)
+        #expect(core.deactivated(controller: ObjectIdentifier(old)) == .interrupted(takeID: "t", reason: "bindingLost"))
+        #expect(core.rebind(takeID: "t", after: 10) == .none)
+        #expect(!core.mark(takeID: "t", text: "draft").ok)
+        #expect(stale.markedHistory.isEmpty)
+        #expect(core.activated(controller: ObjectIdentifier(fresh), client: new, at: 12)
+                == .attached(takeID: "t", bundle: "test", at: 12))
+        #expect(core.mark(takeID: "t", text: "draft").markedLength == 5)
+        #expect(core.deactivated(controller: ObjectIdentifier(old)) == .none)
+        #expect(new.markedLength == 5)
+    }
+
+    @Test func zeroLengthClientIsClearedAndDroppedOnDeactivate() {
+        let core = InputMethodHelperCore()
+        let controller = DummyController()
+        let client = FakeMarkedClient(bundle: "test")
+        client.reportsEmpty = true
+        _ = core.begin(takeID: "t", bundle: "test", after: 10)
+        _ = core.activated(controller: ObjectIdentifier(controller), client: client, at: 11)
+        #expect(core.mark(takeID: "t", text: "draft").markedLength == 0)
+        #expect(core.deactivated(controller: ObjectIdentifier(controller)) == .interrupted(takeID: "t", reason: "bindingLost"))
+        #expect(client.currentMarked.isEmpty)
+        #expect(!core.mark(takeID: "t", text: "later").ok)
+    }
+
+    private func waitingForProof() -> InputMethodLink {
+        let link = InputMethodLink()
+        link.hooks.guardActive = { true }
+        link.hooks.isEnabled = { true }
+        link.hooks.currentSourceID = { "com.apple.keylayout.ABC" }
+        link.hooks.selectOurSource = { true }
+        link.hooks.restoreKeyboard = { _ in true }
+        link.hooks.saveRestoreSource = { _ in }
+        link.hooks.clearRestoreSource = {}
+        link.hooks.launchHelper = {}
+        link.hooks.attachTimeout = .milliseconds(90)
+        link.sendOverride = { _ in true }
+        _ = link.beginTake(takeID: "t", liveEnabled: true, allowed: true, targetBundleID: "test")
+        link.receive(.init(.attached, take: "t", bundle: "test"))
+        return link
+    }
+
+    @Test func deactivationUsesTheRemainingAttachTimeAndDoesNotMarkADeadClient() async {
+        let link = waitingForProof()
+        var marks = 0
+        var bounces = 0
+        link.hooks.firstBounceDelay = .milliseconds(5)
+        link.hooks.bounceGap = .milliseconds(5)
+        link.hooks.currentSourceID = { InputMethodWire.sourceID }
+        link.hooks.selectSource = { _ in true }
+        link.hooks.selectOurSource = { bounces += 1; return true }
+        link.sendOverride = { msg in
+            if msg.kind == .mark { marks += 1 }
+            return true
+        }
+        link.receive(.init(.interrupted, take: "t", reason: "bindingLost"))
+        link.updateText("harbor")
+        #expect(marks == 0)
+        try? await Task.sleep(for: .milliseconds(45))
+        #expect(bounces == 1)
+        link.receive(.init(.attached, take: "t"))
+        #expect(marks == 1)
+        try? await Task.sleep(for: .milliseconds(65))
+        #expect(link.metrics.phase == .stopped)
+        #expect(link.metrics.interruptedReason == "unconfirmedMark")
+        link.endTake(clearMarked: true)
+    }
+
+    @Test func replacementBindingCanProveThePendingDraftBeforeTheDeadline() async {
+        let link = waitingForProof()
+        var sent = [Int]()
+        link.sendOverride = { msg in
+            if msg.kind == .mark, let seq = msg.seq { sent.append(seq) }
+            return true
+        }
+        link.updateText("harbor")
+        link.receive(.init(.marked, take: "t", seq: 1, ok: false, markedLength: 0))
+        link.receive(.init(.attached, take: "t", bundle: "test"))
+        #expect(sent == [1, 2])
+        link.receive(.init(.marked, take: "t", seq: 2, ok: true, markedLength: 6))
+        try? await Task.sleep(for: .milliseconds(155))
+        #expect(link.metrics.phase == .showing && link.metrics.ackCount == 1)
+        link.endTake(clearMarked: true)
+    }
+
+    @Test func aDuplicateOrAnEmptyDraftCannotTripTwoMisses() {
+        let link = waitingForProof()
+        link.updateText("harbor")
+        for _ in 0..<2 { link.receive(.init(.marked, take: "t", seq: 1, ok: true, markedLength: 0)) }
+        link.updateText("")
+        link.receive(.init(.marked, take: "t", seq: 2, ok: true, markedLength: 0))
+        #expect(link.metrics.phase == .showing && link.metrics.ackCount == 0)
+        link.endTake(clearMarked: true)
+    }
+
+    @Test func onlyFixedReasonsAndTheFirstConfirmedLengthReachTheLog() {
+        let link = waitingForProof()
+        ReasonLog.note("live cursor diagnostic test")
+        for i in 1...2 {
+            link.updateText("fictional draft")
+            link.receive(.init(.marked, take: "t", seq: i, ok: true, markedLength: 15))
+        }
+        link.receive(.init(.interrupted, take: "t", reason: "fictional helper data"))
+        let lines = ReasonLog.recent.suffix(3)
+        #expect(Array(lines) == ["live cursor diagnostic test", "live-cursor: seen in target length=15",
+                                 "live-cursor: preview reason=other"])
+        link.endTake(clearMarked: true)
+    }
+
+    @Test func attachmentAloneDoesNotProveWordsAppeared() async {
+        let link = waitingForProof()
+        var backups = [String]()
+        link.onFallbackToPreview = { backups.append($0) }
+        link.updateText("harbor")
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true, markedLength: 0))
+        #expect(link.metrics.ackCount == 0 && backups.isEmpty)
+        try? await Task.sleep(for: .milliseconds(155))
+        #expect(backups == ["harbor"])
+        #expect(link.metrics.phase == .stopped)
+        link.endTake(clearMarked: true)
+    }
+
+    @Test func twoEmptyMarksFallBackStraightAwayButAPositiveMarkResetsTheCount() {
+        let link = waitingForProof()
+        var backups = [String]()
+        link.onFallbackToPreview = { backups.append($0) }
+        for (i, length) in [0, 5, 0, 0].enumerated() {
+            link.updateText("draft")
+            link.receive(.init(.marked, take: "t", seq: i+1, ok: true, markedLength: length))
+            #expect(backups.count == (i == 3 ? 1 : 0))
+        }
+        #expect(link.metrics.ackCount == 1)
+        #expect(backups == ["draft"])
+        link.endTake(clearMarked: true)
+    }
+
+    @Test func capsuleCornersHaveBackingAndRoutedPressWinsOverOldBounds() throws {
+        let panel = HUDPanel(model: HUDModel())
+        panel.setFrame(NSRect(x: 280, y: 250, width: 70, height: 22), display: true)
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        #expect(!panel.ignoresMouseEvents && panel.backgroundColor.alphaComponent > 0)
+        let input = PersonInput(isTrusted: { true })
+        input.refreshOwnWindowRectsOnMain()
+        input.isLiveWordsShowing = { true }
+        var clears = 0
+        input.beforeUserInput = { _, _ in clears += 1 }
+        // A mouse-down routed to the resized panel before its resize notification.
+        let point = CGPoint(x: panel.frame.maxX + 1, y: try #require(NSScreen.screens.first).frame.height - panel.frame.midY)
+        let click = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
+                                        mouseCursorPosition: point, mouseButton: .left))
+        click.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(panel.windowNumber))
+        input.handleTapEvent(.leftMouseDown, click)
+        #expect(clears == 0)
+    }
 
     @Test func longDraftKeepsMarkingAndFallsBackWithTheWholeTake() {
         let link = InputMethodLink()

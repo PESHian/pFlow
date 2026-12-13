@@ -196,6 +196,11 @@ final class TextInjector: TextInjecting {
         let decision = Delivery.decide(facts)
 
         if !decision.shouldSend {
+            if decision.refusal == .focusChanged {
+                let same = facts.frontApp == facts.keyDownApp
+                let front = facts.frontApp == getpid() ? "self" : same ? "saved" : "other"
+                ReasonLog.noteLine("focus: appChanged=\(!same) windowChanged=\(facts.windowChanged) front=\(front)")
+            }
             ReasonLog.note("refused:", decision.refusal ?? .keysBlocked)
             var finalDecision = decision
             if Delivery.shouldKeepOnRefusal(decision, keepClipboard: keepCopy) {

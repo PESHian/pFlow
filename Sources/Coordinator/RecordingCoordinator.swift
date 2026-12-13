@@ -225,11 +225,13 @@ final class RecordingCoordinator {
     private func microphoneLost() {
         guard state == .recording else { return }
         hud.setLivePreview(true)
+        ReasonLog.note("live-cursor: preview reason=microphoneLost")
         hud.setLiveNote(Self.microphoneStoppedNote)
     }
 
     private func liveStopped() {
         guard state == .recording, takeLiveTextMode.showsPreview else { return }
+        ReasonLog.note("live-cursor: stop reason=listenerStopped")
         hud.setLiveNote(Self.liveStoppedNote)
     }
 

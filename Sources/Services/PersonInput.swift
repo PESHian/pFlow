@@ -103,11 +103,21 @@ final class PersonInput: @unchecked Sendable {
         lock.withLock { panels = visible }
     }
 
-    private func hitsPanel(_ event: CGEvent) -> Bool {
+    private func hitsPanel(_ event: CGEvent, live: Bool) -> Bool {
         let point = event.location
-        // WindowServer already routed this mouse-down, including click-through overlays.
+        // The routed window wins even before AppKit reports a resize. Bounds are
+        // diagnostic only. A different window covering this spot still gets L5.
         let target = event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)
-        return lock.withLock { panels.contains { $0.id == target && $0.frame.contains(point) } }
+        let (inside, routed) = lock.withLock {
+            (panels.contains { $0.frame.contains(point) },
+             panels.contains { $0.id == target })
+        }
+        if live {
+            DispatchQueue.main.async {
+                ReasonLog.noteLine("live-cursor: press inCapsule=\(inside) routed=\(routed)")
+            }
+        }
+        return routed
     }
 
     private var passThrough = false
@@ -314,7 +324,7 @@ final class PersonInput: @unchecked Sendable {
                         self?.stampSource(at: time, source: Self.selectedInputMethodID() ?? "")
                     }
                 }
-            } else if !hitsPanel(event) {
+            } else if !hitsPanel(event, live: liveShowing) {
                 let point = event.location
                 // Classify at mouse-down. A drag can move the panel before the queue runs.
                 if liveShowing { beforeUserInput?("click", nil) }

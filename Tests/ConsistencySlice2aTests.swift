@@ -63,6 +63,22 @@ struct ConsistencySlice2aTests {
         #expect(Delivery.decide(changedFieldSameWindow).shouldSend, "different field or tab in same window sends")
     }
 
+    @Test func focusRefusalNamesOnlyTheFailedComparisonsAndFrontKind() async {
+        let board = NSPasteboard(name: .init("pflow.focus.\(UUID())"))
+        defer { board.releaseGlobally() }
+        let injector = TextInjector(pasteboard: board)
+        injector.keysHeld = { false }
+        injector.sendPaste = { Issue.record("must not paste"); return false }
+        for (front, window, kind) in [(getpid(), false, "self"), (pid_t(101), true, "saved"), (pid_t(102), true, "other")] {
+            injector.pasteFactsProvider = { _, _ in
+                DeliveryFacts(keyDownApp: 101, frontApp: front, windowChanged: window)
+            }
+            let result = await injector.deliver("Harbor.")
+            #expect(result.isRefused(.focusChanged))
+            #expect(ReasonLog.recent.contains("focus: appChanged=\(front != 101) windowChanged=\(window) front=\(kind)"))
+        }
+    }
+
     @Test func decisionTableCoversEveryRefusal1To7() {
         let ok = DeliveryFacts(keyDownApp: 100, frontApp: 100, fieldEditable: true)
 

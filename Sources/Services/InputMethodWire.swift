@@ -377,7 +377,10 @@ final class InputMethodHelperCore {
     private var boundController: ObjectIdentifier?
     private var boundClient: LiveMarkedClient?
     private var lastActivation: Activation?
+    // A target can report zero even after setMarked. Still clear anything
+    // sent to it, but do not treat that as proof of a working binding.
     private(set) var hasMarked = false
+    private var confirmed = false
     private var interrupted = false
     private var cleared = false
     private var lastMarkSeq = 0
@@ -392,6 +395,7 @@ final class InputMethodHelperCore {
         boundController = nil
         boundClient = nil
         hasMarked = false
+        confirmed = false
         interrupted = false
         cleared = false
         lastMarkSeq = 0
@@ -443,8 +447,16 @@ final class InputMethodHelperCore {
     }
 
     func deactivated(controller: ObjectIdentifier) -> Event {
-        guard hasMarked else { return .none }
+        if lastActivation?.controller == controller { lastActivation = nil }
         guard let takeID, !interrupted, boundController == controller else { return .none }
+        // The first activation can disappear during a keyboard bounce. Do not
+        // keep marking its client or let rebind resurrect that activation.
+        guard confirmed && hasMarked else {
+            clearCurrentIfMarked()
+            boundController = nil
+            boundClient = nil
+            return cleared ? .none : .interrupted(takeID: takeID, reason: "bindingLost")
+        }
         clearCurrentIfMarked()
         interrupted = true
         return .interrupted(takeID: takeID, reason: "deactivated")
@@ -458,7 +470,9 @@ final class InputMethodHelperCore {
         if seq > 0 { lastMarkSeq = seq }
         client.setMarked(text)
         hasMarked = !text.isEmpty
-        return (true, client.markedLength)
+        let length = client.markedLength
+        if hasMarked && length > 0 { confirmed = true }
+        return (true, length)
     }
 
     func clear(takeID: String) -> (ok: Bool, markedLength: Int) {
@@ -524,6 +538,7 @@ final class InputMethodHelperCore {
         boundController = nil
         boundClient = nil
         hasMarked = false
+        confirmed = false
         interrupted = false
         cleared = false
         lastMarkSeq = 0

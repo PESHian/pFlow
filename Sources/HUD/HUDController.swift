@@ -60,6 +60,7 @@ final class HUDController: HUDControlling {
             guard let self, let words = model.copyOffer else { return }
             // Closes on Copy once the clipboard took the words; otherwise Copy stays to retry.
             let ok = writeClipboard(words)
+            ReasonLog.noteLine("card: copyPressed=1 wrote=\(ok)")
             if ok {
                 self.hideTimer?.invalidate()
                 self.hideTimer = nil

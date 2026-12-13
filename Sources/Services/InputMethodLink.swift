@@ -224,6 +224,9 @@ final class InputMethodLink: LiveCursorProviding {
     private var latestText = ""
     private var cut = 0
     private var seq = 0
+    private var lastReply = 0
+    private var lastEmptyUpdate = 0
+    private var emptyMarks = 0
     private var sourceSelected = false
     private var beginSent = false
 
@@ -261,6 +264,9 @@ final class InputMethodLink: LiveCursorProviding {
         self.latestText = ""
         cut = 0
         self.seq = 0
+        lastReply = 0
+        lastEmptyUpdate = 0
+        emptyMarks = 0
         self.sourceSelected = false
         self.beginSent = false
         self.previousSource = nil
@@ -272,7 +278,8 @@ final class InputMethodLink: LiveCursorProviding {
             tapState.clearSem = nil
         }
 
-        let effectiveAllowed = allowed && targetBundleID != nil && hooks.isEnabled() && hooks.guardActive()
+        let enabled = hooks.isEnabled()
+        let effectiveAllowed = allowed && targetBundleID != nil && enabled && hooks.guardActive()
         if liveEnabled && effectiveAllowed {
             guardTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -282,7 +289,10 @@ final class InputMethodLink: LiveCursorProviding {
             }
         }
         if liveEnabled && !effectiveAllowed {
-            ReasonLog.noteLine("live-cursor: disallowed allowed=\(allowed) hasBundle=\(targetBundleID != nil) enabled=\(hooks.isEnabled())")
+            if !allowed { metrics.interruptedReason = "excluded" }
+            else if targetBundleID == nil { metrics.interruptedReason = "noTarget" }
+            else { metrics.interruptedReason = enabled ? "guardLost" : "disabled" }
+            ReasonLog.noteLine("live-cursor: disallowed allowed=\(allowed) hasBundle=\(targetBundleID != nil) enabled=\(enabled)")
         }
         let actions = state.handle(.keyDown(liveEnabled: liveEnabled, allowed: effectiveAllowed))
         metrics.phase = state.phase
@@ -294,6 +304,7 @@ final class InputMethodLink: LiveCursorProviding {
     func updateText(_ text: String) {
         guard let activeTake = takeID else { return }
         latestText = text
+        if state.phase == .showing && !metrics.attached { return }
         // If the event tap already claimed a clear for this take before MainActor processed
         // finishTapUserInput, never send another `.mark`; route straight to backup preview.
         if tapLock.withLock({ tapState.clearedTakeID == activeTake }) {
@@ -433,6 +444,7 @@ final class InputMethodLink: LiveCursorProviding {
             event = .userKeyOrClickLeftover
             ReasonLog.noteLine("live-cursor: leftover=1 reason=\(kind) marked=\(markedLen)")
         case .noAnswer:
+            ReasonLog.note("live-cursor: clear noAnswer=1")
             event = .userKeyOrClickUnconfirmed
         }
         let actions = state.handle(event)
@@ -450,32 +462,55 @@ final class InputMethodLink: LiveCursorProviding {
             if let helperAt = message.at, attachDeadline > 0, helperAt > attachDeadline {
                 return
             }
+            let replacing = state.phase == .showing && metrics.ackCount == 0 && !state.awaitingReleaseClear
+            guard state.armed || replacing else { return }
             attachTask?.cancel()
-            attachTask = nil
+            let remaining = max(0, attachDeadline - hooks.uptime())
+            attachTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+                guard let self, self.takeID == activeTake, self.metrics.ackCount == 0 else { return }
+                self.stopUnconfirmed("unconfirmedMark")
+            }
             let actions = state.handle(.attached)
             metrics.phase = state.phase
-            if state.phase == .showing { metrics.attached = true }
+            metrics.attached = true
             syncTapState()
             execute(actions)
+            if replacing && !latestText.isEmpty { updateText(latestText) }
 
         case .marked:
-            if message.ok == true, let s = message.seq {
-                let actions = state.handle(.ack(seq: s))
-                metrics.phase = state.phase
+            guard state.phase == .showing, !state.awaitingReleaseClear,
+                  let s = message.seq, s > lastReply, s <= seq else { return }
+            lastReply = s
+            // A failed attempt with no bound client is not a successful
+            // mark. Two empty replies still warrant the backup.
+            if message.ok == true { _ = state.handle(.ack(seq: s)) }
+            if state.pendingAckSeq == nil {
+                ackTask?.cancel()
+                ackTask = nil
+            }
+            guard s > lastEmptyUpdate else { return }
+            if metrics.ackCount == 0 && hooks.uptime() >= attachDeadline {
+                stopUnconfirmed("unconfirmedMark")
+                return
+            }
+            if let len = message.markedLength, len > 0 {
+                guard message.ok == true else { return }
+                if metrics.ackCount == 0 {
+                    attachTask?.cancel()
+                    ReasonLog.noteLine("live-cursor: seen in target length=\(len)")
+                }
+                emptyMarks = 0
                 metrics.ackCount += 1
-                if let len = message.markedLength {
-                    metrics.maxMarkedLength = max(metrics.maxMarkedLength, len)
-                }
-                if state.pendingAckSeq == nil {
-                    ackTask?.cancel()
-                    ackTask = nil
-                }
-                syncTapState()
-                execute(actions)
+                metrics.maxMarkedLength = max(metrics.maxMarkedLength, len)
+            } else {
+                emptyMarks += 1
+                if emptyMarks >= 2 { stopUnconfirmed("emptyMark") }
             }
 
         case .cleared:
             let ok = message.ok == true
+            ReasonLog.noteLine("live-cursor: clear ok=\(ok) length=\(message.markedLength ?? -1)")
             metrics.clearConfirmed = ok
             if ok {
                 let actions = state.handle(.clearConfirmed)
@@ -501,6 +536,16 @@ final class InputMethodLink: LiveCursorProviding {
 
         case .interrupted:
             let reason = message.reason ?? "other"
+            if reason == "bindingLost", state.phase == .showing, metrics.ackCount == 0,
+               !state.awaitingReleaseClear, metrics.attached {
+                // Writer can deactivate the client in the very same turn.
+                // Keep the draft, the original deadline and the remaining bounces.
+                ReasonLog.note("live-cursor: bindingLost=1")
+                metrics.attached = false
+                ackTask?.cancel()
+                startAttachLoop(takeID: activeTake)
+                return
+            }
             metrics.interruptedReason = reason
             let event: LiveCursorState.Event
             switch reason {
@@ -517,6 +562,16 @@ final class InputMethodLink: LiveCursorProviding {
         default:
             break
         }
+    }
+
+    private func stopUnconfirmed(_ reason: String) {
+        guard state.phase == .showing, !state.awaitingReleaseClear else { return }
+        metrics.interruptedReason = reason
+        // With a mark in flight, keep the existing release-time clear check.
+        let actions = state.handle(state.pendingAckSeq == nil ? .appEndedComposition : .ackTimeout)
+        metrics.phase = state.phase
+        syncTapState()
+        execute(actions)
     }
 
     func frontmostAppChanged(bundleID: String?) {
@@ -558,12 +613,26 @@ final class InputMethodLink: LiveCursorProviding {
             restoreKeyboardNow()
         }
         if actions.contains(.refuseComposing) {
+            ReasonLog.note("live-cursor: clear disconnected=1")
             resolveClearWait(false)
             return
         }
         if actions.contains(.showPreview) {
-            onFallbackToPreview?(latestText)
+            showBackup()
         }
+    }
+
+    private func showBackup() {
+        // Never interpolate an arbitrary string supplied by the helper.
+        let reason = metrics.interruptedReason ?? "other"
+        switch reason {
+        case "key", "click", "guardLost", "focusChanged", "helperDied", "appCommit", "deactivated",
+             "clientChanged", "attachTimeout", "ackTimeout", "selectFailed", "excluded", "noTarget", "disabled",
+             "unconfirmedMark", "emptyMark":
+            ReasonLog.noteLine("live-cursor: preview reason=\(reason)")
+        default: ReasonLog.note("live-cursor: preview reason=other")
+        }
+        onFallbackToPreview?(latestText)
     }
 
     // MARK: Action execution
@@ -587,7 +656,7 @@ final class InputMethodLink: LiveCursorProviding {
             case .restoreSource:
                 restoreKeyboardNow()
             case .showPreview:
-                onFallbackToPreview?(latestText)
+                showBackup()
             case .updatePreview:
                 onFallbackToPreview?(latestText)
             case .clearAndWait, .deliver, .refuseComposing, .cancelTake:
@@ -616,6 +685,7 @@ final class InputMethodLink: LiveCursorProviding {
             startAttachLoop(takeID: activeTake)
         } else {
             ReasonLog.note("live-cursor: select input method failed")
+            metrics.interruptedReason = "selectFailed"
             let fallbackActions = state.handle(.attachTimeout)
             metrics.phase = state.phase
             syncTapState()
@@ -647,6 +717,10 @@ final class InputMethodLink: LiveCursorProviding {
             return
         }
         let currentSeq = seq
+        if latestText.isEmpty {
+            lastEmptyUpdate = currentSeq
+            emptyMarks = 0
+        }
         metrics.updateCount += 1
         let draft = LiveCursorState.shown(latestText, prevCut: cut)
         cut = draft.cut
@@ -658,22 +732,27 @@ final class InputMethodLink: LiveCursorProviding {
         startAckTimer(takeID: activeTake, seq: currentSeq)
     }
 
+    private var waitingForClient: Bool {
+        state.armed || (state.phase == .showing && !metrics.attached && !state.awaitingReleaseClear)
+    }
+
     /// Waits up to 1.8 s (`hooks.attachTimeout`) for the target app to activate `pFlow Dictation`,
     /// performing up to 3 re-select bounces when macOS holds back `activateServer` after a restore.
     /// The backup preview stays hidden until this wait ends.
     private func startAttachLoop(takeID: String) {
         attachTask?.cancel()
-        let totalTimeout = hooks.attachTimeout
+        let remaining = max(0, attachDeadline - hooks.uptime())
         let maxBounces = hooks.maxAttachBounces
         let firstBounce = hooks.firstBounceDelay
         let interval = hooks.bounceInterval
         let gap = hooks.bounceGap
-        let deadline = ContinuousClock.now + totalTimeout
+        let deadline = ContinuousClock.now + .seconds(remaining)
+        let used = metrics.attachBounces
         attachTask = Task { @MainActor [weak self] in
-            var bouncesDone = 0
+            var bouncesDone = used
             var nextBounceAt = ContinuousClock.now + firstBounce
             while !Task.isCancelled {
-                guard let self, self.takeID == takeID, self.state.phase == .off, self.state.armed else { return }
+                guard let self, self.takeID == takeID, self.waitingForClient else { return }
                 let now = ContinuousClock.now
                 if now >= deadline { break }
                 if bouncesDone < maxBounces && now < nextBounceAt {
@@ -681,7 +760,7 @@ final class InputMethodLink: LiveCursorProviding {
                     try? await Task.sleep(until: target, clock: .continuous)
                     continue
                 }
-                if bouncesDone < maxBounces && ContinuousClock.now < deadline {
+                if bouncesDone < maxBounces && ContinuousClock.now + gap < deadline {
                     // Never fight a manual keyboard switch by the user.
                     guard self.hooks.currentSourceID() == InputMethodWire.sourceID else {
                         let rem = deadline - ContinuousClock.now
@@ -699,7 +778,7 @@ final class InputMethodLink: LiveCursorProviding {
                         _ = self.hooks.restoreKeyboard(self.previousSource)
                     }
                     try? await Task.sleep(for: gap)
-                    guard !Task.isCancelled, self.takeID == takeID, self.state.phase == .off, self.state.armed else { return }
+                    guard !Task.isCancelled, self.takeID == takeID, self.waitingForClient else { return }
                     self.selectTime = self.hooks.uptime()
                     _ = self.transmit(.init(.rebind, take: takeID, at: self.selectTime))
                     if self.hooks.selectOurSource() {
@@ -713,8 +792,13 @@ final class InputMethodLink: LiveCursorProviding {
                 if rem > .zero { try? await Task.sleep(for: rem) }
                 break
             }
-            guard !Task.isCancelled, let self, self.takeID == takeID, self.state.phase == .off, self.state.armed else { return }
+            guard !Task.isCancelled, let self, self.takeID == takeID, self.waitingForClient else { return }
+            if self.state.phase == .showing {
+                self.stopUnconfirmed("unconfirmedMark")
+                return
+            }
             ReasonLog.noteLine("live-cursor: attach timeout after \(bouncesDone) bounces")
+            self.metrics.interruptedReason = "attachTimeout"
             let actions = self.state.handle(.attachTimeout)
             self.metrics.phase = self.state.phase
             self.syncTapState()
@@ -728,6 +812,7 @@ final class InputMethodLink: LiveCursorProviding {
         ackTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled, let self, self.takeID == takeID else { return }
+            self.metrics.interruptedReason = "ackTimeout"
             let actions = self.state.handle(.ackTimeout)
             self.metrics.phase = self.state.phase
             self.execute(actions)
@@ -743,6 +828,7 @@ final class InputMethodLink: LiveCursorProviding {
                 let actions = self.state.handle(.helperDied)
                 self.metrics.phase = self.state.phase
                 if actions.contains(.restoreSource) { self.restoreKeyboardNow() }
+                ReasonLog.note("live-cursor: clear sendFailed=1")
                 self.resolveClearWait(false)
                 return
             }
@@ -753,6 +839,7 @@ final class InputMethodLink: LiveCursorProviding {
                 let actions = self.state.handle(.clearTimeout)
                 self.metrics.phase = self.state.phase
                 if actions.contains(.restoreSource) { self.restoreKeyboardNow() }
+                ReasonLog.note("live-cursor: clear timeout=1")
                 self.metrics.clearConfirmed = false
                 self.resolveClearWait(false)
             }
