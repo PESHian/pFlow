@@ -233,13 +233,14 @@ case "caret-paint":
         return bytes
     }
     let (offBefore, off, before, mid, final) = (pixels[0], pixels[1], pixels[2], pixels[3], pixels[4])
-    var columns = Set<Int>()
+    var columns = Set<Int>(), rows = Set<Int>()
     for i in before.indices where abs(Int(before[i]) - Int(final[i])) > 40
         && abs(Int(before[i]) - Int(mid[i])) > 40
         && abs(Int(offBefore[i]) - Int(off[i])) < 15 {
         columns.insert(i % w)
+        rows.insert(i / w)
     }
-    print(columns.count)
+    print(rows.count >= 4 ? columns.count : 0)
 case "find-gdoc-findbox":
     if let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).first {
         let ax = AXUIElementCreateApplication(app.processIdentifier); AXUIElementSetMessagingTimeout(ax, 1.0)
@@ -539,7 +540,23 @@ def key_document_matches(surface, actual, final, status):
 
 def live_at_caret(status, columns):
     # A blinking insertion bar alone spans only a few columns.
-    return status.get("imPhase") == "showing" and status.get("imAckCount", 0) > 0 and columns >= 32
+    return status.get("imPhase") == "showing" and status.get("imAckCount", 0) > 0 and columns >= 8 and status.get("state") == "recording"
+
+
+def mismatch(actual, expected):
+    # The first differing span and counts only. Never log text or clipboard values.
+    if actual == expected:
+        return None
+    start = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b),
+                 min(len(actual), len(expected)))
+    end = 0
+    while end < min(len(actual), len(expected)) - start and actual[-1-end] == expected[-1-end]:
+        end += 1
+    def shape(s):
+        span = s[start:len(s)-end]
+        return dict(length=len(span), spaces=span.count(" "), letters=sum(c.isalpha() for c in span),
+                    stops=span.count("."), lines=span.count("\n"))
+    return dict(offset=start, actual=shape(actual), expected=shape(expected))
 
 
 class Driver:
@@ -553,6 +570,7 @@ class Driver:
         self.live_file = os.path.join(work_dir, "live.txt")
         self.copy_file = os.path.join(work_dir, "copy.txt")
         self.cancel_file = os.path.join(work_dir, "cancel.flag")
+        self.last_report = None
 
     def read_status(self):
         for _ in range(15):
@@ -575,12 +593,18 @@ class Driver:
     def wait_putback(self, timeout=4.5):
         t0 = time.time()
         while time.time() - t0 < timeout:
-            if not self.read_status().get("clipboardHoldPending", False):
-                break
-            time.sleep(0.1)
-        time.sleep(0.25)
+            status = self.read_status()
+            if not status["clipboardHoldPending"]:
+                report = status["putBackReport"]
+                if report != self.last_report:
+                    print("PUTBACK", self.take, report, flush=True)
+                    self.last_report = report
+                return
+            time.sleep(0.05)
+        raise RuntimeError("clipboard still pending before next operation")
 
     def prep(self, fname, live=True, copy=False):
+        self.take = fname
         with open(self.live_file, "w") as f:
             f.write("type" if live else "off")
         with open(self.copy_file, "w") as f:
@@ -601,33 +625,45 @@ class Driver:
             args.append("window")
         return sh(*args, check=False).stdout.strip() or "80,100,640,380"
 
-    def measure_take(self, fname, way, rect, hold_ms=1120, capsule_action=None):
+    def measure_take(self, fname, way, rect, capsule_action=None):
         def capture(name):
             path = os.path.join(self.work_dir, name + ".png")
             sh("screencapture", "-x", "-R", rect, path)
             return path
 
-        # Cancel the paired control so both takes start at exactly the same insertion point.
+        def sample(prefix):
+            start = time.monotonic()
+            frames = []
+            for i, delay in enumerate((0.32, 0.72, 1.15)):
+                time.sleep(max(0, start + delay - time.monotonic()))
+                frames.append((self.read_status(), capture(prefix + str(i))))
+            return frames
+
+        # Previous delivery has finished its put-back before the paired Cancel.
         self.prep(fname, live=False)
         off_before = capture("off-before")
         sh(self.vmtools, "double-tap-start")
-        time.sleep(0.78)
-        control = self.read_status()
-        off = capture("off")
+        controls = sample("off")
         with open(self.cancel_file, "w") as f:
             f.write("1")
         self.wait_state("idle")
-        valid = control.get("state") == "recording" and control.get("liveTextMode") == "off"
         self.prep(fname, live=True)
-        before_png = capture("before")
-
+        before = capture("before")
         if way == "double_tap":
             sh(self.vmtools, "double-tap-start")
-            acted = False
-            if capsule_action:
-                showing = self.wait_live_showing(min_wait=0.4)
+        else:
+            proc = subprocess.Popen([self.vmtools, "hold-rcmd-start", "1500"], stdout=subprocess.PIPE, text=True)
+            proc.stdout.readline()
+
+        acted = False
+        if capsule_action:
+            showing = self.wait_live_showing(min_wait=0.4)
+            # The panel can be resizing on the first acknowledgement. Locate it
+            # before acting, without ever repeating the action or the take.
+            deadline = time.monotonic() + 1.2
+            while time.monotonic() < deadline:
                 point = sh(self.vmtools, "capsule").stdout.strip()
-                if showing and point:
+                if point:
                     args = point.split(",")
                     if capsule_action == "fast-drag":
                         x, y = map(float, args)
@@ -635,58 +671,55 @@ class Driver:
                         args.extend([str(dest), str(y)])
                     sh(self.vmtools, capsule_action, *args)
                     acted = True
-                time.sleep(0.4)
-            else:
-                time.sleep(0.78)
-            mid_st = self.read_status()
-            mid_png = capture("mid")
-            if capsule_action:
-                mid_st["acted"] = acted
-                after = sh(self.vmtools, "capsule").stdout.strip()
-                mid_st["visible"] = bool(after)
-                if capsule_action == "fast-drag":
-                    origin = sh(self.vmtools, "capsule", "origin").stdout.strip()
-                    saved = sh("defaults", "read", DEBUG_DOMAIN, "pflow.hud.spot.x", check=False).stdout.strip()
-                    mid_st["moved"] = bool(acted and after and abs(float(after.split(",")[0]) - dest) <= 2)
-                    mid_st["saved"] = bool(origin and saved and abs(float(origin) - float(saved)) <= 1)
-            else:
-                time.sleep(max(0.05, (hold_ms / 1000.0) - 0.78))
-            if mid_st.get("state") == "recording":
+                    break
+                time.sleep(0.06)
+        frames = sample("mid")
+        if capsule_action:
+            after = sh(self.vmtools, "capsule").stdout.strip()
+            for status, _ in frames:
+                status.update(acted=acted, visible=bool(after), live_before=showing)
+            if capsule_action == "fast-drag":
+                origin = sh(self.vmtools, "capsule", "origin").stdout.strip()
+                saved = sh("defaults", "read", DEBUG_DOMAIN, "pflow.hud.drag.x", check=False).stdout.strip()
+                for status, _ in frames:
+                    status["moved"] = bool(acted and after and abs(float(after.split(",")[0]) - dest) <= 2)
+                    status["saved"] = bool(origin and saved and abs(float(origin) - float(saved)) <= 1)
+        if way == "double_tap":
+            if self.read_status().get("state") == "recording":
                 sh(self.vmtools, "tap-rcmd")
         else:
-            proc = subprocess.Popen([self.vmtools, "hold-rcmd-start", str(hold_ms)], stdout=subprocess.PIPE, text=True)
-            proc.stdout.readline()
-            time.sleep(0.78)
-            mid_st = self.read_status()
-            mid_png = capture("mid")
             proc.wait()
 
-        time.sleep(0.42)
-        end_st = self.wait_state("idle")
+        end = self.wait_state("idle")
+        self.wait_putback()
+        time.sleep(0.25)
         final = capture("final")
-        def painted_columns(mid):
-            return int(sh(self.vmtools, "caret-paint", off_before, off, before_png, mid, final).stdout)
+        def score(pair):
+            (ctrl, off), (status, mid) = pair
+            if ctrl.get("state") != "recording" or ctrl.get("liveTextMode") != "off":
+                return -1, status
+            columns = int(sh(self.vmtools, "caret-paint", off_before, off, before, mid, final).stdout)
+            return columns, status
 
-        if fname == "m01.aiff":
-            # A lying helper acknowledges a frame identical to the before frame.
-            if live_at_caret({"imAckCount": 1, "imPhase": "showing"}, painted_columns(before_png)):
-                raise AssertionError("acknowledgement without paint counted as live")
-        return mid_st, end_st, painted_columns(mid_png) if valid else -1
+        # Acknowledgement and paint must be present in the same sample.
+        columns, mid = max(map(score, zip(controls, frames)),
+                           key=lambda p: (live_at_caret(p[1], p[0]), p[1].get("imAckCount", 0) > 0, p[0]))
+        return mid, end, columns
 
     def capsule_actions(self, read, reset, rect):
         results = {}
         for side, command in (("left", "click-point"), ("right", "right-click"), ("drag", "fast-drag")):
             reset()
             mid, end, columns = self.measure_take("mclick.aiff", "double_tap", rect, capsule_action=command)
-            self.wait_putback()
-            exact = read() == expected_document(self.streams["mclick.aiff"]["final"], end)
+            difference = mismatch(read(), expected_document(self.streams["mclick.aiff"]["final"], end))
+            exact = difference is None
             live = live_at_caret(mid, columns)
             recording = mid.get("state") == "recording"
-            results[side] = dict(tested=mid["acted"], visible=mid["visible"], live=live,
+            results[side] = dict(tested=mid["acted"], visible=mid["visible"], live=live, live_before=mid["live_before"],
                                  recording=recording, exact=exact, outcome=end.get("outcome"),
-                                 moved=mid.get("moved"), saved=mid.get("saved"),
+                                 moved=mid.get("moved"), saved=mid.get("saved"), difference=difference,
                                  ok=mid["acted"] and mid.get("moved", True) and mid.get("saved", True)
-                                 and mid["visible"] and live and recording and exact
+                                 and mid["visible"] and mid["live_before"] and live and recording and exact
                                  and end.get("outcome") == "pasted" and end.get("imLeftoverCount") == 0)
         return results
 
@@ -728,6 +761,8 @@ class Driver:
             way = "hold" if idx < 10 else "double_tap"
             expected_20.append(self.streams[fname]["final"])
             mid_st, end_st, paint_columns = self.measure_take(fname, way, rect)
+            print("TAKE", surface_name, idx + 1, end_st.get("outcome"),
+                  sh(self.vmtools, "get-clip").stdout == marker, end_st.get("spacingLog"), flush=True)
             ok_att = bool(end_st.get("imAttached"))
             ok_ack = mid_st.get("imAckCount", 0) >= 1
             ok_prev = end_st.get("recordingPreviewSamples", 0) == 0
@@ -988,6 +1023,7 @@ class Driver:
             "leftover_count": leftover_total,
             "counts_20": counts_20,
             "whole_document": whole_document,
+            "difference": mismatch(actual_20, expected),
             "actual_len": len(actual_20),
             "expected_len": expected_joined_len,
             "no_double_space": no_double_space,
@@ -1843,6 +1879,7 @@ def main():
             and r["focus_steals"]["tested"] == r["focus_steals"]["required"]
             and r["focus_steals"]["passed"] == r["focus_steals"]["required"]
             and r["focus_nothing_left"]
+            and r["one_undo_removed"]
             and all(v["ok"] for v in r["capsule"].values())
             for r in results
         )

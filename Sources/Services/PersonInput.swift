@@ -15,11 +15,6 @@ final class PersonInput: @unchecked Sendable {
     private var tracker = CompositionTracker()
     /// Spacing fact tracker (Watched mode: updated from real typed characters and clicks outside pFlow).
     let spacing = CaretSpacing()
-    /// Returns screen rects (top-left primary-display CGEvent coordinates) of pFlow's visible windows.
-    /// Clicks inside pFlow's own capsule/card do not reset the spacing fact.
-    /// Uses a lock-protected cache updated on the main thread so the event tap NEVER blocks on `main.sync`.
-    var ownVisibleWindowRects: () -> [CGRect] = { [] }
-
     /// Lock-only fast check: true ONLY while live marked words are showing for an active take.
     /// When false, the event tap passes every click and key through immediately with zero main-thread hop.
     var isLiveWordsShowing: () -> Bool = { false }
@@ -27,10 +22,10 @@ final class PersonInput: @unchecked Sendable {
     var launcherForTesting: ((PersonInput) -> Void)?
     var healthForTesting: (() -> Bool)?
     /// Fired synchronously on the event-tap thread BEFORE a real user key-down or click
-    /// (outside pFlow's own windows) is passed through untouched to the target app (L5).
+    /// (outside the capsule or card) is passed through untouched to the target app (L5).
     /// Called ONLY while `isLiveWordsShowing()` is true. Must never block main thread and returns within 150 ms.
     var beforeUserInput: ((String, Int64?) -> Void)?
-    /// Fired on main queue on real user key-down or click outside pFlow's own windows (L5).
+    /// Fired on main queue on real user key-down or click outside the capsule or card (L5).
     var onUserInput: ((String, Int64?) -> Void)?
     private(set) var stops = 0
     private(set) var windowLookups = 0
@@ -38,7 +33,8 @@ final class PersonInput: @unchecked Sendable {
     private(set) var followsTrust: Bool?
 
     private let workQueue = DispatchQueue(label: "pflow.person-input.work", qos: .userInteractive)
-    private var cachedOwnWindowRects: [CGRect] = []
+    private var panels: [(id: Int, frame: CGRect)] = []
+    private var primaryScreenHeight: CGFloat = 0
     private var windowObservers: [NSObjectProtocol] = []
 
     #if DEBUG
@@ -66,9 +62,6 @@ final class PersonInput: @unchecked Sendable {
 
     init(isTrusted: @escaping () -> Bool = { AXIsProcessTrusted() }) {
         self.isTrusted = isTrusted
-        self.ownVisibleWindowRects = { [weak self] in
-            self?.cachedOwnWindowRectsSnapshot() ?? []
-        }
         installOwnWindowRectObservers()
     }
 
@@ -98,22 +91,31 @@ final class PersonInput: @unchecked Sendable {
         }
         guard let app = NSApp,
               let primaryHeight = (NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main)?.frame.height else {
-            lock.withLock { cachedOwnWindowRects = [] }
+            lock.withLock { panels = [] }
             return
         }
-        let rects = app.windows
-            .filter { $0 !== closing && $0.isVisible && !$0.ignoresMouseEvents }
-            .map { CGRect(x: $0.frame.minX, y: primaryHeight - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height) }
-        lock.withLock { cachedOwnWindowRects = rects }
+        let visible = app.windows.compactMap { window -> (Int, CGRect)? in
+            guard window is HUDPanel, window !== closing, window.isVisible, !window.ignoresMouseEvents else { return nil }
+            let f = window.frame
+            return (window.windowNumber, CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height))
+        }
+        lock.withLock {
+            panels = visible
+            primaryScreenHeight = primaryHeight
+        }
     }
 
-    func cachedOwnWindowRectsSnapshot() -> [CGRect] {
-        lock.withLock { cachedOwnWindowRects }
+    private func hitsPanel(_ event: CGEvent) -> Bool {
+        let point = event.location
+        let (visible, height) = lock.withLock { (panels, primaryScreenHeight) }
+        guard !visible.isEmpty, CaretSpacing.clickInOwnWindow(point, ownVisibleWindows: visible.map(\.frame)) else { return false }
+        // Ask the window server which window would receive this click. A screen-sized
+        // transparent Dock overlay can precede the panel in the compositing order.
+        let top = NSWindow.windowNumber(at: NSPoint(x: point.x, y: height - point.y),
+                                        belowWindowWithWindowNumber: 0)
+        return visible.contains { $0.id == top }
     }
 
-    func setCachedOwnWindowRectsForTesting(_ rects: [CGRect]) {
-        lock.withLock { cachedOwnWindowRects = rects }
-    }
     private var passThrough = false
     var guardsLiveWords: Bool { lock.withLock { passThrough } && watching }
 
@@ -191,7 +193,7 @@ final class PersonInput: @unchecked Sendable {
 
     /// Records one key press or click for composition tracking and spacing classification (character dropped immediately).
     func record(keyCode: Int64?, flags: CGEventFlags = [], typedChar: Character? = nil,
-                clickCommits: Bool = true, clickPoint: CGPoint? = nil, at time: UInt64 = PersonInput.now()) {
+                clickCommits: Bool = true, at time: UInt64 = PersonInput.now()) {
         if let keyCode {
             let shortcut = !flags.intersection([.maskCommand, .maskControl]).isEmpty
             lock.withLock { tracker.key(keyCode, shortcut: shortcut, at: time) }
@@ -204,17 +206,8 @@ final class PersonInput: @unchecked Sendable {
             }
         } else {
             lock.withLock { tracker.click(commits: clickCommits, at: time) }
-            var outsideOwnWindow = true
-            if let clickPoint {
-                let ownRects = ownVisibleWindowRects()
-                outsideOwnWindow = !CaretSpacing.clickInOwnWindow(clickPoint, ownVisibleWindows: ownRects)
-                if outsideOwnWindow {
-                    spacing.onClick()
-                }
-            } else {
-                spacing.onClick()
-            }
-            if outsideOwnWindow, let notify = onUserInput {
+            spacing.onClick()
+            if let notify = onUserInput {
                 DispatchQueue.main.async { notify("click", nil) }
             }
         }
@@ -298,9 +291,7 @@ final class PersonInput: @unchecked Sendable {
         return CaretSpacing.singleTypedChar(count: length, chars: text)
     }
 
-    /// Hot-path event tap callback. Holds the event ONLY while live words are actively showing
-    /// (`isLiveWordsShowing() == true`); at every other time passes the event through immediately
-    /// with zero main-thread hop and zero `CGWindowListCopyWindowInfo` call on the tap thread.
+    /// Never wait for the main thread here. Only a possible HUD hit needs window routing.
     func handleTapEvent(_ type: CGEventType, _ event: CGEvent) {
         #if DEBUG
         let t0 = Self.now()
@@ -332,7 +323,7 @@ final class PersonInput: @unchecked Sendable {
             } else {
                 let point = event.location
                 // Classify at mouse-down. A drag can move the panel before the queue runs.
-                if CaretSpacing.clickInOwnWindow(point, ownVisibleWindows: cachedOwnWindowRectsSnapshot()) { return }
+                if hitsPanel(event) { return }
                 if liveShowing { beforeUserInput?("click", nil) }
                 workQueue.async { [weak self] in
                     guard let self else { return }

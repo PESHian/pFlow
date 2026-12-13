@@ -105,6 +105,7 @@ final class AppState {
 
     // Recording feedback has the same lifetime as the app.
     private let recordingCard = HUDController()
+    func centerCapsule() { recordingCard.centerCapsule() }
     private let recordingSounds = SystemSoundPlayer()
     private let inputDeviceEvents = DefaultInputObserver()
 
@@ -274,6 +275,7 @@ final class AppState {
                     "previewSamples": previewOrigins.count,
                     "recordingPreviewSamples": recordingPreviewSamples,
                     "previewMoved": moved,
+                    "putBackReport": self.textDelivery.clipboardHold.putBackReport,
                     "clipboardHoldPending": self.textDelivery.clipboardHold.hasPending,
                     "spacingLog": spacingLine,
                     "liveTextMode": self.liveTextMode.rawValue,

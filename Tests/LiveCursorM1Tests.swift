@@ -1270,15 +1270,9 @@ struct LiveCursorM1Tests {
         input.beforeUserInput = { _, _ in
             preClearCount.withLock { preClears += 1 }
         }
-        input.setCachedOwnWindowRectsForTesting([CGRect(x: 0, y: 0, width: 100, height: 100)])
-
         let clickOutside = try #require(CGEvent(
             mouseEventSource: nil, mouseType: .leftMouseDown,
             mouseCursorPosition: CGPoint(x: 200, y: 200), mouseButton: .left
-        ))
-        let clickInside = try #require(CGEvent(
-            mouseEventSource: nil, mouseType: .leftMouseDown,
-            mouseCursorPosition: CGPoint(x: 50, y: 50), mouseButton: .left
         ))
         let keyEvent = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true))
 
@@ -1294,10 +1288,7 @@ struct LiveCursorM1Tests {
         #expect(tapDone.wait(timeout: .now() + .seconds(2)) == .success, "idle handleTapEvent blocked on main thread")
         #expect(preClearCount.withLock { preClears } == 0, "idle handleTapEvent must not invoke beforeUserInput")
 
-        // When live words ARE showing, clicks inside pFlow's window skip pre-clear, while clicks outside and keys invoke it.
         input.isLiveWordsShowing = { true }
-        input.handleTapEvent(.leftMouseDown, clickInside)
-        #expect(preClearCount.withLock { preClears } == 0)
         input.handleTapEvent(.leftMouseDown, clickOutside)
         input.handleTapEvent(.keyDown, keyEvent)
         #expect(preClearCount.withLock { preClears } == 2)
@@ -1305,13 +1296,36 @@ struct LiveCursorM1Tests {
 
     // MARK: 16. Question A: HUD card hide must not leave a stale own-window rect in PersonInput cache
 
+    @Test func settingsBehindEditorDoesNotSwallowTheEditorsClick() throws {
+        let input = PersonInput(isTrusted: { true })
+        let settings = NSWindow(contentRect: NSRect(x: 100, y: 160, width: 300, height: 240),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+        let editor = NSWindow(contentRect: settings.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        settings.orderFrontRegardless()
+        editor.orderFrontRegardless()
+        defer { editor.orderOut(nil); settings.orderOut(nil) }
+        input.refreshOwnWindowRectsOnMain()
+        var clears = 0
+        input.isLiveWordsShowing = { true }
+        input.beforeUserInput = { _, _ in clears += 1 }
+        let height = try #require(NSScreen.screens.first).frame.height
+        let point = CGPoint(x: settings.frame.midX, y: height - settings.frame.midY)
+        let click = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
+                                        mouseCursorPosition: point, mouseButton: .left))
+        input.handleTapEvent(.leftMouseDown, click)
+        #expect(clears == 1)
+    }
+
     @Test func capsuleClickIsClassifiedAtMouseDownEvenIfPanelMoves() async throws {
         let input = PersonInput(isTrusted: { true })
         input.isLiveWordsShowing = { true }
-        let center = CGPoint(x: 315, y: 500)
-        input.setCachedOwnWindowRectsForTesting([CGRect(x: 280, y: 489, width: 70, height: 22)])
-        // By the time deferred input tracking runs, a drag has moved the panel away.
-        input.ownVisibleWindowRects = { [] }
+        let panel = HUDPanel(model: HUDModel())
+        panel.setFrame(NSRect(x: 280, y: 250, width: 70, height: 22), display: true)
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(80))
+        input.refreshOwnWindowRectsOnMain()
+        let center = CGPoint(x: panel.frame.midX, y: try #require(NSScreen.screens.first).frame.height - panel.frame.midY)
         var interruptions = 0
         input.beforeUserInput = { _, _ in interruptions += 1 }
         input.onUserInput = { _, _ in interruptions += 1 }
@@ -1321,6 +1335,7 @@ struct LiveCursorM1Tests {
                                              mouseCursorPosition: center, mouseButton: button))
             input.handleTapEvent(kind, event)
         }
+        panel.orderOut(nil)
         try await Task.sleep(for: .milliseconds(150))
         #expect(interruptions == 0)
     }
@@ -1357,10 +1372,18 @@ struct LiveCursorM1Tests {
         input.handleTapEvent(.leftMouseDown, clickOnCard)
         #expect(preClearCount.withLock { preClears } == 0, "visible HUD card should be in own-window cache")
 
+        let cover = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        cover.level = .modalPanel
+        cover.orderFrontRegardless()
+        try await Task.sleep(for: .milliseconds(80))
+        input.handleTapEvent(.leftMouseDown, clickOnCard)
+        #expect(preClears == 1, "a covered card must not swallow an editor click")
+        cover.orderOut(nil)
+
         // Hide the card (orderOut), then click the exact spot where the card used to be while live words show.
         panel.orderOut(nil)
         try await Task.sleep(for: .milliseconds(80))
         input.handleTapEvent(.leftMouseDown, clickOnCard)
-        #expect(preClearCount.withLock { preClears } == 1, "hidden HUD card rect must not stay stale in cache")
+        #expect(preClearCount.withLock { preClears } == 2, "hidden HUD card rect must not stay stale in cache")
     }
 }

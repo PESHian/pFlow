@@ -5,11 +5,12 @@ enum MenuBarMenu {
     static let approveLogin = "Approve Launch at Login…"
     static let settings = "Settings…"
     static let history = "Recording History…"
+    static let centerCapsule = "Center capsule at bottom"
     static let formatPrefix = "Format: "
     static let editTemplates = "Edit Templates…"
     static let updates = "Check for updates…"
     static let about = "About pFlow"
     static let quit = "Quit pFlow"
 
-    static let titles = [launchAtLogin, approveLogin, settings, history, formatPrefix, editTemplates, updates, about, quit]
+    static let titles = [launchAtLogin, approveLogin, settings, history, centerCapsule, formatPrefix, editTemplates, updates, about, quit]
 }

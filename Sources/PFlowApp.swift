@@ -53,6 +53,7 @@ struct PFlowApp: App {
             Button(MenuBarMenu.settings) { app.openMain(page: .settings) }
                 .keyboardShortcut(",", modifiers: .command)
             Button(MenuBarMenu.history) { app.openMain(page: .history) }
+            Button(MenuBarMenu.centerCapsule) { app.centerCapsule() }
             Menu(MenuBarMenu.formatPrefix + (app.templates.active?.name ?? "Plain dictation")) {
                 Button("Plain dictation") { app.templates.activeID = nil }
                 ForEach(app.templates.templates) { template in

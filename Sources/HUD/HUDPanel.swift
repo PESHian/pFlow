@@ -7,11 +7,8 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
     /// Where the saved spot lives (tests pass a scratch domain).
     private let defaults: UserDefaults
     /// The spot the person dragged the capsule to. Only their own drag writes it.
-    static let spotX = "pflow.hud.spot.x"
-    static let spotY = "pflow.hud.spot.y"
-    /// Before 0.3.21 every move was saved, AppKit's own on a resize too, so a spot
-    /// saved under these names may be one nobody chose; it is not used.
-    static let oldSpotKeys = ["pflow.hud.x", "pflow.hud.y"]
+    static let spotX = "pflow.hud.drag.x"
+    static let spotY = "pflow.hud.drag.y"
     /// The window's frame when the person pressed on it to drag. A move counts as
     /// theirs only while it is set and the size is unchanged: AppKit's moves on a
     /// resize change the size, pFlow's own go through `reposition`, which clears it.
@@ -76,7 +73,6 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
         setContentSize(size)
         invalidateShadow()
 
-        for key in Self.oldSpotKeys where defaults.object(forKey: key) != nil { defaults.removeObject(forKey: key) }
         var origin = NSPoint(x: visible.midX - size.width / 2, y: visible.minY + 40)
         var bounds = visible
         if defaults.object(forKey: Self.spotX) != nil {
@@ -146,29 +142,6 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
         abs(end.x - start.x) >= 4 || abs(end.y - start.y) >= 4
     }
 
-    func capsuleMenu() -> NSMenu? {
-        // AppKit tracks the menu in a nested loop that can delay the stop shortcut.
-        guard !model.phase.recordsSpeech, !model.phase.processesSpeech,
-              !model.livePreview, model.copyOffer == nil else { return nil }
-        let menu = NSMenu()
-        func add(_ title: String, _ action: Selector) {
-            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
-        }
-        add("Settings", #selector(showSettings))
-        add("History", #selector(showHistory))
-        add("Center at bottom", #selector(centerAtBottom))
-        return menu
-    }
-
-    @objc private func showSettings() { AppState.shared.openMain(page: .settings) }
-    @objc private func showHistory() { AppState.shared.openMain(page: .history) }
-
-    @objc private func centerAtBottom() {
-        defaults.removeObject(forKey: Self.spotX)
-        defaults.removeObject(forKey: Self.spotY)
-        reposition()
-    }
-
     override func orderFrontRegardless() {
         super.orderFrontRegardless()
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self)
@@ -206,15 +179,6 @@ enum HUDPlacement {
 
 private final class DraggableHUDView: NSHostingView<RecordingHUDView> {
     private var grab = NSPoint.zero
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-        (window as? HUDPanel)?.capsuleMenu()
-    }
-
-    override func rightMouseDown(with event: NSEvent) {
-        guard let menu = menu(for: event) else { return }
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
-    }
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func mouseDown(with event: NSEvent) {

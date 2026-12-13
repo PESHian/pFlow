@@ -187,6 +187,11 @@ final class ClipboardHold {
 
     var hasPending: Bool { pending != nil }
 
+    #if DEBUG
+    // VM evidence only. Never expose pasteboard contents or session identifiers.
+    private(set) var putBackReport = "none"
+    #endif
+
     static func waitDuration(for text: String, singleLine: TimeInterval = singleLineWait, multiLine: TimeInterval = multiLineWait) -> TimeInterval {
         text.contains(where: { $0 == "\n" || $0 == "\r" }) ? multiLine : singleLine
     }
@@ -260,6 +265,9 @@ final class ClipboardHold {
         pending?.task?.cancel()
         pending = nil
 
+        #if DEBUG
+        putBackReport = "paste=\(changeCount) " + (keepCopy ? "keep-copy" : "pending")
+        #endif
         let needsKeepUnpadded = keepCopy && padded != unpadded
         if keepCopy && !needsKeepUnpadded {
             onDone?()
@@ -299,6 +307,9 @@ final class ClipboardHold {
             while let current = self.pending, current.sessionID == sessionID, current.remaining > 0 {
                 guard !Task.isCancelled else { return }
                 guard PasteboardSnapshot.isOwned(self.pasteboard, change: changeCount, session: sessionID) else {
+                    #if DEBUG
+                    self.putBackReport = "paste=\(changeCount) check=\(self.pasteboard.changeCount) skipped-not-owner"
+                    #endif
                     self.clearIfCurrent(sessionID: sessionID)
                     onDone?()
                     return
@@ -336,9 +347,16 @@ final class ClipboardHold {
     private func finish(sessionID: String) {
         guard let active = pending, active.sessionID == sessionID else { return }
         pending = nil
+        #if DEBUG
+        let counts = "paste=\(active.changeCount) check=\(pasteboard.changeCount)"
+        putBackReport = counts + " skipped-not-owner"
+        #endif
         guard PasteboardSnapshot.isOwned(pasteboard, change: active.changeCount, session: active.sessionID) else { return }
         if let saved = active.saved {
-            _ = PasteboardSnapshot.restoreIfOwned(saved.items, to: pasteboard, change: active.changeCount, session: active.sessionID)
+            let restored = PasteboardSnapshot.restoreIfOwned(saved.items, to: pasteboard, change: active.changeCount, session: active.sessionID)
+            #if DEBUG
+            if restored { putBackReport = counts + " put-back" }
+            #endif
         } else if let kept = active.keepUnpadded {
             if let item = TextInjector.clipboardItem(text: kept.text, formatted: kept.formatted, sessionID: UUID().uuidString, private: false) {
                 _ = PasteboardSnapshot.write([item], to: pasteboard)

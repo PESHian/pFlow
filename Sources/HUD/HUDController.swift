@@ -20,6 +20,11 @@ final class HUDController: HUDControlling {
     init(pasteboard: NSPasteboard = .general, defaults: UserDefaults = .standard) {
         self.pasteboard = pasteboard
         self.defaults = defaults
+        // Older builds saved incidental window moves and sub-threshold drags.
+        for key in ["pflow.hud.x", "pflow.hud.y", "pflow.hud.spot.x", "pflow.hud.spot.y"]
+            where defaults.object(forKey: key) != nil {
+            defaults.removeObject(forKey: key)
+        }
         // While a take shows, a desktop switch or a display change checks the panel is still where the person is.
         for (center, name) in [(NSWorkspace.shared.notificationCenter, NSWorkspace.activeSpaceDidChangeNotification),
                                (NotificationCenter.default, NSApplication.didChangeScreenParametersNotification)] {
@@ -81,6 +86,12 @@ final class HUDController: HUDControlling {
         created.alphaValue = 0
         created.reposition()
         return created
+    }
+
+    func centerCapsule() {
+        defaults.removeObject(forKey: HUDPanel.spotX)
+        defaults.removeObject(forKey: HUDPanel.spotY)
+        if !model.livePreview { panel?.reposition() }
     }
 
     func prepare() {

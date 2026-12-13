@@ -518,24 +518,39 @@ struct LiveTextTests {
     /// never AppKit's moves on a resize (the owner's capsule was saved over his
     /// text that way). A spot off every screen goes back to bottom center; a spot
     /// saved by an older pFlow is not used.
-    @Test func capsuleContextMenuCanRestoreHome() throws {
+    @Test func oldNudgeIsForgottenButNewDragSurvivesRestartsAndUpdates() throws {
+        let scratch = ScratchDefaults("pflow.hud.upgrade")
+        let defaults = scratch.defaults
+        defaults.set(160, forKey: "pflow.hud.spot.x")
+        defaults.set(240, forKey: "pflow.hud.spot.y")
+        let hud = HUDController(defaults: defaults)
+        #expect(defaults.object(forKey: "pflow.hud.spot.x") == nil)
+        #expect(defaults.object(forKey: "pflow.hud.spot.y") == nil)
+        hud.prepare()
+        let panel = try #require(hud.panelForTesting)
+        let destination = NSPoint(x: panel.frame.minX + 30, y: panel.frame.minY + 50)
+        panel.personBeganDrag()
+        panel.drag(to: destination)
+        panel.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        panel.personEndedDrag()
+        for _ in 0..<2 {
+            let restarted = HUDController(defaults: defaults)
+            restarted.prepare()
+            #expect(restarted.panelForTesting?.frame.origin == destination)
+        }
+    }
+
+    @Test func menuBarCanRestoreCapsuleHome() throws {
         let scratch = ScratchDefaults("pflow.hud.menu")
-        let model = HUDModel()
-        model.phase = .templateOn
-        let panel = HUDPanel(model: model, defaults: scratch.defaults)
-        panel.reposition()
+        let hud = HUDController(defaults: scratch.defaults)
+        hud.prepare()
+        let panel = try #require(hud.panelForTesting)
         let home = panel.frame
         scratch.defaults.set(home.minX + 30, forKey: HUDPanel.spotX)
         scratch.defaults.set(home.minY + 50, forKey: HUDPanel.spotY)
         panel.reposition()
-        let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
-            timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-        let menu = try #require(panel.contentView?.menu(for: event))
-        #expect(menu.items.map(\.title) == ["Settings", "History", "Center at bottom"])
-        model.phase = .listening
-        #expect(panel.contentView?.menu(for: event) == nil)
-        model.phase = .templateOn
-        menu.performActionForItem(at: 2)
+        #expect(panel.frame != home)
+        hud.centerCapsule()
         #expect(panel.frame == home)
         #expect(scratch.defaults.object(forKey: HUDPanel.spotX) == nil)
         #expect(scratch.defaults.object(forKey: HUDPanel.spotY) == nil)
