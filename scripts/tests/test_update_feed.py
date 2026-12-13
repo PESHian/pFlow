@@ -42,18 +42,18 @@ class UpdateFeedTests(unittest.TestCase):
         self.assertTrue(feed['targets']['mac-arm64']['url'].endswith('-testing.dmg'))
 
     def test_year_first_mac_release_is_newer_and_keeps_windows(self):
-        for installed in ['0.3.25', '0.3.26']:
+        for installed in ['0.3.25', '0.3.26', '0.2147483647.2147483647']:
             with self.subTest(installed=installed):
                 self.previous['targets']['mac-arm64']['version'] = installed
-                self.mac.update(asset('pFlow-Mac-2026.3.27-testing.dmg'))
-                self.receipt.update(version='2026.3.27', file=self.mac['name'])
+                self.mac.update(asset('pFlow-Mac-2026.3.28-testing.dmg'))
+                self.receipt.update(version='2026.3.28', file=self.mac['name'])
                 feed, found = self.merge()
                 self.assertEqual(found, 1)
-                self.assertEqual(feed['targets']['mac-arm64']['version'], '2026.3.27')
-                self.assertTrue(feed['targets']['mac-arm64']['url'].endswith('pFlow-Mac-2026.3.27-testing.dmg'))
+                self.assertEqual(feed['targets']['mac-arm64']['version'], '2026.3.28')
+                self.assertTrue(feed['targets']['mac-arm64']['url'].endswith('pFlow-Mac-2026.3.28-testing.dmg'))
                 for arch in ['x64', 'x86', 'arm64']:
                     self.assertEqual(feed['targets']['windows-'+arch], self.previous['targets']['windows-'+arch])
-                self.assertGreater(publisher.version('2026.3.27'), publisher.version(installed))
+                self.assertGreater(publisher.version('2026.3.28'), publisher.version(installed))
 
     def test_year_first_windows_release_is_newer_than_0_1_45_and_0_1_46(self):
         for installed in ['0.1.45', '0.1.46']:

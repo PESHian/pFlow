@@ -4,6 +4,27 @@ import Testing
 
 private final class UpdateTestBundle: NSObject { }
 struct ReleaseUpdatesTests {
+    @Test func aboutVersionStartsWithAFourDigitYear() throws {
+        let shown = try #require(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+        let parts = try ReleaseCatalog.version(shown)
+        #expect((2026...9999).contains(parts[0]))
+        #expect(GitHubReleases.dmgVersion("pFlow-Mac-\(shown).dmg") == shown)
+    }
+
+    @Test func yearFirstReleasesBeatEveryLegacyVersion() throws {
+        // Compare the smallest allowed year-first release with the largest
+        // legacy minor and patch that the updater accepts.
+        let shown = try #require(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+        for candidate in ["2026.0.0", shown] {
+            for old in ["0.3.25", "0.3.26", "0.2147483647.2147483647"] {
+                #expect(GitHubReleases.newer(than: old, candidate))
+                #expect(!GitHubReleases.newer(than: candidate, old))
+                #expect(try ReleaseCatalog.version(old).lexicographicallyPrecedes(ReleaseCatalog.version(candidate)))
+                #expect(InstalledCopies.compare(old, candidate) == .orderedAscending)
+            }
+        }
+    }
+
     /// MacUpdateInstaller.verifyBundle, also accepting the Debug test host's own bundle ID
     /// (Debug builds are com.pesh.pflow.debug so they never share pFlow's identity).
     static func verifyBundleOrTestHost(_ app: URL, version: String) throws {
