@@ -349,18 +349,24 @@ final class ClipboardHold {
         pending = nil
         #if DEBUG
         let counts = "paste=\(active.changeCount) check=\(pasteboard.changeCount)"
-        putBackReport = counts + " skipped-not-owner"
         #endif
-        guard PasteboardSnapshot.isOwned(pasteboard, change: active.changeCount, session: active.sessionID) else { return }
+        guard PasteboardSnapshot.isOwned(pasteboard, change: active.changeCount, session: active.sessionID) else {
+            #if DEBUG
+            putBackReport = counts + " skipped-not-owner"
+            #endif
+            return
+        }
         if let saved = active.saved {
             let restored = PasteboardSnapshot.restoreIfOwned(saved.items, to: pasteboard, change: active.changeCount, session: active.sessionID)
             #if DEBUG
-            if restored { putBackReport = counts + " put-back" }
+            putBackReport = counts + (restored ? " put-back" : " restore-failed")
             #endif
         } else if let kept = active.keepUnpadded {
-            if let item = TextInjector.clipboardItem(text: kept.text, formatted: kept.formatted, sessionID: UUID().uuidString, private: false) {
-                _ = PasteboardSnapshot.write([item], to: pasteboard)
-            }
+            let item = TextInjector.clipboardItem(text: kept.text, formatted: kept.formatted, sessionID: UUID().uuidString, private: false)
+            let written = item.flatMap { PasteboardSnapshot.write([$0], to: pasteboard) }
+            #if DEBUG
+            putBackReport = counts + (written == nil ? " keep-failed" : " kept-unpadded")
+            #endif
         }
     }
 }

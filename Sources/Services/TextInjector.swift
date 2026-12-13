@@ -445,18 +445,18 @@ enum PasteboardSnapshot {
     static func restoreIfOwned(_ saved: [[NSPasteboard.PasteboardType: Data]], to pasteboard: NSPasteboard,
                                change: Int, session: String) -> Bool {
         guard isOwned(pasteboard, change: change, session: session) else { return false }
-        restore(saved, to: pasteboard)
-        return true
+        return restore(saved, to: pasteboard)
     }
 
-    static func restore(_ saved: [[NSPasteboard.PasteboardType: Data]], to pasteboard: NSPasteboard = .general) {
+    @discardableResult
+    static func restore(_ saved: [[NSPasteboard.PasteboardType: Data]], to pasteboard: NSPasteboard = .general) -> Bool {
         var rebuilt: [NSPasteboardItem] = []
         for formats in saved {
             let restored = NSPasteboardItem()
             formats.forEach { restored.setData($0.value, forType: $0.key) }
             rebuilt.append(restored)
         }
-        _ = write(rebuilt, to: pasteboard)
+        return write(rebuilt, to: pasteboard) != nil
     }
 }
 

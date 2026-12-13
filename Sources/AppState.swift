@@ -296,6 +296,7 @@ final class AppState {
                         let t = PersonInput.shared.tapLatencySummaryUs()
                         return [
                             "idleCount": t.idleCount, "idleMedianUs": round(t.idleMedianUs * 10) / 10, "idleMaxUs": round(t.idleMaxUs * 10) / 10,
+                            "clickMaxUs": round(t.clickMaxUs * 10) / 10,
                             "liveCount": t.liveCount, "liveMedianUs": round(t.liveMedianUs * 10) / 10, "liveMaxUs": round(t.liveMaxUs * 10) / 10,
                         ]
                     }(),

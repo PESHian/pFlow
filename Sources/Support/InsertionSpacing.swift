@@ -95,10 +95,6 @@ final class CaretSpacing: @unchecked Sendable {
         lock.withLock { current = .unknown }
     }
 
-    static func clickInOwnWindow(_ point: CGPoint, ownVisibleWindows: [CGRect]) -> Bool {
-        ownVisibleWindows.contains { $0.contains(point) }
-    }
-
     /// A dead key (<= 0), more than one character (> 1), control char, surrogate, or macOS
     /// Private Use Area function/arrow key (U+F700...U+F8FF) gives nil (Unknown).
     static func singleTypedChar(count: Int, chars: String) -> Character? {

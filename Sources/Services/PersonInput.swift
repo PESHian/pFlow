@@ -34,13 +34,13 @@ final class PersonInput: @unchecked Sendable {
 
     private let workQueue = DispatchQueue(label: "pflow.person-input.work", qos: .userInteractive)
     private var panels: [(id: Int, frame: CGRect)] = []
-    private var primaryScreenHeight: CGFloat = 0
     private var windowObservers: [NSObjectProtocol] = []
 
     #if DEBUG
     private var idleTapLatenciesUs: [Double] = []
     private var liveTapLatenciesUs: [Double] = []
-    func tapLatencySummaryUs() -> (idleCount: Int, idleMedianUs: Double, idleMaxUs: Double, liveCount: Int, liveMedianUs: Double, liveMaxUs: Double) {
+    private var maxLiveClickUs = 0.0
+    func tapLatencySummaryUs() -> (idleCount: Int, idleMedianUs: Double, idleMaxUs: Double, liveCount: Int, liveMedianUs: Double, liveMaxUs: Double, clickMaxUs: Double) {
         lock.withLock {
             func stats(_ xs: [Double]) -> (Int, Double, Double) {
                 guard !xs.isEmpty else { return (0, 0, 0) }
@@ -49,13 +49,14 @@ final class PersonInput: @unchecked Sendable {
             }
             let a = stats(idleTapLatenciesUs)
             let b = stats(liveTapLatenciesUs)
-            return (a.0, a.1, a.2, b.0, b.1, b.2)
+            return (a.0, a.1, a.2, b.0, b.1, b.2, maxLiveClickUs)
         }
     }
     func resetTapLatencySamples() {
         lock.withLock {
             idleTapLatenciesUs.removeAll()
             liveTapLatenciesUs.removeAll()
+            maxLiveClickUs = 0
         }
     }
     #endif
@@ -99,21 +100,14 @@ final class PersonInput: @unchecked Sendable {
             let f = window.frame
             return (window.windowNumber, CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height))
         }
-        lock.withLock {
-            panels = visible
-            primaryScreenHeight = primaryHeight
-        }
+        lock.withLock { panels = visible }
     }
 
     private func hitsPanel(_ event: CGEvent) -> Bool {
         let point = event.location
-        let (visible, height) = lock.withLock { (panels, primaryScreenHeight) }
-        guard !visible.isEmpty, CaretSpacing.clickInOwnWindow(point, ownVisibleWindows: visible.map(\.frame)) else { return false }
-        // Ask the window server which window would receive this click. A screen-sized
-        // transparent Dock overlay can precede the panel in the compositing order.
-        let top = NSWindow.windowNumber(at: NSPoint(x: point.x, y: height - point.y),
-                                        belowWindowWithWindowNumber: 0)
-        return visible.contains { $0.id == top }
+        // WindowServer already routed this mouse-down, including click-through overlays.
+        let target = event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)
+        return lock.withLock { panels.contains { $0.id == target && $0.frame.contains(point) } }
     }
 
     private var passThrough = false
@@ -251,15 +245,15 @@ final class PersonInput: @unchecked Sendable {
             monitor.handle(type, event)
             return Unmanaged.passUnretained(event)
         }
-        // Prefer a head pass-through tap (.defaultTap) so L5 clears marked text before
+        // The annotated tap has the receiving window ID and still runs before
         // the focused app sees the first click or key-down. Never alters or swallows events.
         var usedPassThrough = true
-        var created = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+        var created = CGEvent.tapCreate(tap: .cgAnnotatedSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                         eventsOfInterest: mask, callback: callback,
                                         userInfo: Unmanaged.passUnretained(self).toOpaque())
         if created == nil {
             usedPassThrough = false
-            created = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+            created = CGEvent.tapCreate(tap: .cgAnnotatedSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
                                         eventsOfInterest: mask, callback: callback,
                                         userInfo: Unmanaged.passUnretained(self).toOpaque())
         }
@@ -320,10 +314,9 @@ final class PersonInput: @unchecked Sendable {
                         self?.stampSource(at: time, source: Self.selectedInputMethodID() ?? "")
                     }
                 }
-            } else {
+            } else if !hitsPanel(event) {
                 let point = event.location
                 // Classify at mouse-down. A drag can move the panel before the queue runs.
-                if hitsPanel(event) { return }
                 if liveShowing { beforeUserInput?("click", nil) }
                 workQueue.async { [weak self] in
                     guard let self else { return }
@@ -335,6 +328,7 @@ final class PersonInput: @unchecked Sendable {
             let elapsedUs = Double(Self.now() &- t0) / 1000.0
             lock.withLock {
                 if liveShowing {
+                    if type != .keyDown { maxLiveClickUs = max(maxLiveClickUs, elapsedUs) }
                     if liveTapLatenciesUs.count < 500 { liveTapLatenciesUs.append(elapsedUs) }
                 } else {
                     if idleTapLatenciesUs.count < 500 { idleTapLatenciesUs.append(elapsedUs) }

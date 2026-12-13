@@ -1312,6 +1312,7 @@ struct LiveCursorM1Tests {
         let point = CGPoint(x: settings.frame.midX, y: height - settings.frame.midY)
         let click = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
                                         mouseCursorPosition: point, mouseButton: .left))
+        click.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(editor.windowNumber))
         input.handleTapEvent(.leftMouseDown, click)
         #expect(clears == 1)
     }
@@ -1333,6 +1334,7 @@ struct LiveCursorM1Tests {
             let kind: CGEventType = button == .left ? .leftMouseDown : .rightMouseDown
             let event = try #require(CGEvent(mouseEventSource: nil, mouseType: kind,
                                              mouseCursorPosition: center, mouseButton: button))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(panel.windowNumber))
             input.handleTapEvent(kind, event)
         }
         panel.orderOut(nil)
@@ -1368,17 +1370,18 @@ struct LiveCursorM1Tests {
             mouseCursorPosition: cardCenter, mouseButton: .left
         ))
 
-        // While the card is visible, clicking inside it must NOT trigger a clear.
+        // Synthetic events bypass WindowServer annotation. Supply the routed ID explicitly.
+        clickOnCard.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(panel.windowNumber))
         input.handleTapEvent(.leftMouseDown, clickOnCard)
         #expect(preClearCount.withLock { preClears } == 0, "visible HUD card should be in own-window cache")
 
         let cover = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         cover.level = .modalPanel
-        cover.orderFrontRegardless()
-        try await Task.sleep(for: .milliseconds(80))
+        // The cover was in front at mouse-down and is gone when the tap handles the event.
+        clickOnCard.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(cover.windowNumber))
         input.handleTapEvent(.leftMouseDown, clickOnCard)
         #expect(preClears == 1, "a covered card must not swallow an editor click")
-        cover.orderOut(nil)
+        clickOnCard.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(panel.windowNumber))
 
         // Hide the card (orderOut), then click the exact spot where the card used to be while live words show.
         panel.orderOut(nil)

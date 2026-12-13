@@ -252,6 +252,21 @@ struct ConsistencySlice2aTests {
         #expect(board3.string(forType: .string) == "user newer copy", "user's newer copy wins")
     }
 
+    #if DEBUG
+    @Test func unpaddingKeptCopyReportsOwnershipCorrectly() throws {
+        let board = NSPasteboard(name: .init("pflow.2a.kept.\(UUID())"))
+        defer { board.releaseGlobally() }
+        let hold = ClipboardHold(pasteboard: board)
+        let id = UUID().uuidString
+        let item = try #require(TextInjector.pasteItem(text: "Bay. ", formatted: nil, sessionID: id, keepCopy: true))
+        let count = try #require(PasteboardSnapshot.write([item], to: board))
+        hold.schedulePutBack(saved: nil, keepCopy: true, unpadded: "Bay.", unpaddedFormatted: nil,
+                             padded: "Bay. ", changeCount: count, sessionID: id, beforeRead: nil, readField: { nil })
+        hold.flushNow()
+        #expect(hold.putBackReport.hasSuffix(" kept-unpadded"))
+    }
+    #endif
+
     @Test func secondTakeAdoptsWaitingTakesSavedCopyAndNeverSnapshotsPFlowPaste() async throws {
         let board = NSPasteboard(name: .init("pflow.2a.chained.\(UUID())"))
         defer { board.releaseGlobally() }
@@ -758,8 +773,6 @@ struct ConsistencySlice2aTests {
         #expect(!InsertionSpacing.endsSentence("Done.\n"))
         #expect(InsertionSpacing.endsSentence("He said \"hi.\""))
         #expect(InsertionSpacing.endsSentence("Done!\u{201D}"))
-        #expect(CaretSpacing.clickInOwnWindow(CGPoint(x: 150, y: 220), ownVisibleWindows: [CGRect(x: 100, y: 200, width: 120, height: 40)]))
-        #expect(!CaretSpacing.clickInOwnWindow(CGPoint(x: 50, y: 50), ownVisibleWindows: [CGRect(x: 100, y: 200, width: 120, height: 40)]))
 
         // Placeholder empty box and word-free spacing log summary.
         let emptyWeb = CaretFieldState(text: "Write a message", selection: NSRange(location: 15, length: 0))
