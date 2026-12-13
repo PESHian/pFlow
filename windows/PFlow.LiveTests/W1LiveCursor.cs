@@ -721,6 +721,12 @@ internal static partial class Program
             foreach (string gesture in new[] { "left", "right", "right-escape", "drag" }) {
                 bool right = gesture is "right" or "right-escape", escape = gesture == "right-escape";
                 await clearField();
+                if (escape) {
+                    DocsText("Keep"); await Task.Delay(250);
+                    string initial = await readField();
+                    if (stripTrailingBreak) initial = DocsMatch.TrimSingleTerminator(initial);
+                    Check($"{appName} Escape seed exact", initial == "Keep");
+                }
                 // The fixture clears with tagged keys. Send a real End so the previous key test's spacing cannot leak in.
                 await Tap(0x23, extended: true);
                 int historyBefore = store.History.Count;
@@ -736,7 +742,7 @@ internal static partial class Program
                     if (gesture == "drag") {
                         for (int step = 1; step <= 6; step++) {
                             SetPhysicalCursorPos(x + step * 10, y - step * 8);
-                            await Task.Delay(50);
+                            if (step < 6) await Task.Delay(50); // Release on the final move.
                         }
                     }
                     mouse_event(right ? 16u : 4u, 0, 0, 0, 0);
@@ -758,7 +764,7 @@ internal static partial class Program
                         SetPhysicalCursorPos(previous.X, previous.Y);
                         await Task.Delay(250);
                         cleared = !cursor.IsComposingActive && AppPreviewActive();
-                        return true; // Cancel to check that Esc cleared the mark and left the field empty.
+                        return true; // Cancel to check that Esc cleared the mark and preserved the seed.
                     }
                     SetPhysicalCursorPos(previous.X, previous.Y);
                     await Task.Delay(1500);
@@ -768,7 +774,7 @@ internal static partial class Program
                 bool clip = await MarkerReturned();
                 string text = await readField();
                 if (stripTrailingBreak) text = DocsMatch.TrimSingleTerminator(text);
-                bool exact = escape ? store.History.Count == historyBefore && text.Length == 0
+                bool exact = escape ? store.History.Count == historyBefore && text == "Keep"
                     : take.HistoryAdded && DocsMatch.Exact(text, take.FinalText, true);
                 bool ok = stayed && !menu && take.PreviewShown == escape && (!escape || cleared) && !take.PromptShown && exact && clip;
                 Console.WriteLine($"W1_CAPSULE {appName} gesture={gesture} cleared={cleared} menu={menu} continued={stayed} preview={take.PreviewShown} exact={exact} clip={clip} ok={ok}");

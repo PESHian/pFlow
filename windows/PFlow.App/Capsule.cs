@@ -41,16 +41,23 @@ internal sealed class Capsule : Window
             dragging = false;
             dragReady = Native.GetPhysicalCursorPos(out dragStart) && Native.GetWindowRect(Handle, out dragBounds);
         };
-        record.PreviewMouseMove += (_, e) => {
-            if (e.LeftButton != MouseButtonState.Pressed || !dragReady || !Native.GetPhysicalCursorPos(out var point)) return;
+        void FollowPointer()
+        {
+            if (!dragReady || !Native.GetPhysicalCursorPos(out var point)) return;
             int dx = point.X - dragStart.X, dy = point.Y - dragStart.Y; var dpi = VisualTreeHelper.GetDpi(this);
             if (!dragging && Math.Abs(dx) < SystemParameters.MinimumHorizontalDragDistance * dpi.DpiScaleX && Math.Abs(dy) < SystemParameters.MinimumVerticalDragDistance * dpi.DpiScaleY) return;
             dragging = true;
             // Move in physical pixels without activating the overlay or changing its size/z-order.
             Native.SetWindowPos(Handle, IntPtr.Zero, dragBounds.Left + dx, dragBounds.Top + dy, 0, 0, 0x15);
-            e.Handled = true;
+        }
+        record.PreviewMouseMove += (_, e) => {
+            if (e.LeftButton != MouseButtonState.Pressed || !dragReady) return;
+            FollowPointer();
+            if (dragging) e.Handled = true;
         };
         record.PreviewMouseLeftButtonUp += (_, _) => {
+            // Windows can coalesce the last move with the button release.
+            FollowPointer();
             dragReady = false;
             if (dragging) Place(true);
         };
