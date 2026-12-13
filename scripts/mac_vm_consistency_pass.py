@@ -126,7 +126,7 @@ case "capsule":
         guard let bounds = window[kCGWindowBounds as String] as? [String:Double],
               let w = bounds["Width"], let h = bounds["Height"], let x = bounds["X"], let y = bounds["Y"],
               w >= 65, w < 300, h >= 20, h <= 44 else { continue }
-        print("\(x+w/2),\(y+h/2)")
+        if args.count > 2 { print(x) } else { print("\(x+w/2),\(y+h/2)") }
         exit(0)
     }
 case "click-point", "right-click":
@@ -601,7 +601,7 @@ class Driver:
             args.append("window")
         return sh(*args, check=False).stdout.strip() or "80,100,640,380"
 
-    def measure_take(self, fname, way, rect, hold_ms=1120, capsule_click=None):
+    def measure_take(self, fname, way, rect, hold_ms=1120, capsule_action=None):
         def capture(name):
             path = os.path.join(self.work_dir, name + ".png")
             sh("screencapture", "-x", "-R", rect, path)
@@ -623,21 +623,32 @@ class Driver:
 
         if way == "double_tap":
             sh(self.vmtools, "double-tap-start")
-            clicked = False
-            if capsule_click:
+            acted = False
+            if capsule_action:
                 showing = self.wait_live_showing(min_wait=0.4)
                 point = sh(self.vmtools, "capsule").stdout.strip()
                 if showing and point:
-                    sh(self.vmtools, capsule_click, *point.split(","))
-                    clicked = True
+                    args = point.split(",")
+                    if capsule_action == "fast-drag":
+                        x, y = map(float, args)
+                        dest = x + (48 if x < 480 else -48)
+                        args.extend([str(dest), str(y)])
+                    sh(self.vmtools, capsule_action, *args)
+                    acted = True
                 time.sleep(0.4)
             else:
                 time.sleep(0.78)
             mid_st = self.read_status()
             mid_png = capture("mid")
-            if capsule_click:
-                mid_st["clicked"] = clicked
-                mid_st["visible"] = bool(sh(self.vmtools, "capsule").stdout.strip())
+            if capsule_action:
+                mid_st["acted"] = acted
+                after = sh(self.vmtools, "capsule").stdout.strip()
+                mid_st["visible"] = bool(after)
+                if capsule_action == "fast-drag":
+                    origin = sh(self.vmtools, "capsule", "origin").stdout.strip()
+                    saved = sh("defaults", "read", DEBUG_DOMAIN, "pflow.hud.spot.x", check=False).stdout.strip()
+                    mid_st["moved"] = bool(acted and after and abs(float(after.split(",")[0]) - dest) <= 2)
+                    mid_st["saved"] = bool(origin and saved and abs(float(origin) - float(saved)) <= 1)
             else:
                 time.sleep(max(0.05, (hold_ms / 1000.0) - 0.78))
             if mid_st.get("state") == "recording":
@@ -662,25 +673,27 @@ class Driver:
                 raise AssertionError("acknowledgement without paint counted as live")
         return mid_st, end_st, painted_columns(mid_png) if valid else -1
 
-    def capsule_clicks(self, read, reset, rect):
+    def capsule_actions(self, read, reset, rect):
         results = {}
-        for side, command in (("left", "click-point"), ("right", "right-click")):
+        for side, command in (("left", "click-point"), ("right", "right-click"), ("drag", "fast-drag")):
             reset()
-            mid, end, columns = self.measure_take("mclick.aiff", "double_tap", rect, capsule_click=command)
+            mid, end, columns = self.measure_take("mclick.aiff", "double_tap", rect, capsule_action=command)
             self.wait_putback()
             exact = read() == expected_document(self.streams["mclick.aiff"]["final"], end)
             live = live_at_caret(mid, columns)
             recording = mid.get("state") == "recording"
-            results[side] = dict(tested=mid["clicked"], visible=mid["visible"], live=live,
+            results[side] = dict(tested=mid["acted"], visible=mid["visible"], live=live,
                                  recording=recording, exact=exact, outcome=end.get("outcome"),
-                                 ok=mid["clicked"] and mid["visible"] and live and recording and exact
+                                 moved=mid.get("moved"), saved=mid.get("saved"),
+                                 ok=mid["acted"] and mid.get("moved", True) and mid.get("saved", True)
+                                 and mid["visible"] and live and recording and exact
                                  and end.get("outcome") == "pasted" and end.get("imLeftoverCount") == 0)
         return results
 
     def run_m1_surface(self, surface_name, bundle_id, activate_name, setup_fn, read_text_fn, reset_doc_fn, cleanup_fn, rect_mode="field"):
         """Runs the complete M1 pass line for one surface:
         20 takes (10 hold Right Cmd, 10 double-tap), 3 Cancels, 2 mid-take clicks,
-        2 mid-take keys, 2 focus steals, a left and right capsule click, and 1 one-Undo check.
+        2 mid-take keys, 2 focus steals, capsule left click, right click and drag, and 1 one-Undo check.
         """
         sh("osascript", "-e", 'tell application "Finder" to launch', check=False)
         ok_setup = setup_fn()
@@ -946,7 +959,7 @@ class Driver:
             "cap_hit": focus_tested < focus_req,
         }
 
-        capsule = self.capsule_clicks(read_text_fn, reset_doc_fn, rect)
+        capsule = self.capsule_actions(read_text_fn, reset_doc_fn, rect)
 
         # 6. One-Undo (Cmd+Z once after a clean live take)
         reset_doc_fn()
