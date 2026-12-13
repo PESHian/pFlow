@@ -13,7 +13,7 @@ settings:
     SWIFT_SERIALIZE_DEBUGGING_OPTIONS: NO
     OTHER_SWIFT_FLAGS: '$(inherited) -file-prefix-map "$(SRCROOT)=/_/pflow" -debug-prefix-map "$(SRCROOT)=/_/pflow"'
     MARKETING_VERSION: "2026.3.28"
-    CURRENT_PROJECT_VERSION: "73"
+    CURRENT_PROJECT_VERSION: "74"
     PFLOW_DEVELOPER_TEAM: ""
     DEAD_CODE_STRIPPING: YES
     ARCHS: arm64
