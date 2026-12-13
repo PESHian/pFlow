@@ -703,9 +703,9 @@ struct LiveCursorM1Tests {
         #expect(!disabled && !stopped && !deleted, "Release helper is NEVER disabled, terminated, or deleted")
 
         // L9 copy: no longer says words show only in pFlow's preview.
-        let note = LiveTextMode.note(for: .showWords)
+        let note = SwitchText.live.line
         #expect(note.contains("at the cursor"))
-        #expect(note.contains("backup"))
+        #expect(note.contains("a small preview"))
     }
 
     // MARK: 9. Dead or stalled helper after mark refuses with Refusal 6 (.composing)

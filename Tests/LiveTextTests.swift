@@ -822,7 +822,7 @@ struct LiveTextTests {
                 for (mode, engine) in [(LiveTextMode.off, TranscriptionEngine.apple), (.showWords, .apple),
                                        (.showWords, .whisper)] {
                     let view = NSHostingView(rootView: Card {
-                        LiveTextPicker(mode: .constant(mode), engine: engine)
+                        LiveTextSwitch(mode: .constant(mode), engine: engine)
                     }.frame(width: 460).padding(Theme.cardInset).background(Color(nsColor: .windowBackgroundColor)))
                     view.appearance = NSAppearance(named: appearance)
                     view.frame = NSRect(origin: .zero, size: view.fittingSize)

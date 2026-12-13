@@ -13,13 +13,7 @@ enum LiveTextMode: String, CaseIterable, Identifiable {
 
     var showsPreview: Bool { self != .off }
 
-    static func note(for mode: LiveTextMode, engine: TranscriptionEngine = .parakeet) -> String {
-        var text = SwitchText.live.line
-        if mode == .showWords && engine == .whisper {
-            text += " With Whisper, words show about a second behind, and the finished text can differ slightly from the preview."
-        }
-        return text
-    }
+    static let whisperNote = "With Whisper, words show about a second behind, and the finished text can differ slightly from the preview."
 
     /// Only an absent preference defaults to Show. Malformed values stay Off.
     static func saved(in defaults: UserDefaults = .standard) -> Self {

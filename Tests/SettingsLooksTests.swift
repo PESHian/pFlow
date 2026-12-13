@@ -64,7 +64,7 @@ struct SettingsLooksTests {
         #expect(toggles.sorted() == ["PFlowApp.swift", "SettingsView.swift", "Theme.swift"])
         let settings = try String(contentsOf: root.appending(path: "Views/SettingsView.swift"), encoding: .utf8)
         let editor = try String(contentsOf: root.appending(path: "Views/TemplatesView.swift"), encoding: .utf8)
-        for setting in SwitchText.allCases where setting != .live {
+        for setting in SwitchText.allCases {
             #expect((settings + editor).contains("SettingsToggleRow(setting: .\(setting),"))
         }
         #expect(settings.contains("Text(setting.state(isOn))"))
@@ -86,33 +86,14 @@ struct SettingsLooksTests {
         }
     }
 
-    /// All three choices are drawn side by side, no menu to open: selecting
-    /// each one in turn changes pixels in its own third of the control, and
-    /// the control fits the Settings column.
-    @Test func liveTextShowsBothChoicesWithoutOpeningAMenu() throws {
-        let width = MainWindowView.minimumSize.width - 2 * Theme.pageInset - 2 * Theme.cardInset
-        func controls(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + controls($0) } }
-        var reps: [NSBitmapImageRep] = []
-        for mode in LiveTextMode.allCases {
-            let picker = LiveTextPicker(mode: .constant(mode), engine: .apple)
-            let view = NSHostingView(rootView: picker.frame(width: width))
-            view.frame = NSRect(origin: .zero, size: view.fittingSize)
-            view.layoutSubtreeIfNeeded()
-            #expect(controls(view).filter { $0 is NSPopUpButton }.isEmpty, "Live text must not hide its choices in a menu")
-            #expect(view.fittingSize.width <= width, "Live text control is \(view.fittingSize.width) wide in a \(width) column")
-            reps.append(try render(picker, width: width, look: .aqua))
+    @Test func liveWordsUseTheSameVisibleSwitch() throws {
+        #expect(SwitchText.live.title == "Show my words in the app while I talk")
+        #expect(SwitchText.live.line == "On: your words show at the cursor as you speak. If an app cannot show them, a small preview does. Off: your words go in after you stop talking.")
+        let counts = try LiveTextMode.allCases.map { mode in
+            let row = LiveTextSwitch(mode: .constant(mode), engine: .apple)
+            return greenPixels(try render(row, width: 380, look: .aqua))
         }
-        let columns = reps[0].pixelsWide / 3
-        for (index, mode) in LiveTextMode.allCases.enumerated() {
-            let other = reps[(index + 1) % reps.count]
-            var changed = 0
-            for y in 0..<min(reps[index].pixelsHigh, other.pixelsHigh) {
-                for x in (index * columns)..<((index + 1) * columns) where reps[index].colorAt(x: x, y: y) != other.colorAt(x: x, y: y) {
-                    changed += 1
-                }
-            }
-            #expect(changed > 50, "\(mode.rawValue): selecting it should change its own third of the control, \(changed) pixels changed")
-        }
+        #expect(counts[1] > counts[0] + 200)
     }
 
     private func sectionHeights(_ state: SettingsPageModel.WhisperState, received: Int64 = 0) -> [String: CGFloat] {
@@ -183,13 +164,13 @@ struct SettingsLooksTests {
         let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         for case let file as URL in files where file.pathExtension == "swift" {
             let text = try String(contentsOf: file, encoding: .utf8)
-            uses += Array(repeating: file.lastPathComponent, count: text.components(separatedBy: "LiveTextPicker(").count - 1)
+            uses += Array(repeating: file.lastPathComponent, count: text.components(separatedBy: "LiveTextSwitch(").count - 1)
         }
         #expect(uses == ["SettingsView.swift"])
         let names = SettingsContent(model: SettingsLayoutTests.fixture()).sections.map(\.name)
-        #expect(names.filter { $0 == SwitchText.live.title }.count == 1)
+        #expect(names.filter { $0 == "Live words" }.count == 1)
         let shortcut = try #require(names.firstIndex(of: "Shortcut"))
-        #expect(names.firstIndex(of: SwitchText.live.title) == shortcut + 1)
+        #expect(names.firstIndex(of: "Live words") == shortcut + 1)
     }
 
     @Test(arguments: [false, true]) func savedDockChoiceControlsActivationPolicy(_ on: Bool) {

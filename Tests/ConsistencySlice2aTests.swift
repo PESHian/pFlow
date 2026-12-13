@@ -867,7 +867,7 @@ struct ConsistencySlice2aTests {
         #expect(LiveTextMode.saved(in: scratch.defaults) == .showWords)
         scratch.defaults.set("preview", forKey: LiveTextMode.defaultsKey)
         #expect(LiveTextMode.saved(in: scratch.defaults) == .showWords)
-        let note = LiveTextMode.note(for: .showWords)
+        let note = SwitchText.live.line
         #expect(note.contains("preview") && !note.contains("Types your words into the app") && !note.contains("pFlow Dictation"))
     }
 

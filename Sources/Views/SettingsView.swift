@@ -220,7 +220,7 @@ struct SettingsContent: View {
                 subtitle: "Help pFlow learn words and names it misses.",
                 action: model.openDictionary))),
             ("Shortcut", AnyView(shortcutSection)),
-            (SwitchText.live.title, AnyView(liveTextSection)),
+            ("Live words", AnyView(liveTextSection)),
             ("Speech recognition", AnyView(transcriptionSection)),
             ("Apple Intelligence", AnyView(intelligenceSection)),
             ("Language", AnyView(languageSection)),
@@ -269,10 +269,10 @@ struct SettingsContent: View {
 
     private var liveTextSection: some View {
         VStack(alignment: .leading, spacing: Theme.rowInset) {
-            SectionLabel(SwitchText.live.title)
+            SectionLabel("Live words")
             Card {
                 VStack(alignment: .leading, spacing: Theme.rowInset) {
-                    LiveTextPicker(mode: model.liveTextMode, engine: model.engine.wrappedValue)
+                    LiveTextSwitch(mode: model.liveTextMode, engine: model.engine.wrappedValue)
                     if !model.inputMethodEnabled {
                         Divider().overlay(Theme.cardOutline)
                         VStack(alignment: .leading, spacing: Theme.rowGap) {
@@ -535,29 +535,18 @@ struct SettingsToggleRow: View {
     }
 }
 
-/// Keep both choices visible even when the tiles wrap.
-struct LiveTextPicker: View {
+struct LiveTextSwitch: View {
     @Binding var mode: LiveTextMode
     let engine: TranscriptionEngine
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.rowInset) {
-            // Wraps to more rows when the text size makes the tiles too wide.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110 * Theme.textScale(typeSize)), spacing: 10)], spacing: 10) {
-                ForEach(LiveTextMode.allCases) { choice in
-                    ChoiceTile(title: choice.title, selected: mode == choice) { mode = choice }
-                        .accessibilityLabel("\(SwitchText.live.title): \(choice.title)")
-                }
-            }
-            Text(note)
+        SettingsToggleRow(setting: .live, isOn: Binding(
+            get: { mode.showsPreview }, set: { mode = $0 ? .showWords : .off }))
+        if mode == .showWords && engine == .whisper {
+            Text(LiveTextMode.whisperNote)
                 .peshText(12).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private var note: String {
-        LiveTextMode.note(for: mode, engine: engine)
     }
 }
 

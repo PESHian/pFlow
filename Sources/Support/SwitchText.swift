@@ -25,22 +25,22 @@ enum SwitchText: CaseIterable {
              "On: you can paste your words again. Off: you keep what you copied before.")
         case .cleanup:
             ("Tidy up my words after I stop talking",
-             "On: Apple Intelligence helps with punctuation and lists. Off: pFlow skips this step.")
+             "On: Apple Intelligence helps with punctuation and lists. Off: your words go in just as you said them.")
         case .log:
             ("Keep a log to help solve problems",
-             "On: pFlow logs what it does, never your words. Off: pFlow deletes the log and stops saving it.")
+             "On: pFlow logs what it does, never your words. Off: pFlow keeps no log and deletes the old one.")
         case .bold:
             ("Make report headings bold",
-             "On: headings appear in bold where supported. Off: pFlow adds no bold formatting.")
+             "On: headings are bold in apps that can show bold. Off: headings are plain.")
         case .bullets:
             ("Put a bullet before each item in this section",
              "On: each item gets a bullet. Off: pFlow adds no bullets.")
         case .summary:
             ("Shorten this section to the main points",
-             "On: pFlow asks for a short summary. Off: it asks for all relevant details.")
+             "On: this section is a short summary. Off: this section keeps every detail.")
         case .live:
-            ("Show words while I talk",
-             "On: words appear at the cursor or in a backup preview. Off: words appear after you stop talking.")
+            ("Show my words in the app while I talk",
+             "On: your words show at the cursor as you speak. If an app cannot show them, a small preview does. Off: your words go in after you stop talking.")
         }
     }
 }
