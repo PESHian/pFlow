@@ -12,6 +12,11 @@ internal sealed class ParakeetWorker : IDisposable
     readonly StreamReader output;
     internal double LoadMs { get; private set; }
     internal bool Exited => process.HasExited;
+    internal long PeakBytes { get { process.Refresh(); return process.PeakWorkingSet64; } }
+    internal void Background(bool background)
+    {
+        process.PriorityClass = background ? ProcessPriorityClass.BelowNormal : ProcessPriorityClass.Normal;
+    }
     static readonly VerifiedModelStamp verified = new();
     ParakeetWorker(Process process, List<FileStream> leases) { this.process = process; this.leases = leases; input = process.StandardInput.BaseStream; output = process.StandardOutput; _ = Drain(process.StandardError.BaseStream); }
     static async Task Drain(Stream stream) { try { await stream.CopyToAsync(Stream.Null); } catch (Exception e) when (e is IOException or ObjectDisposedException) { } }

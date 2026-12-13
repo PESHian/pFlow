@@ -327,7 +327,11 @@ internal sealed partial class Program : Application
                 oldCursor?.Dispose();
                 bool atCursor = cursorSession != null && cursorSession.BeginTake(cursorFacts, focusHit?.ConnectionId ?? 0, focusReport?.ContextId ?? 0);
                 if (liveOn) InsertionLog.Record("live: start=" + (atCursor ? "cursor" : "preview") + " reg=" + (serviceReg ? 1 : 0) + " focus=" + (focusReport != null ? 1 : 0));
-                listening.Keep(Path.Combine(sessionDirectory, "audio.wav"), live.Append);
+                var finalPieces = whisper.BeginPieces(store.Preferences.Language, session.Token);
+                listening.Keep(Path.Combine(sessionDirectory, "audio.wav"), block => {
+                    recognizer.Append(block);
+                    finalPieces?.Append(MemoryMarshal.Cast<byte, short>(block));
+                });
                 recorder = listening; listening = null;
                 live.Start();
                 Set(action == TriggerAction.Continuous ? Phase.Continuous : Phase.Recording);
