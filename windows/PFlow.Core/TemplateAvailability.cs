@@ -28,7 +28,7 @@ public static class TemplateAvailability
         if (CanChoose(template, model)) return null;
         if (!model.Supported) return "The local text model is not supported on this computer.";
         if (!model.FilesPresent) return "Download the local text model in Settings to use this template.";
-        return "Turn on \"Use the local text model for reports and spelling\" in Settings to use this template.";
+        return "Turn on \"Use AI on this PC to sort reports and fix spellings\" in Settings to use this template.";
     }
 
     /// Maps a take's template inputs to the outcome the notice gate evaluates (item 7c).

@@ -10,6 +10,10 @@ internal static class TakeStartChecks
     static byte[] Block(int number) => BitConverter.GetBytes(number);
     static int Number(byte[] block) => BitConverter.ToInt32(block);
 
+    // The shared cues are 48 kHz. Sample them at the microphone's 16 kHz.
+    internal static short[] StartCue() => MemoryMarshal.Cast<byte, short>(
+        PFlow.Windows.RecordingSound.Wave("classic", true).AsSpan(44)).ToArray().Where((_, i) => i % 3 == 0).ToArray();
+
     public static void Run()
     {
         // Held audio forwards once and in order.
@@ -208,11 +212,9 @@ internal static class TakeStartChecks
             Check("a take that went ahead records on past 10 s: every block kept", all && sent == (3 + 2L * blocks) * 3200 && !take.Overflowed);
         }
 
-        // The live recognizer's speech clock never starts on the start sound alone (70 ms: at most three 30 ms frames
-        // where speech needs four in a row), at its own level and 4x louder, on silence and on quiet room noise, at every
-        // alignment with the 30 ms frames.
+        // Mix the shared start sound at each alignment with the speech clock.
         {
-            var cue = CueSound.Pcm(true); var random = new Random(11);
+            var cue = StartCue(); var random = new Random(11);
             foreach (double gain in new[] { 1.0, 4.0 })
                 foreach (double noise in new[] { 0.0, 0.002 })
                     for (int offset = 4800; offset < 4800 + 960; offset += 16) {
@@ -221,7 +223,7 @@ internal static class TakeStartChecks
                         for (int i = 0; i < cue.Length; i++) samples[offset + i] += (float)(cue[i] / 32768.0 * gain);
                         if (LiveAudioGate.SpeechStart(samples) >= 0) Check($"the start sound alone started the speech clock (gain {gain}, noise {noise}, at {offset})", false);
                     }
-            Check("the start sound alone never starts the live speech clock: 240 mixes, every frame alignment, its own level and 4x, silence and room noise", cue.Length == 1120 && cue.Max() > 900);
+            Check("the start sound alone never starts the live speech clock: 240 mixes, every frame alignment, its own level and 4x, silence and room noise", cue.Length == 1440 && cue.Max() > 900);
         }
         Console.WriteLine($"{passed} take start checks passed.");
     }

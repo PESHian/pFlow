@@ -22,9 +22,6 @@ internal static class DeliveryChecks
                 Check(new StateStore(dir).Preferences.LiveTextMode == LiveTextModes.Off, "shared load preserves saved Off");
             StateStore Start() => PFlow.Windows.Program.LoadStartupStore(dir, new LocalTextModel());
             var first = Start();
-            string? classic = mode == "fresh" ? "classic" : null;
-            Check(first.Preferences.RecordingSound == classic && Start().Preferences.RecordingSound == classic,
-                "new profiles use shared Classic and older ones keep the Windows tones after restart");
             string expected = mode == "bad" ? LiveTextModes.Off : LiveTextModes.Show;
             Check(first.Preferences.LiveTextMode == expected && new StateStore(dir).Preferences.LiveTextMode == expected,
                 "Windows first start saves the right live mode for " + mode);

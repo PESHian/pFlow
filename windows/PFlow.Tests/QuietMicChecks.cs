@@ -91,9 +91,9 @@ internal static class QuietMicChecks
                 return any.Threshold <= LiveAudioGate.Threshold && any.Threshold >= LiveQuietLevel.Minimum;
             }));
         }
-        // The start sound (70 ms) in a quiet room never starts the speech clock, with the lower line either.
+        // The start sound (90 ms) in a quiet room never starts the speech clock, with the lower line either.
         {
-            var cue = CueSound.Pcm(true); bool started = false;
+            var cue = TakeStartChecks.StartCue(); bool started = false;
             foreach (int gain in new[] { 1, 4 }) {
                 var take = new LiveSession(316); var microphone = new Microphone(0.0005, seed: 3 + gain);
                 var head = microphone.Block(400);

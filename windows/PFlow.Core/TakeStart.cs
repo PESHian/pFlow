@@ -141,16 +141,3 @@ public sealed class TakeStart
         openedAt <= 0 || stoppedAt <= 0 || stoppedAt >= startOver ? long.MaxValue
             : Math.Max(0, stoppedAt + StopWaitMs - openedAt) * RecordingFormat.BytesPerMs;
 }
-
-/// pFlow's start and stop sounds: quiet generated tones, 70 ms at 16 kHz (660 Hz to start, 440 Hz to stop), no system
-/// sound and no file. W11c: the start sound plays at the key press, while pFlow already listens.
-public static class CueSound
-{
-    public const int Rate = 16000, Count = 1120;
-    public static short[] Pcm(bool start)
-    {
-        var samples = new short[Count];
-        for (int i = 0; i < Count; i++) samples[i] = (short)(Math.Sin(2 * Math.PI * (start ? 660 : 440) * i / Rate) * 1000 * Math.Sin(Math.PI * i / Count));
-        return samples;
-    }
-}

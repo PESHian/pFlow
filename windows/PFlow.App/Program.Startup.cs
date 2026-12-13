@@ -5,10 +5,8 @@ internal sealed partial class Program
 {
     internal static StateStore LoadStartupStore(string directory, LocalTextModel textModel)
     {
-        bool fresh = !File.Exists(Path.Combine(directory, "settings.json"));
         var loaded = new StateStore(directory);
         var prefs = loaded.Preferences;
-        if (fresh) prefs.RecordingSound = "classic";
         bool save = TemplateAvailability.ClearUnavailableSaved(prefs, textModel.Availability(prefs));
         // Older Windows builds wrote Off even when the person never chose a mode.
         if (!prefs.WindowsLiveWordsMigrated) {

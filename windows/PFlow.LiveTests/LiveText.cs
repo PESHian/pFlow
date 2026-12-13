@@ -181,12 +181,26 @@ internal static partial class Program
         foreach (string theme in new[] { "light", "dark" })
         foreach (double width in new[] { 900.0, 420.0 }) {
             store.Preferences.Theme = theme;
-            var window = new SettingsWindow(store, new Whisper(directory), new LocalTextModel(directory), keyboard, () => { }, () => false) { ShowActivated = false, Width = width };
+            string assets = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "pFlow");
+            // Only presence is used by this UI fixture. Never run the simulated model.
+            string fixture = Path.Combine(directory, LocalTextModel.Current.FileName);
+            if (width == 900) File.WriteAllText(fixture, "fixture"); else File.Delete(fixture);
+            bool previous = store.Preferences.UseLocalAI;
+            var model = new LocalTextModel(directory, assets);
+            var listener = new Whisper(directory, assets);
+            var window = new SettingsWindow(store, listener, model, keyboard, () => { }, () => false) { ShowActivated = false, Width = width };
             try {
                 window.Show(); await Task.Delay(150); window.UpdateLayout();
                 var switches = Descendants<System.Windows.Controls.CheckBox>(window).ToList();
-                Check("all settings switches present", switches.Count >= 7);
-                foreach (var toggle in switches) {
+                if (listener.ParakeetFilesPresent && Environment.Is64BitProcess) {
+                    string status = $"Downloaded · {FileSize.Describe(ParakeetModel.Files.Sum(f => f.Bytes))} · works offline";
+                    Check("speech download status appears once", Descendants<System.Windows.Controls.TextBlock>(window)
+                        .Count(x => x.IsVisible && x.Text == status) == 1);
+                }
+                bool available = model.Supported && model.CurrentInstalled;
+                Check("AI switch only with installed model", switches.Count(x => x.IsVisible) == (available ? 8 : 7)
+                    && switches.Any(x => x.IsVisible && x.Content as string == "Use AI on this PC to sort reports and fix spellings") == available);
+                foreach (var toggle in switches.Where(x => x.IsVisible)) {
                     var panel = (System.Windows.Controls.StackPanel)toggle.Parent;
                     int next = panel.Children.IndexOf(toggle) + 1;
                     Check($"{toggle.Content} explains both states", next < panel.Children.Count &&
@@ -204,9 +218,10 @@ internal static partial class Program
                     live.IsChecked = on; window.UpdateLayout(); CheckState(live);
                     Check("Live switch persists", new StateStore(directory).Preferences.LiveTextMode == (on ? LiveTextModes.Show : LiveTextModes.Off));
                 }
+                Check("showing or hiding AI keeps its saved value", new StateStore(directory).Preferences.UseLocalAI == previous);
                 live.BringIntoView(); await Task.Delay(150); window.UpdateLayout();
                 ShootWindow(window, Path.Combine(root, $"live-settings-{theme}-{width:F0}.png"), theme == "light");
-            } finally { window.Close(); }
+            } finally { window.Close(); File.Delete(fixture); await listener.DisposeAsync(); }
         }
     }
 

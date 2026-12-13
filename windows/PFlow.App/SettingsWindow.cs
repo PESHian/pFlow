@@ -249,11 +249,19 @@ internal sealed partial class SettingsWindow : Window
             store.Preferences.Cleanup, x => store.Preferences.Cleanup = x);
         p = Section(root, "Report templates (optional)");
         if (textModel.Supported) {
-        Check(p, "Use the local text model for reports and spelling",
-            "On: the downloaded model sorts report sections and helps choose dictionary spellings. Off: pFlow skips the model and clears any selected template that needs it.",
-            store.Preferences.UseLocalAI, x => OnUseLocalAIChanged(store, textModel, x));
-        modelStatus.Text = textModel.Status; p.Children.Add(modelStatus);
-        textDownload = new DownloadControl("Text model", LocalTextModel.Current.Size, () => textModel.CurrentInstalled, textModel.Download, Blocked, () => modelStatus.Text = textModel.Status); p.Children.Add(textDownload);
+            var ai = new StackPanel();
+            Check(ai, "Use AI on this PC to sort reports and fix spellings",
+                "On: a downloaded AI model sorts report sections and helps pick dictionary spellings. Off: pFlow does not use it, and templates that need it are switched off.",
+                store.Preferences.UseLocalAI, x => OnUseLocalAIChanged(store, textModel, x));
+            void RefreshModel() {
+                ai.Visibility = textModel.CurrentInstalled ? Visibility.Visible : Visibility.Collapsed;
+                modelStatus.Visibility = textModel.CurrentInstalled ? Visibility.Collapsed : Visibility.Visible;
+                modelStatus.Text = textModel.Status;
+            }
+            RefreshModel();
+            p.Children.Add(ai); p.Children.Add(modelStatus);
+            textDownload = new DownloadControl("Text model", LocalTextModel.Current.Size, () => textModel.CurrentInstalled, textModel.Download, Blocked, RefreshModel);
+            p.Children.Add(textDownload);
         } else p.Children.Add(Text(LocalTextModel.UnsupportedReason));
         p = Section(root, "Speech recognition");
         p.Children.Add(Text("Language"));
@@ -294,6 +302,8 @@ internal sealed partial class SettingsWindow : Window
             long size = parakeet ? ParakeetModel.Files.Sum(f => f.Bytes) : SpeechModels.Small.Bytes;
             bool present = parakeet ? whisper.ParakeetFilesPresent : whisper.FilesPresent;
             bool supported = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X86;
+            // The download control already shows the installed Parakeet status.
+            speechModel.Visibility = parakeet && supported && present ? Visibility.Collapsed : Visibility.Visible;
             speechModel.Text = parakeet && !supported ? "Not available on this processor · Whisper works offline" : present ? $"Downloaded · {FileSize.Describe(size)} · works offline"
                 : "Not downloaded · choose Download below";
             System.Windows.Automation.AutomationProperties.SetName(speechModel, speechModel.Text);
