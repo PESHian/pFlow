@@ -2,7 +2,7 @@
 /// Command, never from the menu, so there is no start item.
 enum MenuBarMenu {
     static let launchAtLogin = SwitchText.login.title
-    static let approveLogin = "Approve Launch at Login…"
+    static let approveLogin = "Allow pFlow to open when I log in…"
     static let settings = "Settings…"
     static let history = "Recording History…"
     static let centerCapsule = "Center capsule at bottom"

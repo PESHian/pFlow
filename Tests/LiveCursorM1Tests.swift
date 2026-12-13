@@ -189,16 +189,63 @@ struct LiveCursorM1Tests {
         link.endTake(clearMarked: true)
     }
 
-    @Test func attachmentAloneDoesNotProveWordsAppeared() async {
+    @Test(arguments: [false, true]) func firstWordsCanArriveAfterTheAttachDeadline(empty: Bool) async {
         let link = waitingForProof()
         var backups = [String]()
         link.onFallbackToPreview = { backups.append($0) }
-        link.updateText("harbor")
-        link.receive(.init(.marked, take: "t", seq: 1, ok: true, markedLength: 0))
-        #expect(link.metrics.ackCount == 0 && backups.isEmpty)
         try? await Task.sleep(for: .milliseconds(155))
-        #expect(backups == ["harbor"])
-        #expect(link.metrics.phase == .stopped)
+        #expect(backups.isEmpty && link.metrics.attached)
+        link.updateText("harbor")
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true, markedLength: empty ? 0 : 6))
+        #expect(backups.isEmpty)
+        if empty {
+            link.updateText("harbor lights")
+            link.receive(.init(.marked, take: "t", seq: 2, ok: true, markedLength: 0))
+            #expect(backups == ["harbor lights"] && link.metrics.phase == .stopped)
+        } else {
+            #expect(link.metrics.ackCount == 1 && link.metrics.phase == .showing)
+        }
+        link.endTake(clearMarked: true)
+    }
+
+    @Test func loneWordWithZeroLengthGetsASecondCheck() async {
+        let link = waitingForProof()
+        link.hooks.ackTimeout = .milliseconds(30)
+        try? await Task.sleep(for: .milliseconds(155))
+        var marks = 0
+        link.sendOverride = { message in
+            if message.kind == .mark {
+                marks += 1
+                link.receive(.init(.marked, take: "t", seq: message.seq, ok: true, markedLength: 0))
+            }
+            return true
+        }
+        link.updateText("harbor")
+        try? await Task.sleep(for: .milliseconds(75))
+        #expect(marks == 2 && link.metrics.interruptedReason == "emptyMark")
+        link.sendOverride = nil
+        link.endTake(clearMarked: true)
+    }
+
+    @Test func positiveReplyCanCrossTheAttachDeadline() async {
+        let link = waitingForProof()
+        link.updateText("harbor")
+        try? await Task.sleep(for: .milliseconds(155))
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true, markedLength: 6))
+        #expect(link.metrics.ackCount == 1 && link.metrics.phase == .showing)
+        link.receive(.init(.interrupted, take: "t", reason: "bindingLost"))
+        #expect(ReasonLog.recent.last == "live-cursor: preview reason=bindingLost")
+        link.endTake(clearMarked: true)
+    }
+
+    @Test func lateUnansweredMarkFallsBackOnItsOwnTimer() async {
+        let link = waitingForProof()
+        link.hooks.ackTimeout = .milliseconds(30)
+        try? await Task.sleep(for: .milliseconds(155))
+        link.updateText("harbor")
+        #expect(link.metrics.phase == .showing)
+        try? await Task.sleep(for: .milliseconds(75))
+        #expect(link.metrics.phase == .stopped && link.metrics.interruptedReason == "ackTimeout")
         link.endTake(clearMarked: true)
     }
 

@@ -304,6 +304,7 @@ final class InputMethodLink: LiveCursorProviding {
 
     func updateText(_ text: String) {
         guard let activeTake = takeID else { return }
+        if text.isEmpty && seq == 0 { return }
         latestText = text
         if state.phase == .showing && !metrics.attached { return }
         // If the event tap already claimed a clear for this take before MainActor processed
@@ -466,12 +467,8 @@ final class InputMethodLink: LiveCursorProviding {
             let replacing = state.phase == .showing && metrics.ackCount == 0 && !state.awaitingReleaseClear
             guard state.armed || replacing else { return }
             attachTask?.cancel()
-            let remaining = max(0, attachDeadline - hooks.uptime())
-            attachTask = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
-                guard let self, self.takeID == activeTake, self.metrics.ackCount == 0 else { return }
-                self.stopUnconfirmed("unconfirmedMark")
-            }
+            // The deadline is for finding a client. The person may pause
+            // indefinitely before there is a first draft to acknowledge.
             let actions = state.handle(.attached)
             metrics.phase = state.phase
             metrics.attached = true
@@ -492,10 +489,6 @@ final class InputMethodLink: LiveCursorProviding {
                 ackTask = nil
             }
             guard s > lastEmptyUpdate else { return }
-            if metrics.ackCount == 0 && hooks.uptime() >= attachDeadline {
-                stopUnconfirmed("unconfirmedMark")
-                return
-            }
             if let len = message.markedLength, len > 0 {
                 guard message.ok == true else { return }
                 if metrics.ackCount == 0 {
@@ -507,7 +500,17 @@ final class InputMethodLink: LiveCursorProviding {
                 metrics.maxMarkedLength = max(metrics.maxMarkedLength, len)
             } else {
                 emptyMarks += 1
-                if emptyMarks >= 2 {
+                if emptyMarks == 1 && metrics.ackCount == 0 && s == seq {
+                    // A single-word take may produce no further drafts. Ask
+                    // once more unless a newer update gets there first.
+                    let delay = hooks.ackTimeout
+                    attachTask = Task { [weak self] in
+                        do { try await Task.sleep(for: delay) } catch { return }
+                        guard let self, self.takeID == activeTake, self.seq == s,
+                              self.state.phase == .showing, !self.state.awaitingReleaseClear else { return }
+                        self.updateText(self.latestText)
+                    }
+                } else if emptyMarks >= 2 {
                     if metrics.ackCount == 0 {
                         retryUnconfirmed(message.ok == true ? "emptyMark" : "noClient")
                     } else {
@@ -565,6 +568,10 @@ final class InputMethodLink: LiveCursorProviding {
     private func retryUnconfirmed(_ reason: String) {
         guard let takeID, state.phase == .showing, !state.awaitingReleaseClear else { return }
         ReasonLog.noteLine("live-cursor: retry reason=\(reason) ms=\(Int((hooks.uptime() - attachStart) * 1000))")
+        guard hooks.uptime() < attachDeadline else {
+            stopUnconfirmed(reason)
+            return
+        }
         metrics.attached = false
         lastReply = seq
         emptyMarks = 0
@@ -637,7 +644,7 @@ final class InputMethodLink: LiveCursorProviding {
         switch reason {
         case "key", "click", "guardLost", "focusChanged", "helperDied", "appCommit", "deactivated",
              "clientChanged", "attachTimeout", "ackTimeout", "selectFailed", "excluded", "noTarget", "disabled",
-             "unconfirmedMark", "emptyMark":
+             "unconfirmedMark", "emptyMark", "bindingLost", "noClient":
             ReasonLog.noteLine("live-cursor: preview reason=\(reason)")
         default: ReasonLog.note("live-cursor: preview reason=other")
         }

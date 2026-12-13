@@ -456,6 +456,10 @@ def require_macos_vm():
         sys.exit(f"Refusing to run outside a macOS VM (kern.hv_vmm_present={vmm!r}, hw.model={model!r}).")
 
 
+FIRST_WORD_MS = (0, 800, 2500, 6000)
+DELAY_SURFACES = ("TextEdit", "LibreOffice")
+
+
 def build_fixtures(work_dir):
     audio_dir = os.path.join(work_dir, "audio")
     os.makedirs(audio_dir, exist_ok=True)
@@ -516,6 +520,12 @@ def build_fixtures(work_dir):
             os.link(base_aiff, dst)
         posts = [{"ms": 180 + i * 200, "text": p} for i, p in enumerate(partials)]
         streams[fname] = {"posts": posts, "final": final_text, "finishMs": 40}
+    for delay in FIRST_WORD_MS:
+        fname = f"pause-{delay}.aiff"
+        os.link(base_aiff, os.path.join(audio_dir, fname))
+        _, final, partials = m1_sentences[0]
+        streams[fname] = {"posts": [{"ms": delay + 200*i, "text": p} for i, p in enumerate(partials)],
+                          "final": final, "finishMs": 40}
     for fname, final_text, partials, finish_ms in takes_2a:
         dst = os.path.join(audio_dir, fname)
         if not os.path.exists(dst):
@@ -625,14 +635,14 @@ class Driver:
             args.append("window")
         return sh(*args, check=False).stdout.strip() or "80,100,640,380"
 
-    def measure_take(self, fname, way, rect, capsule_action=None):
+    def measure_take(self, fname, way, rect, capsule_action=None, pause_ms=0):
         def capture(name):
             path = os.path.join(self.work_dir, name + ".png")
             sh("screencapture", "-x", "-R", rect, path)
             return path
 
         def sample(prefix):
-            start = time.monotonic()
+            start = time.monotonic() + pause_ms / 1000
             frames = []
             for i, delay in enumerate((0.32, 0.72, 1.15)):
                 time.sleep(max(0, start + delay - time.monotonic()))
@@ -652,7 +662,7 @@ class Driver:
         if way == "double_tap":
             sh(self.vmtools, "double-tap-start")
         else:
-            proc = subprocess.Popen([self.vmtools, "hold-rcmd-start", "1500"], stdout=subprocess.PIPE, text=True)
+            proc = subprocess.Popen([self.vmtools, "hold-rcmd-start", str(1500 + pause_ms)], stdout=subprocess.PIPE, text=True)
             proc.stdout.readline()
 
         acted = False
@@ -723,7 +733,23 @@ class Driver:
                                  and end.get("outcome") == "pasted" and end.get("imLeftoverCount") == 0)
         return results
 
-    def run_m1_surface(self, surface_name, bundle_id, activate_name, setup_fn, read_text_fn, reset_doc_fn, cleanup_fn, rect_mode="field"):
+    def delayed_starts(self, surface, rect, read, reset):
+        passed = 0
+        for delay in FIRST_WORD_MS:
+            for way in ("hold", "double_tap"):
+                reset()
+                fname = f"pause-{delay}.aiff"
+                mid, end, paint = self.measure_take(fname, way, rect, pause_ms=delay)
+                exact = read() == expected_document(self.streams[fname]["final"], end)
+                live = live_at_caret(mid, paint) and end["recordingPreviewSamples"] == 0
+                ok = (live and exact and end["imClearConfirmed"] and end["imLeftoverCount"] == 0
+                      and end["outcome"] == "pasted")
+                print("DELAY", surface, delay, way, mid["imAckCount"], paint, live,
+                      end["outcome"], exact, ok, flush=True)
+                passed += int(ok)
+        return passed == 2 * len(FIRST_WORD_MS)
+
+    def run_m1_surface(self, surface_name, bundle_id, activate_name, setup_fn, read_text_fn, reset_doc_fn, cleanup_fn, rect_mode="field", delayed_only=False):
         """Runs the complete M1 pass line for one surface:
         20 takes (10 hold Right Cmd, 10 double-tap), 3 Cancels, 2 mid-take clicks,
         2 mid-take keys, 2 focus steals, capsule left click, right click and drag, and 1 one-Undo check.
@@ -736,6 +762,10 @@ class Driver:
             print(f"M1_SURFACE[{surface_name}]:", json.dumps(res))
             return res
         rect = self.capture_rect(bundle_id, mode=rect_mode)
+        if delayed_only:
+            ok = self.delayed_starts(surface_name, rect, read_text_fn, reset_doc_fn)
+            cleanup_fn()
+            return {"surface": surface_name, "delayed_starts_ok": ok}
         marker = f"PriorM1-{surface_name}-{uuid.uuid4().hex[:8]}"
         sh(self.vmtools, "set-clip", marker)
         time.sleep(0.1)
@@ -1068,6 +1098,8 @@ class Driver:
             "focus_nothing_left": focus_nothing_left,
             "capsule": capsule,
             "one_undo_removed": one_undo_removed,
+            "delayed_starts_ok": (surface_name not in DELAY_SURFACES or
+                                  self.delayed_starts(surface_name, rect, read_text_fn, reset_doc_fn)),
             "misses": misses,
         }
         print(f"M1_SURFACE[{surface_name}]:", json.dumps(summary), flush=True)
@@ -1401,6 +1433,8 @@ def main():
     parser.add_argument("--app-bin", required=True, help="Path to Debug pFlow.app/Contents/MacOS/pFlow")
     parser.add_argument("--surfaces", default=",".join(all_surfaces),
                         help=f"Comma-separated surfaces from: {','.join(all_surfaces)}")
+    parser.add_argument("--delayed-only", action="store_true",
+                        help="Only first words after a pause, in TextEdit and Writer")
     parser.add_argument("--skip-backups", action="store_true")
     parser.add_argument("--backups-only", action="store_true")
     parser.add_argument("--l5-proof", action="store_true",
@@ -1409,6 +1443,8 @@ def main():
     args = parser.parse_args()
 
     selected = [] if args.backups_only else [s.strip() for s in args.surfaces.split(",") if s.strip()]
+    if args.delayed_only:
+        selected = DELAY_SURFACES
     unknown = [s for s in selected if s not in all_surfaces]
     if unknown:
         parser.error(f"Unknown surface(s): {', '.join(unknown)}. Allowed: {', '.join(all_surfaces)}")
@@ -1863,7 +1899,12 @@ def main():
 
         for sname in selected:
             bid, act_name, setup_fn, read_fn, reset_fn, clean_fn, rmode = surface_specs[sname]
-            results.append(driver.run_m1_surface(sname, bid, act_name, setup_fn, read_fn, reset_fn, clean_fn, rect_mode=rmode))
+            results.append(driver.run_m1_surface(sname, bid, act_name, setup_fn, read_fn, reset_fn, clean_fn, rect_mode=rmode,
+                                                 delayed_only=args.delayed_only))
+        if args.delayed_only:
+            passed = all(r.get("delayed_starts_ok") for r in results)
+            print("DELAY_OVERALL", passed, flush=True)
+            sys.exit(0 if passed else 1)
 
         backups = None
         if not args.skip_backups:
@@ -1903,7 +1944,7 @@ def main():
                 and r["focus_steals"]["passed"] == r["focus_steals"]["required"]
                 and r["focus_nothing_left"]
             ))
-            and r["one_undo_removed"]
+            and r["one_undo_removed"] and r["delayed_starts_ok"]
             and all(v["ok"] for v in r["capsule"].values())
             for r in results
         )

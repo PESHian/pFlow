@@ -13,6 +13,7 @@ struct MenuBarMenuTests {
 
     @Test func menuBarHasSettingsAndNoStartItem() {
         #expect(MenuBarMenu.titles.contains("Settings…"))
+        #expect(MenuBarMenu.titles.contains("Allow pFlow to open when I log in…"))
         #expect(MenuBarMenu.titles.contains("Center capsule at bottom"))
         #expect(!MenuBarMenu.titles.contains("Open pFlow…"))
         #expect(!MenuBarMenu.titles.contains { $0.contains("Dictation") })

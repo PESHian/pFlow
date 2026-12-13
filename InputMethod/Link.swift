@@ -7,8 +7,6 @@ final class Link {
     static let shared = Link()
 
     private var fd: Int32 = -1
-    private var current: PFlowInputController?
-    private var currentClient: IMKClient?
     private var activatedAt: TimeInterval = 0
     private var takeSource: String?
     private let core = InputMethodHelperCore()
@@ -137,8 +135,6 @@ final class Link {
         // Never bind to or be interrupted by pFlow's own non-activating HUD window.
         if wrapped?.bundle == InputMethodWire.appIdentifier { return }
         activatedAt = now
-        current = controller
-        currentClient = wrapped
         guard let wrapped else { return }
         let ev = core.activated(controller: ObjectIdentifier(controller), client: wrapped, at: now)
         note("activated event=\(ev == .none ? "none" : "fired")")
@@ -146,10 +142,6 @@ final class Link {
     }
 
     func deactivated(_ controller: PFlowInputController) {
-        if current === controller {
-            current = nil
-            currentClient = nil
-        }
         let event = core.deactivated(controller: ObjectIdentifier(controller))
         note("deactivated event=\(event == .none ? "none" : "fired")")
         apply(event)
