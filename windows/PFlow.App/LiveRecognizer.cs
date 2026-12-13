@@ -167,7 +167,7 @@ internal sealed class LiveRecognizer
             new DiagField("gateDb", LiveQuietLevel.Decibels(session.GateLevel)));
         if (loop != null && computingPiece) await loop;
         if (loop != null && await Task.WhenAny(loop, Task.Delay(limit ?? TimeSpan.FromSeconds(3))) != loop) {
-            whisper.EndWorker();
+            whisper.EndLiveWorker();
             await loop;
         }
         worker?.Dispose(); worker = null;

@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace PFlow.Windows;
 
-/// A native crash can only end this child. The caller then sends the same audio to Whisper.
+/// A native crash can only end this child. The caller can retry the piece on a fresh worker.
 internal sealed class ParakeetWorker : IDisposable
 {
     readonly Process process;
@@ -12,7 +12,6 @@ internal sealed class ParakeetWorker : IDisposable
     readonly StreamReader output;
     internal double LoadMs { get; private set; }
     internal bool Exited => process.HasExited;
-    internal long PeakBytes { get { process.Refresh(); return process.PeakWorkingSet64; } }
     internal void Background(bool background)
     {
         process.PriorityClass = background ? ProcessPriorityClass.BelowNormal : ProcessPriorityClass.Normal;

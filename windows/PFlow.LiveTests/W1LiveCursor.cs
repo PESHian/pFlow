@@ -277,14 +277,24 @@ internal static partial class Program
         string? longScript = harnessArgs.Contains("--long20") ? "long20" : harnessArgs.Contains("--long6") ? "long6" : null;
         bool lateCancel = harnessArgs.Contains("--late-cancel");
         if (longScript != null) whisper.SelectedEngine = () => store.Preferences.SpeechListener;
+        ParakeetWorker? Child() => (ParakeetWorker?)typeof(Whisper).GetField("parakeet", AppFields)!.GetValue(whisper);
+        long Peak() {
+            if (Child() is not { } child) return 0;
+            var process = (Process)typeof(ParakeetWorker).GetField("process", AppFields)!.GetValue(child)!;
+            process.Refresh();
+            return process.PeakWorkingSet64;
+        }
         if (appArg == "piece-loss") {
             whisper.SelectedEngine = () => SpeechListeners.Parakeet;
             var pieces = whisper.BeginPieces("en", default)!;
             byte[] bytes = File.ReadAllBytes(Path.Combine(wavDir, "long6.pcm"))[..(40 * 32000)];
             pieces.Append(MemoryMarshal.Cast<byte, short>(bytes));
             await (Task)typeof(ParakeetPieces).GetField("pending", AppFields)!.GetValue(pieces)!;
-            Check("first request finished", pieces.Cuts == 1 && whisper.ParakeetPeak > 0);
-            var child = (ParakeetWorker)typeof(Whisper).GetField("parakeet", AppFields)!.GetValue(whisper)!;
+            Check("first request finished", pieces.Cuts == 1 && Peak() > 0);
+            var child = Child()!;
+            whisper.EndLiveWorker();
+            await Task.Delay(150);
+            Check("live shutdown leaves Parakeet running", !child.Exited);
             child.Abort();
             for (int i = 0; i < 100 && !child.Exited; i++) await Task.Delay(50);
             Check("worker lost between pieces", child.Exited);
@@ -296,7 +306,7 @@ internal static partial class Program
             }
             var text = await whisper.Transcribe(audio, "en", [], default);
             Console.WriteLine($"W1_LOSS joined={pieces.Parts.Count} parakeet={whisper.FinishedEngine.StartsWith("Parakeet")} words={TextProcessing.WordCount(text)}");
-            Check("worker death retries the full recording on Parakeet", pieces.Parts.Count == 0 && whisper.FinishedEngine.StartsWith("Parakeet") && text.Length > 0);
+            Check("worker death between requests starts a new worker for the tail", pieces.Parts.Count == 2 && whisper.FinishedEngine.StartsWith("Parakeet") && text.Length > 0);
             return;
         }
         await whisper.Prewarm();
@@ -375,6 +385,9 @@ internal static partial class Program
         bool duringPiece = false;
         var workerGate = longScript == null ? null : (SemaphoreSlim)typeof(Whisper).GetField("parakeetLock", AppFields)!.GetValue(whisper)!;
         ParakeetPieces? recorded = null;
+        int losses = harnessArgs.Contains("--fail-twice") ? 2 : harnessArgs.Contains("--fail-once") ? 1 : 0;
+        int killed = 0, lostCut = 0;
+        ParakeetWorker? lostWorker = null;
         long peakBytes = 0;
         int maxBytes = 0;
         Phase AppPhase() => (Phase)typeof(PFlow.Windows.Program).GetField("phase", AppFields)!.GetValue(app)!;
@@ -445,6 +458,16 @@ internal static partial class Program
                 if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
                 activeCursor = AppLiveCursor();
                 duringPiece |= workerGate?.CurrentCount == 0;
+                if (killed < losses && takeWatch.ElapsedMilliseconds >= 480000 && workerGate?.CurrentCount == 0
+                    && Child() is { } child && child != lostWorker && whisper.Pieces is { } job) {
+                    if (killed == 0) lostCut = job.Cuts;
+                    Check("force losses on the same piece", job.Cuts == lostCut);
+                    peakBytes = Math.Max(peakBytes, Peak());
+                    lostWorker = child;
+                    child.Abort();
+                    killed++;
+                    Console.WriteLine($"W1_KILL attempt={killed} cut={lostCut} ms={takeWatch.ElapsedMilliseconds}");
+                }
                 if (activeCursor != null) {
                     if (longScript != null && activeCursor.ConfirmedShownUpdates > confirmedShown) {
                         gaps.Add(takeWatch.ElapsedMilliseconds - lastAck);
@@ -501,7 +524,7 @@ internal static partial class Program
                 maxBytes = Math.Max(maxBytes, activeCursor?.MaxMarkBytes ?? 0);
                 longestGap = Math.Max(longestGap, takeWatch.ElapsedMilliseconds - lastAck);
                 recorded = whisper.Pieces;
-                peakBytes = whisper.ParakeetPeak;
+                peakBytes = Math.Max(peakBytes, Peak());
                 canceled = lateCancel;
             }
             if (canceled) {
@@ -605,20 +628,22 @@ internal static partial class Program
                 }
                 int wordCount = actual.Length == 0 ? 0 : actual.Split(' ').Length;
                 bool parakeet = whisper.FinishedEngine.StartsWith("Parakeet");
-                if (!lateCancel) peakBytes = Math.Max(peakBytes, whisper.ParakeetPeak);
+                if (!lateCancel) peakBytes = Math.Max(peakBytes, Peak());
                 static long P95(List<long> values) => values.Count == 0 ? -1 : values.Order().ElementAt((int)Math.Ceiling(values.Count * .95) - 1);
                 long p95 = P95(gaps);
                 Console.WriteLine($"W1_OVERLAP gaps={overlapping.Count} max={overlapping.DefaultIfEmpty().Max()} p95={P95(overlapping)}");
                 var parts = recorded?.Parts ?? [];
-                bool joins = lateCancel || CheckJoins(expected.Split(' '), parts.Select(t => Words(t).Split(' ')).ToList());
-                Console.WriteLine($"W1_PIECES cuts={recorded?.Cuts} parts={parts.Count} joins={joins} p95={p95} peakMiB={peakBytes >> 20}");
+                bool joins = !lateCancel && losses != 2 && CheckJoins(expected.Split(' '), parts.Select(t => Words(t).Split(' ')).ToList());
+                Console.WriteLine($"W1_PIECES cuts={recorded?.Cuts} parts={parts.Count} joins={(lateCancel || losses == 2 ? "n/a" : joins.ToString())} p95={p95} peakMiB={peakBytes >> 20}");
                 if (!exact) FieldDifference(document, take.FinalText);
                 Console.WriteLine($"W1_LONG {appName} duration={duration} cancel={lateCancel} parakeet={parakeet} started={take.StartedCursor} updates={take.ConfirmedShown} lastAckMs={lastAck} longestGapMs={longestGap} maxBytes={maxBytes} preview={take.PreviewShown} exact={exact} first={first} last={last} words={wordCount} scriptWords={expected.Split(' ').Length} dispatchMs={dispatch} landedMs={landedMs} doneMs={appDone} readByMs={readAt} processMiB={memory} clip={clip} leftovers={leftovers}");
                 await clearField();
                 Check("long take stayed live and cleared cleanly", take.StartedCursor && !take.PreviewShown && !take.PromptShown
                     && maxBytes is > 0 and <= LiveCursorState.DefaultMaxBytes && lastAck >= duration - 5000 && WaveRecorder.TestAudioFinished
-                    && exact && clip && leftovers == 0 && (lateCancel || parakeet && first && last && joins
-                        && parts.Count > 1 && landedMs is >= 0 and < 10000 && Math.Abs(wordCount - expected.Split(' ').Length) <= expected.Split(' ').Length * .02));
+                    && exact && clip && leftovers == 0 && killed == losses && (lateCancel || first && last
+                        && Math.Abs(wordCount - expected.Split(' ').Length) <= expected.Split(' ').Length * .02
+                        && (losses == 2 ? !parakeet && parts.Count == 0 && landedMs >= 0
+                            : parakeet && joins && parts.Count > 1 && landedMs is >= 0 and < 10000)));
                 return;
             }
 

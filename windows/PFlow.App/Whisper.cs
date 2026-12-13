@@ -11,8 +11,6 @@ internal sealed class Whisper : IAsyncDisposable
     ParakeetWorker? parakeet;
     readonly SemaphoreSlim parakeetLock = new(1);
     internal ParakeetPieces? Pieces { get; private set; }
-    internal long ParakeetPeak => parakeet?.PeakBytes ?? 0;
-    bool parakeetFailed;
     internal Func<string> SelectedEngine { get; set; } = () => SpeechListeners.Whisper;
     internal string FinishedEngine { get; private set; } = "Whisper small";
     GpuFinal? gpu;
@@ -129,7 +127,7 @@ internal sealed class Whisper : IAsyncDisposable
     {
         if (SelectedEngine() != SpeechListeners.Parakeet ||
             !ParakeetModel.Supports(language, RuntimeInformation.ProcessArchitecture.ToString())) return null;
-        return Pieces = new ParakeetPieces((samples, cancel) => TryParakeet(samples, cancel, piece: true), token);
+        return Pieces = new ParakeetPieces((samples, restart, cancel) => TryParakeet(samples, cancel, piece: true, restart: restart), token);
     }
     internal void TakeEnded() { Pieces = null; lock (gpuLifecycle) { takeActive = false; gpu?.TakeEnded(); } }
     void PrepareGpu() { lock (gpuLifecycle) PrepareGpuLocked(); }
@@ -177,7 +175,7 @@ internal sealed class Whisper : IAsyncDisposable
             // caller's own cancel are not retried.
             for (int attempt = 1; ; attempt++) {
                 try {
-                    return await SpeechListeners.Finish(SelectedEngine() == SpeechListeners.Parakeet,
+                    return await SpeechListeners.Finish(attempt == 1 && SelectedEngine() == SpeechListeners.Parakeet,
                         ParakeetModel.Supports(language, RuntimeInformation.ProcessArchitecture.ToString()),
                         () => FinishParakeet(audio, cancel),
                         async () => { FinishedEngine = "Whisper small"; return await TranscribeOnce(audio, language, vocabulary, cancel); },
@@ -221,7 +219,7 @@ internal sealed class Whisper : IAsyncDisposable
     }
     async Task EnsureParakeet(CancellationToken cancel)
     {
-        if (parakeetFailed || parakeet is { Exited: false }) return;
+        if (parakeet is { Exited: false }) return;
         try {
             var previous = parakeet; parakeet = null; previous?.Dispose();
             parakeet = await ParakeetWorker.Start(assets, cancel, ParakeetModelDownload.DirectoryPath);
@@ -231,37 +229,33 @@ internal sealed class Whisper : IAsyncDisposable
     }
     void FailParakeet(Exception error)
     {
-        parakeet?.Dispose(); parakeet = null; parakeetFailed = true;
-        Diagnostics.Recorder.Event("parakeet.fallback", new DiagField("reason", error.GetType().Name), new DiagField("engine", "Whisper small"));
-    }
-    async Task<string?> FinishParakeet(string audio, CancellationToken cancel)
-    {
-        if (Pieces is { Cuts: > 0 } pieces) {
-            // WaveRecorder writes a 44-byte header followed by mono 16-bit PCM.
-            var joined = await pieces.Finish((new FileInfo(audio).Length - 44) / 2, cancel);
-            if (joined != null) {
-                InsertionLog.Record("Parakeet: joined pieces");
-                return joined;
-            }
-            parakeetFailed = false;
-            InsertionLog.Record("Parakeet: piece failed, retrying full recording");
-        } else InsertionLog.Record("Parakeet: whole recording");
-        return await TryParakeet(ParakeetWorker.ReadWave(audio), cancel);
+        parakeet?.Dispose(); parakeet = null;
+        InsertionLog.Record("Parakeet: request failed " + error.GetType().Name);
     }
 
-    async Task<string?> TryParakeet(float[] samples, CancellationToken cancel, bool piece = false)
+    Task<string?> FinishParakeet(string audio, CancellationToken cancel) =>
+        // WaveRecorder writes a 44-byte header followed by mono 16-bit PCM.
+        ParakeetPieces.FinishRecording(Pieces, (new FileInfo(audio).Length - 44) / 2,
+            () => TryParakeet(ParakeetWorker.ReadWave(audio), cancel), InsertionLog.Record, cancel);
+
+    async Task<string?> TryParakeet(float[] samples, CancellationToken cancel, bool piece = false, bool restart = false)
     {
         // Separate from modelLock so background work never holds up live Whisper.
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token);
         await parakeetLock.WaitAsync(linked.Token);
-        try { return await ParakeetRequest(samples, linked.Token, piece); }
+        try {
+            if (restart) {
+                InsertionLog.Record("Parakeet: restarting worker and retrying piece");
+                parakeet?.Dispose(); parakeet = null;
+            }
+            return await ParakeetRequest(samples, linked.Token, piece);
+        }
         finally { parakeetLock.Release(); }
     }
 
     async Task<string?> ParakeetRequest(float[] samples, CancellationToken cancel, bool piece)
     {
-        // A worker can also exit between requests. Start fresh only for the whole-file retry.
-        if (piece && parakeet is { Exited: true }) return null;
+        // EnsureParakeet starts a worker if none exists or it exited between requests.
         var watch = Stopwatch.StartNew(); bool reused = parakeet is { Exited: false };
         await EnsureParakeet(cancel); double initialization = watch.Elapsed.TotalMilliseconds;
         if (parakeet == null) return null;
@@ -307,7 +301,7 @@ internal sealed class Whisper : IAsyncDisposable
         finally { modelLock.Release(); }
     }
     /// Ends a stuck worker without waiting for the lock; the next request starts a new one.
-    internal void EndWorker() { worker?.Abort(); parakeet?.Abort(); }
+    internal void EndLiveWorker() => worker?.Abort();
     internal void Abort() { lifetime.Cancel(); worker?.Abort(); parakeet?.Abort(); }
     public async ValueTask DisposeAsync()
     {

@@ -73,7 +73,7 @@ internal static partial class Program
             int retries = whisper.Retries;
             SpeechWorker.StartThrottle = () => Task.Delay(8); SpeechWorker.StallLimit = TimeSpan.FromMilliseconds(1500);
             try {
-                whisper.EndWorker(); var slow = new FakeTarget(); var watch = Stopwatch.StartNew();
+                whisper.EndLiveWorker(); var slow = new FakeTarget(); var watch = Stopwatch.StartNew();
                 RequirePrivateClipboard();
                 var slowStart = await pipeline.Run(Path.Combine(root, "short-1.wav"), 5, slow, directory, capsule.Handle, (_, _) => { }, CancellationToken.None, "Fictional live words so far");
                 Console.WriteLine($"START slow start took {watch.Elapsed.TotalMilliseconds:F0} ms with a 1500 ms stall limit; model load {whisper.WorkerLoadMs:F0} ms, load frames {whisper.WorkerStartHeartbeats}");
@@ -84,11 +84,11 @@ internal static partial class Program
             // 5. The worker fails to start once: one fresh try, the finished text goes in. Twice: an honest message that
             //    does not blame the recording's length, nothing inserted, the live words kept once.
             try {
-                whisper.EndWorker(); SpeechWorker.FailNextStarts = 1; var once = new FakeTarget();
+                whisper.EndLiveWorker(); SpeechWorker.FailNextStarts = 1; var once = new FakeTarget();
                 RequirePrivateClipboard();
                 var retried = await pipeline.Run(Path.Combine(root, "short-1.wav"), 5, once, directory, capsule.Handle, (_, _) => { }, CancellationToken.None, "Fictional live words so far");
                 Check("a worker that fails to start is replaced once and the finished text is inserted", retried.Status == "Inserted" && once.Inserted.Count == 1 && retried.Notice == null && whisper.Retries == retries + 1);
-                whisper.EndWorker(); SpeechWorker.FailNextStarts = 2; var twice = new FakeTarget(); int entries = store.History.Count;
+                whisper.EndLiveWorker(); SpeechWorker.FailNextStarts = 2; var twice = new FakeTarget(); int entries = store.History.Count;
                 RequirePrivateClipboard();
                 var gaveUp = await pipeline.Run(Path.Combine(root, "short-1.wav"), 5, twice, directory, capsule.Handle, (_, _) => { }, CancellationToken.None, "Fictional live words so far");
                 Check("after the retry also fails the live words are kept with a message that does not say 'shorter recording'", gaveUp.Status == LiveTake.KeptStatus && gaveUp.Notice != null

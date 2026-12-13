@@ -31,6 +31,12 @@ static class Program
             Check("timed tail takes unchanged loud path", LiveAudioGate.HasSpeech(tail.Samples)); return;
         }
         Check("pieces disabled by default", !LiveRecognizer.RecognizePieces);
+        using (var worker = new Whisper { Stuck = new() }) {
+            var live = Make(worker, true); ClosedPiece(live); live.Start();
+            await Until(() => worker.Calls.Contains("live"));
+            await live.Stop(TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(2));
+            Check("live timeout stops only the live worker", worker.LiveStopped && !worker.AllStopped);
+        }
         LiveRecognizer.RecognizePieces = true;
         {
             using var worker = new Whisper(); var live = Make(worker); live.Append(Audio(160000));
@@ -135,6 +141,8 @@ namespace PFlow.Windows
     {
         readonly Process? process; readonly BinaryReader? reader; readonly Stream? input;
         readonly object writes = new(); int active, pieceCount;
+        public TaskCompletionSource? Stuck;
+        public bool LiveStopped, AllStopped;
         public int MaximumConcurrent; public int DelayMs; public bool FailPiece;
         public List<string> Calls = []; public List<int> PieceSizes = [];
         public bool LiveModelReady => true; public int? WorkerId => null;
@@ -189,13 +197,15 @@ namespace PFlow.Windows
             Enter("live");
             try {
                 started();
+                if (Stuck != null) { await Stuck.Task; return []; }
                 if (process == null) { await Task.Delay(DelayMs, cancel); return []; }
                 Send(LiveWorkerProtocol.EncodeRequest(request.Session, request.Sequence, language, request.Samples));
                 using var registration = cancel.Register(() => Send(LiveWorkerProtocol.EncodeCancel(request.Session, request.Sequence)));
                 return (await LiveWorkerProtocol.ReadReply(process.StandardOutput.BaseStream, request.Session, request.Sequence, CancellationToken.None)).Response.Segments;
             } finally { Interlocked.Decrement(ref active); }
         }
-        public void EndWorker() { if (process is { HasExited: false }) process.Kill(); }
+        public void EndWorker() { AllStopped = true; EndLiveWorker(); }
+        public void EndLiveWorker() { LiveStopped = true; Stuck?.TrySetResult(); if (process is { HasExited: false }) process.Kill(); }
         public void Dispose() { EndWorker(); process?.WaitForExit(); process?.Dispose(); }
     }
 }

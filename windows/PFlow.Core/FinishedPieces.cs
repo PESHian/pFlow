@@ -60,7 +60,7 @@ public sealed class FinishedPiecePlanner(bool parakeet = false)
 
 /// Append runs on the single recorder writer. Finish runs only after that writer has stopped.
 /// Each request waits for its predecessor, independently of the live display worker.
-public sealed class ParakeetPieces(Func<float[], CancellationToken, Task<string?>> recognize, CancellationToken take)
+public sealed class ParakeetPieces(Func<float[], bool, CancellationToken, Task<string?>> recognize, CancellationToken take)
 {
     readonly FinishedPiecePlanner planner = new(parakeet: true);
     readonly List<string> parts = [];
@@ -68,7 +68,7 @@ public sealed class ParakeetPieces(Func<float[], CancellationToken, Task<string?
     volatile bool failed;
     int waiting;
     public int Cuts => planner.Cuts;
-    public IReadOnlyList<string> Parts { get; private set; } = [];
+    internal IReadOnlyList<string> Parts { get; private set; } = [];
 
     public void Append(ReadOnlySpan<short> samples)
     {
@@ -89,15 +89,37 @@ public sealed class ParakeetPieces(Func<float[], CancellationToken, Task<string?
     async Task Recognize(FinishedPiece piece, CancellationToken cancel)
     {
         if (failed || cancel.IsCancellationRequested || piece.Samples.Length == 0) return;
-        try {
-            string? text = await recognize(piece.Samples, cancel);
-            if (!string.IsNullOrWhiteSpace(text)) parts.Add(text.Trim());
-            else if (text == null || LiveAudioGate.HasSpeech(piece.Samples)) failed = true;
-        } catch (Exception) { failed = true; }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (cancel.IsCancellationRequested) return;
+            try {
+                string? text = await recognize(piece.Samples, attempt == 1, cancel);
+                if (!string.IsNullOrWhiteSpace(text)) { parts.Add(text.Trim()); return; }
+                if (text != null && !LiveAudioGate.HasSpeech(piece.Samples)) return;
+            } catch (Exception) { /* Treat a lost request like a missing reply. */ }
+        }
+        failed = true;
+    }
+
+    // A null result goes directly to full-recording Whisper via SpeechListeners.Finish.
+    public static async Task<string?> FinishRecording(ParakeetPieces? job, long keptSamples,
+        Func<Task<string?>> whole, Action<string> log, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (job is { Cuts: > 0 }) {
+            var joined = await job.Finish(keptSamples, cancel);
+            log(joined == null ? "Parakeet: pieces failed, using Whisper" : "Parakeet: joined pieces");
+            return joined;
+        }
+        if (keptSamples > 5 * 60 * FinishedPiecePlanner.Rate) {
+            log("Parakeet: whole recording over five minutes, using Whisper");
+            return null;
+        }
+        log("Parakeet: whole recording");
+        return await whole();
     }
 
     /// Null asks the caller to use the original full recording. Never return a partial transcript.
-    public async Task<string?> Finish(long keptSamples, CancellationToken cancel)
+    internal async Task<string?> Finish(long keptSamples, CancellationToken cancel)
     {
         await pending;
         take.ThrowIfCancellationRequested();
