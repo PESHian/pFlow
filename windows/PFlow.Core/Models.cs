@@ -219,7 +219,7 @@ public sealed class StateStore
 
 public static class SoundPreference
 {
-    public const string Label = "Start and stop sounds";
+    public const string Label = "Play a sound when recording starts and ends";
     public static void Apply(Preferences preferences, bool ticked) => preferences.Sounds = ticked;
     public static bool ShouldPlay(Preferences preferences) => preferences.Sounds;
 }

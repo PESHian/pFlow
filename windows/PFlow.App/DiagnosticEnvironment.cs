@@ -194,11 +194,8 @@ internal static class DiagnosticEnvironment
 /// (TroubleshootingLog.Report), shown selected in File Explorer. It replaces 0.1.28's "Save a diagnostic report".
 internal static class TroubleshootingSave
 {
-    internal const string Title = "Troubleshooting log", SaveTitle = "Save the log", SaveDetail = "Saves it as a file you can send to whoever is helping you.", ButtonLabel = "Save log…";
-    /// The line under the switch (the Mac's wording).
-    internal static string Note(bool on) => on
-        ? "pFlow notes each step it takes, never your words. Turning it off deletes the log."
-        : "Off. If pFlow misbehaves, turn it on: it notes each step it takes, never your words.";
+    internal const string Title = "Keep a log to help solve problems", SaveTitle = "Save the log", SaveDetail = "Saves it as a file you can send to whoever is helping you.", ButtonLabel = "Save log…";
+    internal const string Note = "On: pFlow logs what it does, never your words. Off: pFlow keeps no log and deletes the old one.";
     /// Test hook: false keeps File Explorer closed after a save.
     internal static bool ShowInExplorer { get; set; } = true;
 

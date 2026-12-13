@@ -165,6 +165,7 @@ internal static partial class Program
     }
     static async Task Run()
     {
+        if (harnessArgs.Contains("--switches")) { await LiveTextSettings(root); return; }
         if (harnessArgs.Contains("--passline-apps")) { await PassLineApps(); return; }
         if (harnessArgs.Contains("--w1-passline")) { await W1PassLine(); return; }
         if (harnessArgs.Contains("--writer-first")) { await WriterFirstContact(); return; }
@@ -340,7 +341,7 @@ internal static partial class Program
                 await Task.Delay(150);
             }
             Check("no AI cleanup switch is offered", !Descendants<System.Windows.Controls.CheckBox>(window).Any(x => (x.Content as string ?? "").Contains("AI cleanup")));
-            var paragraphs = Descendants<System.Windows.Controls.CheckBox>(window).Single(x => x.Content as string == "Group long narrations into paragraphs");
+            var paragraphs = Descendants<System.Windows.Controls.CheckBox>(window).Single(x => x.Content as string == "Split long dictations into paragraphs");
             Check("paragraphs start on", paragraphs.IsChecked == true);
             await Key(paragraphs, 0x20); Check("paragraph choice persists", !new PFlow.Core.StateStore(directory).Preferences.Paragraphs);
             await Key(paragraphs, 0x20); Check("paragraph choice persists again", new PFlow.Core.StateStore(directory).Preferences.Paragraphs);

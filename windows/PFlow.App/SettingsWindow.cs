@@ -113,12 +113,14 @@ internal sealed partial class SettingsWindow : Window
     }
     void Save() { try { store.SavePreferences(); appearance(); ApplyTheme(); } catch (Exception error) { MessageBox.Show(error.Message, "Settings were not saved"); } }
     void ApplyTheme() => PeshTheme.Apply(this, store.Preferences);
-    void Check(StackPanel panel, string label, bool value, Action<bool> change)
+    void Check(StackPanel panel, string label, string explanation, bool value, Action<bool> change)
     {
         var check = new CheckBox { Content = label, IsChecked = value, Margin = new Thickness(0, 1, 0, 1) };
         System.Windows.Automation.AutomationProperties.SetName(check, label);
         void Changed(object sender, RoutedEventArgs e) { change(check.IsChecked == true); Save(); }
         check.Checked += Changed; check.Unchecked += Changed; panel.Children.Add(check);
+        var line = Muted(explanation); line.Margin = new Thickness(1, 0, 1, 10); panel.Children.Add(line);
+        System.Windows.Automation.AutomationProperties.SetHelpText(check, explanation);
     }
     UIElement General()
     {
@@ -199,32 +201,36 @@ internal sealed partial class SettingsWindow : Window
         Deactivated += (_,_) => CancelSelection(); StateChanged += (_,_) => { if (WindowState == WindowState.Minimized) CancelSelection(); };
         Closed += (_,_) => { CancelSelection(); timeout.Stop(); keyboard.PhysicalKey -= Mapping; keyboard.KeyCaptured -= Captured; };
         p = Section(root, "Live text");
-        var liveChoices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(-5, 0, -5, 8) };
-        var liveNote = Text(LiveTextModes.Note(store.Preferences.LiveTextMode)); liveNote.FontSize = 12; liveNote.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted");
         string saved = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
         var liveSetupNote = Muted("Live words at the cursor need the pFlow installer's permission step. Run pFlow Setup again to turn them on; until then, pFlow uses its preview.");
         liveSetupNote.Margin = new Thickness(0, 6, 0, 4);
         void RefreshLiveSetup(string mode) => liveSetupNote.Visibility = LiveTextModes.ShowsPreview(mode) && !TextServiceRegistration.IsRegistered()
             ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var choice in LiveTextModes.All) {
-            var option = Option(choice.Id, choice.Title, "LiveText", saved == choice.Id, "AppearanceChoice", () => {
-                store.Preferences.LiveTextMode = choice.Id; store.SavePreferences(); liveNote.Text = LiveTextModes.Note(choice.Id); RefreshLiveSetup(choice.Id);
+        Check(p, "Show my words in the app while I talk",
+            "On: your words show at the cursor as you speak. If an app cannot show them, a small preview does. Off: your words go in after you stop talking.",
+            saved == LiveTextModes.Show, on => {
+                store.Preferences.LiveTextMode = on ? LiveTextModes.Show : LiveTextModes.Off;
+                RefreshLiveSetup(store.Preferences.LiveTextMode);
             });
-            option.Content = new TextBlock { Text = choice.Title, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, FontSize = 12, FontWeight = FontWeights.SemiBold };
-            option.Margin = new Thickness(5, 0, 5, 0); option.MinHeight = 52; liveChoices.Children.Add(option);
-        }
         RefreshLiveSetup(saved);
-        p.Children.Add(liveChoices); p.Children.Add(liveNote); p.Children.Add(liveSetupNote);
+        p.Children.Add(liveSetupNote);
         p = Section(root, "Dictation");
-        Check(p, "Copy dictation to clipboard", store.Preferences.CopyDictationToClipboard, x => store.Preferences.CopyDictationToClipboard = x);
-        Check(p, SoundPreference.Label, store.Preferences.Sounds, x => SoundPreference.Apply(store.Preferences, x));
-        Check(p, "Group long narrations into paragraphs", store.Preferences.Paragraphs, x => store.Preferences.Paragraphs = x);
-        Check(p, "Clean up dictation (English)", store.Preferences.Cleanup, x => store.Preferences.Cleanup = x);
-        p.Children.Add(Text("Cleanup removes filler words and fixes capitals and spacing right away. Other languages keep their recognized words."));
+        Check(p, "Keep my words on the clipboard after pasting",
+            "On: you can paste your words again. Off: you keep what you copied before.",
+            store.Preferences.CopyDictationToClipboard, x => store.Preferences.CopyDictationToClipboard = x);
+        Check(p, SoundPreference.Label, "On: you hear a short sound each time. Off: no sound.",
+            store.Preferences.Sounds, x => SoundPreference.Apply(store.Preferences, x));
+        Check(p, "Split long dictations into paragraphs",
+            "On: pFlow starts new paragraphs between sentences. Off: pFlow adds no paragraph breaks.",
+            store.Preferences.Paragraphs, x => store.Preferences.Paragraphs = x);
+        Check(p, "Tidy up my words after I stop talking",
+            "On: pFlow removes filler words and fixes capitals and spacing in English. Off: your words go in just as you said them.",
+            store.Preferences.Cleanup, x => store.Preferences.Cleanup = x);
         p = Section(root, "Report templates (optional)");
         if (textModel.Supported) {
-        Check(p, "Use the local text model for report templates", store.Preferences.UseLocalAI, x => OnUseLocalAIChanged(store, textModel, x));
-        p.Children.Add(Text("A report template with its own sections uses the local text model to sort your sentences into them; it keeps every word as spoken. Plain dictation and full narrative templates never use it."));
+        Check(p, "Use the local text model for reports and spelling",
+            "On: the downloaded model sorts report sections and helps choose dictionary spellings. Off: pFlow skips the model and clears any selected template that needs it.",
+            store.Preferences.UseLocalAI, x => OnUseLocalAIChanged(store, textModel, x));
         modelStatus.Text = textModel.Status; p.Children.Add(modelStatus);
         textDownload = new DownloadControl("Text model", LocalTextModel.Current.Size, () => textModel.CurrentInstalled, textModel.Download, Blocked, () => modelStatus.Text = textModel.Status); p.Children.Add(textDownload);
         } else p.Children.Add(Text(LocalTextModel.UnsupportedReason));
@@ -281,7 +287,8 @@ internal sealed partial class SettingsWindow : Window
         p.Children.Add(Text($"Microphone devices: {WaveRecorder.waveInGetNumDevs()}. Windows microphone access must allow desktop apps."));
         p = Section(root, "General");
         using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-            Check(p, "Launch pFlow when I sign in", run?.GetValue(ThisCopy.Identity.RunValue) != null, SetStartup);
+            Check(p, "Open pFlow when I sign in", "On: pFlow opens automatically. Off: you open it yourself.",
+                run?.GetValue(ThisCopy.Identity.RunValue) != null, SetStartup);
         p = Section(root, "Updates"); p.Children.Add(Text("pFlow " + UpdateWindow.CurrentVersion + " · " + whisper.EngineDescription));
         p.Children.Add(Button("Check for updates", () => this.checkUpdates?.Invoke()));
         p.Children.Add(Text("Checks GitHub only when you ask. Settings and History are kept during updates."));
@@ -294,14 +301,12 @@ internal sealed partial class SettingsWindow : Window
     void Troubleshooting(StackPanel p)
     {
         bool on = store.Preferences.TroubleshootingLog;
-        var note = Muted(TroubleshootingSave.Note(on));
         var save = new StackPanel { Visibility = on ? Visibility.Visible : Visibility.Collapsed };
         var saved = Muted(""); saved.Visibility = Visibility.Collapsed;
-        Check(p, TroubleshootingSave.Title, on, x => {
+        Check(p, TroubleshootingSave.Title, TroubleshootingSave.Note, on, x => {
             store.Preferences.TroubleshootingLog = x; InsertionLog.Log?.Switch(x);
-            note.Text = TroubleshootingSave.Note(x); save.Visibility = x ? Visibility.Visible : Visibility.Collapsed; saved.Visibility = Visibility.Collapsed;
+            save.Visibility = x ? Visibility.Visible : Visibility.Collapsed; saved.Visibility = Visibility.Collapsed;
         });
-        p.Children.Add(note);
         var rule = new Border { Height = 1, Margin = new Thickness(0, 10, 0, 6) }; rule.SetResourceReference(Border.BackgroundProperty, "PeshBorder"); save.Children.Add(rule);
         var title = Text(TroubleshootingSave.SaveTitle); title.FontWeight = FontWeights.SemiBold; title.Margin = new Thickness(0, 2, 0, 0); save.Children.Add(title);
         save.Children.Add(Muted(TroubleshootingSave.SaveDetail));

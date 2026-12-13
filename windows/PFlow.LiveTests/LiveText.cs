@@ -184,23 +184,28 @@ internal static partial class Program
             var window = new SettingsWindow(store, new Whisper(directory), new LocalTextModel(directory), keyboard, () => { }, () => false) { ShowActivated = false, Width = width };
             try {
                 window.Show(); await Task.Delay(150); window.UpdateLayout();
-                var tiles = Descendants<System.Windows.Controls.RadioButton>(window).Where(x => x.GroupName == "LiveText").ToList();
-                Check("Live text offers the two choices as visible tiles, no drop-down", tiles.Select(x => (string)x.Tag).SequenceEqual(new[] { LiveTextModes.Off, LiveTextModes.Show })
-                    && tiles.All(x => x.IsVisible) && !Descendants<System.Windows.Controls.ComboBox>(window).Any(x => System.Windows.Automation.AutomationProperties.GetName(x) == "Live text"));
-                if (theme == "light" && width > 500) {
-                    Check("Live text starts on", tiles.Single(x => x.IsChecked == true).Tag as string == LiveTextModes.Show);
-                    tiles[1].IsChecked = true; await Task.Delay(50); window.UpdateLayout();
-                    Check("Show words while I talk is saved", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Show);
-                    Check("Settings explains typing into the app", Descendants<System.Windows.Controls.TextBlock>(window).Any(x => x.Text.StartsWith("Shows your words at the cursor")));
+                var switches = Descendants<System.Windows.Controls.CheckBox>(window).ToList();
+                Check("all settings switches present", switches.Count >= 7);
+                foreach (var toggle in switches) {
+                    var panel = (System.Windows.Controls.StackPanel)toggle.Parent;
+                    int next = panel.Children.IndexOf(toggle) + 1;
+                    Check($"{toggle.Content} explains both states", next < panel.Children.Count &&
+                        panel.Children[next] is System.Windows.Controls.TextBlock line && line.IsVisible &&
+                        line.Text.StartsWith("On: ") && line.Text.Contains(". Off: ") && line.Text.EndsWith('.'));
+                    CheckState(toggle);
                 }
-                Descendants<System.Windows.Controls.TextBlock>(window).First(x => x.Text.StartsWith("Shows your words at the cursor") || x.Text.StartsWith("Words appear in your app")).BringIntoView();
-                await Task.Delay(150); window.UpdateLayout();
-                // The tiles keep whole words at the narrow width too: the owner saw a cut-off segmented control on the Mac.
-                Check($"{theme} {width:F0} Live text tiles show their whole labels", tiles.All(x => Descendants<System.Windows.Controls.TextBlock>(x).All(t => t.ActualWidth <= x.ActualWidth)));
-                var content = (FrameworkElement)window.Content;
-                var bitmap = new RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth * 2), (int)Math.Ceiling(content.ActualHeight * 2), 192, 192, System.Windows.Media.PixelFormats.Pbgra32); bitmap.Render(content);
-                var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(bitmap));
-                using var output = File.Create(Path.Combine(root, $"live-settings-{theme}-{width:F0}.png")); png.Save(output);
+                void CheckState(System.Windows.Controls.CheckBox toggle) =>
+                    Check($"{toggle.Content} shows its state", toggle.Template.FindName("state", toggle) is
+                        System.Windows.Controls.TextBlock state && state.IsVisible && state.ActualWidth > 0 &&
+                        state.Text == (toggle.IsChecked == true ? "On" : "Off"));
+                var live = switches.Single(x => x.Content as string == "Show my words in the app while I talk");
+                Check("Live words start on", live.IsChecked == true);
+                foreach (bool on in new[] { false, true }) {
+                    live.IsChecked = on; window.UpdateLayout(); CheckState(live);
+                    Check("Live switch persists", new StateStore(directory).Preferences.LiveTextMode == (on ? LiveTextModes.Show : LiveTextModes.Off));
+                }
+                live.BringIntoView(); await Task.Delay(150); window.UpdateLayout();
+                ShootWindow(window, Path.Combine(root, $"live-settings-{theme}-{width:F0}.png"), theme == "light");
             } finally { window.Close(); }
         }
     }

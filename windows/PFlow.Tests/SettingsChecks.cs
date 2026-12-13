@@ -8,7 +8,7 @@ static class SettingsChecks
     {
         checks = 0;
         var prefs = new Preferences();
-        Check(SoundPreference.Label == "Start and stop sounds", "Sounds label matches contract");
+        Check(SoundPreference.Label == "Play a sound when recording starts and ends", "Sounds label matches contract");
         SoundPreference.Apply(prefs, ticked: true);
         Check(prefs.Sounds && SoundPreference.ShouldPlay(prefs), "ticking Sounds turns sound on");
         SoundPreference.Apply(prefs, ticked: false);

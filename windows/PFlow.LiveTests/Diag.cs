@@ -215,12 +215,12 @@ internal static partial class Program
                     var window = AutomationElement.FromHandle(new WindowInteropHelper(settings).Handle);
                     var toggle = window.FindFirst(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox), new PropertyCondition(AutomationElement.NameProperty, TroubleshootingSave.Title)));
                     bool SaveShown() => Descendants<System.Windows.Controls.Button>(settings).Any(b => b.Content as string == TroubleshootingSave.ButtonLabel && b.IsVisible);
-                    bool NoteSays(bool on) => Descendants<System.Windows.Controls.TextBlock>(settings).Any(t => t.Text == TroubleshootingSave.Note(on) && t.IsVisible);
-                    Check(tag + "off by default", toggle != null && ((TogglePattern)toggle.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState == ToggleState.Off && NoteSays(false) && !SaveShown() && !Directory.Exists(log.Folder));
+                    bool NoteSays() => Descendants<System.Windows.Controls.TextBlock>(settings).Any(t => t.Text == TroubleshootingSave.Note && t.IsVisible);
+                    Check(tag + "off by default", toggle != null && ((TogglePattern)toggle.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState == ToggleState.Off && NoteSays() && !SaveShown() && !Directory.Exists(log.Folder));
                     ShootWindow(settings, Path.Combine(root, $"troubleshooting-off-{theme}-{width:F0}.png"), theme == "light");
                     ((TogglePattern)toggle!.GetCurrentPattern(TogglePattern.Pattern)).Toggle(); settings.UpdateLayout(); await Task.Delay(300);
                     InsertionLog.Record("take: app=notepad field=Edit/Edit/Win32 live=off copy=False");
-                    Check(tag + "on saves log and shows Save button", store.Preferences.TroubleshootingLog && log.Lines().Count == 1 && NoteSays(true) && SaveShown());
+                    Check(tag + "on saves log and shows Save button", store.Preferences.TroubleshootingLog && log.Lines().Count == 1 && NoteSays() && SaveShown());
                     ShootWindow(settings, Path.Combine(root, $"troubleshooting-on-{theme}-{width:F0}.png"), theme == "light");
                     ((TogglePattern)toggle.GetCurrentPattern(TogglePattern.Pattern)).Toggle(); settings.UpdateLayout(); await Task.Delay(300);
                     Check(tag + "off again clears log", !Directory.Exists(log.Folder) && recorder.Chars == 0 && !SaveShown() && !store.Preferences.TroubleshootingLog);
