@@ -402,9 +402,10 @@ if "matrix" in sys.argv or "hands" in sys.argv:
     for bg in (["hands"] if hands else ["desktop","other","writer"]):
         place(bg)
         reset()
-        control()
+        if not hands:
+            control()
         for k in range(20 if hands else 2):
-            take(k, "hold" if k%2 == 0 else "tap", bg)
+            take(k, "hold" if k%2 == 0 else "tap", "cold" if hands and k == 0 else bg)
 
 
 if "cards" in sys.argv:

@@ -220,6 +220,7 @@ final class InputMethodLink: LiveCursorProviding {
     private var targetBundle: String?
     private var previousSource: String?
     private var selectTime: TimeInterval = 0
+    private var attachStart: TimeInterval = 0
     private var attachDeadline: TimeInterval = 0
     private var latestText = ""
     private var cut = 0
@@ -474,6 +475,7 @@ final class InputMethodLink: LiveCursorProviding {
             let actions = state.handle(.attached)
             metrics.phase = state.phase
             metrics.attached = true
+            ReasonLog.noteLine("live-cursor: attached ms=\(Int((hooks.uptime() - attachStart) * 1000))")
             syncTapState()
             execute(actions)
             if replacing && !latestText.isEmpty { updateText(latestText) }
@@ -505,7 +507,13 @@ final class InputMethodLink: LiveCursorProviding {
                 metrics.maxMarkedLength = max(metrics.maxMarkedLength, len)
             } else {
                 emptyMarks += 1
-                if emptyMarks >= 2 { stopUnconfirmed("emptyMark") }
+                if emptyMarks >= 2 {
+                    if metrics.ackCount == 0 {
+                        retryUnconfirmed(message.ok == true ? "emptyMark" : "noClient")
+                    } else {
+                        stopUnconfirmed("emptyMark")
+                    }
+                }
             }
 
         case .cleared:
@@ -536,16 +544,6 @@ final class InputMethodLink: LiveCursorProviding {
 
         case .interrupted:
             let reason = message.reason ?? "other"
-            if reason == "bindingLost", state.phase == .showing, metrics.ackCount == 0,
-               !state.awaitingReleaseClear, metrics.attached {
-                // Writer can deactivate the client in the very same turn.
-                // Keep the draft, the original deadline and the remaining bounces.
-                ReasonLog.note("live-cursor: bindingLost=1")
-                metrics.attached = false
-                ackTask?.cancel()
-                startAttachLoop(takeID: activeTake)
-                return
-            }
             metrics.interruptedReason = reason
             let event: LiveCursorState.Event
             switch reason {
@@ -562,6 +560,17 @@ final class InputMethodLink: LiveCursorProviding {
         default:
             break
         }
+    }
+
+    private func retryUnconfirmed(_ reason: String) {
+        guard let takeID, state.phase == .showing, !state.awaitingReleaseClear else { return }
+        ReasonLog.noteLine("live-cursor: retry reason=\(reason) ms=\(Int((hooks.uptime() - attachStart) * 1000))")
+        metrics.attached = false
+        lastReply = seq
+        emptyMarks = 0
+        ackTask?.cancel()
+        ackTask = nil
+        startAttachLoop(takeID: takeID)
     }
 
     private func stopUnconfirmed(_ reason: String) {
@@ -677,6 +686,7 @@ final class InputMethodLink: LiveCursorProviding {
         hooks.launchHelper()
         selectTime = hooks.uptime()
         let timeoutSec = Double(hooks.attachTimeout.components.seconds) + Double(hooks.attachTimeout.components.attoseconds) / 1e18
+        attachStart = selectTime
         attachDeadline = selectTime + timeoutSec
         sendBeginIfConnected()
         if hooks.selectOurSource() {
@@ -729,7 +739,7 @@ final class InputMethodLink: LiveCursorProviding {
             helperDisconnected()
             return
         }
-        startAckTimer(takeID: activeTake, seq: currentSeq)
+        startAckTimer(takeID: activeTake)
     }
 
     private var waitingForClient: Bool {
@@ -743,7 +753,7 @@ final class InputMethodLink: LiveCursorProviding {
         attachTask?.cancel()
         let remaining = max(0, attachDeadline - hooks.uptime())
         let maxBounces = hooks.maxAttachBounces
-        let firstBounce = hooks.firstBounceDelay
+        let firstBounce = state.armed ? hooks.firstBounceDelay : .zero
         let interval = hooks.bounceInterval
         let gap = hooks.bounceGap
         let deadline = ContinuousClock.now + .seconds(remaining)
@@ -806,12 +816,18 @@ final class InputMethodLink: LiveCursorProviding {
         }
     }
 
-    private func startAckTimer(takeID: String, seq: Int) {
+    private func startAckTimer(takeID: String) {
+        // More drafts must not indefinitely postpone the first reply.
+        guard state.pendingAckSeq != nil, metrics.ackCount > 0 || ackTask == nil else { return }
         ackTask?.cancel()
         let timeout = hooks.ackTimeout
         ackTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled, let self, self.takeID == takeID else { return }
+            if self.metrics.ackCount == 0 {
+                self.retryUnconfirmed("ackTimeout")
+                return
+            }
             self.metrics.interruptedReason = "ackTimeout"
             let actions = self.state.handle(.ackTimeout)
             self.metrics.phase = self.state.phase

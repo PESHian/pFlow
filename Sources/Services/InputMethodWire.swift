@@ -409,7 +409,16 @@ final class InputMethodHelperCore {
 
     /// Updates the activation freshness threshold when pFlow performs a re-select bounce.
     func rebind(takeID: String, after: TimeInterval) -> Event {
-        guard self.takeID == takeID, !interrupted, boundController == nil, let targetBundle else { return .none }
+        guard self.takeID == takeID, !interrupted, !cleared, !confirmed, let targetBundle else { return .none }
+        if boundController != nil {
+            // An attach bounce can race a first activation. Only replace a
+            // client we actually tried to mark without confirmation.
+            guard hasMarked else { return .none }
+            clearCurrentIfMarked()
+            boundController = nil
+            boundClient = nil
+            lastActivation = nil
+        }
         self.after = after
         if let last = lastActivation, last.at >= after, last.client.bundle == targetBundle {
             boundController = last.controller
@@ -449,9 +458,10 @@ final class InputMethodHelperCore {
     func deactivated(controller: ObjectIdentifier) -> Event {
         if lastActivation?.controller == controller { lastActivation = nil }
         guard let takeID, !interrupted, boundController == controller else { return .none }
-        // The first activation can disappear during a keyboard bounce. Do not
-        // keep marking its client or let rebind resurrect that activation.
-        guard confirmed && hasMarked else {
+        // Writer can deactivate immediately and still accept and report
+        // marked text. Until the first confirmation, trust the mark replies.
+        guard confirmed else { return .none }
+        guard hasMarked else {
             clearCurrentIfMarked()
             boundController = nil
             boundClient = nil

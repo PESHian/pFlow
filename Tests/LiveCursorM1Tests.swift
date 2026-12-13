@@ -66,24 +66,27 @@ private struct StateTableFile: Decodable {
 @MainActor
 struct LiveCursorM1Tests {
 
-    @Test func anInactiveClientCannotAnswerTheFirstMark() {
+    @Test func earlyDeactivationFollowedByPositiveMarkStaysLive() async {
         let core = InputMethodHelperCore()
-        let old = DummyController(), fresh = DummyController()
-        let stale = FakeMarkedClient(bundle: "test"), new = FakeMarkedClient(bundle: "test")
+        let controller = DummyController()
+        let id = ObjectIdentifier(controller)
+        let client = FakeMarkedClient(bundle: "test")
         _ = core.begin(takeID: "t", bundle: "test", after: 10)
-        _ = core.activated(controller: ObjectIdentifier(old), client: stale, at: 11)
-        #expect(core.deactivated(controller: ObjectIdentifier(old)) == .interrupted(takeID: "t", reason: "bindingLost"))
-        #expect(core.rebind(takeID: "t", after: 10) == .none)
-        #expect(!core.mark(takeID: "t", text: "draft").ok)
-        #expect(stale.markedHistory.isEmpty)
-        #expect(core.activated(controller: ObjectIdentifier(fresh), client: new, at: 12)
-                == .attached(takeID: "t", bundle: "test", at: 12))
-        #expect(core.mark(takeID: "t", text: "draft").markedLength == 5)
-        #expect(core.deactivated(controller: ObjectIdentifier(old)) == .none)
-        #expect(new.markedLength == 5)
+        _ = core.activated(controller: id, client: client, at: 11)
+        #expect(core.deactivated(controller: id) == .none)
+        let link = waitingForProof()
+        link.updateText("draft")
+        let reply = core.mark(takeID: "t", text: "draft")
+        #expect(reply.markedLength == 5)
+        link.receive(.init(.marked, take: "t", seq: 1, ok: reply.ok, markedLength: reply.markedLength))
+        try? await Task.sleep(for: .milliseconds(155))
+        #expect(link.metrics.phase == .showing && link.metrics.ackCount == 1)
+        #expect(core.deactivated(controller: id) == .interrupted(takeID: "t", reason: "deactivated"))
+        #expect(client.currentMarked.isEmpty)
+        link.endTake(clearMarked: true)
     }
 
-    @Test func zeroLengthClientIsClearedAndDroppedOnDeactivate() {
+    @Test func unconfirmedClientIsClearedAndDroppedOnlyOnRetry() {
         let core = InputMethodHelperCore()
         let controller = DummyController()
         let client = FakeMarkedClient(bundle: "test")
@@ -91,7 +94,9 @@ struct LiveCursorM1Tests {
         _ = core.begin(takeID: "t", bundle: "test", after: 10)
         _ = core.activated(controller: ObjectIdentifier(controller), client: client, at: 11)
         #expect(core.mark(takeID: "t", text: "draft").markedLength == 0)
-        #expect(core.deactivated(controller: ObjectIdentifier(controller)) == .interrupted(takeID: "t", reason: "bindingLost"))
+        #expect(core.deactivated(controller: ObjectIdentifier(controller)) == .none)
+        #expect(core.mark(takeID: "t", text: "later").ok)
+        #expect(core.rebind(takeID: "t", after: 12) == .none)
         #expect(client.currentMarked.isEmpty)
         #expect(!core.mark(takeID: "t", text: "later").ok)
     }
@@ -113,7 +118,7 @@ struct LiveCursorM1Tests {
         return link
     }
 
-    @Test func deactivationUsesTheRemainingAttachTimeAndDoesNotMarkADeadClient() async {
+    @Test(arguments: [false, true]) func twoZeroRepliesOrSilenceRetryThenFallBackAtOriginalDeadline(silent: Bool) async {
         let link = waitingForProof()
         var marks = 0
         var bounces = 0
@@ -126,13 +131,15 @@ struct LiveCursorM1Tests {
             if msg.kind == .mark { marks += 1 }
             return true
         }
-        link.receive(.init(.interrupted, take: "t", reason: "bindingLost"))
-        link.updateText("harbor")
-        #expect(marks == 0)
+        link.hooks.ackTimeout = .milliseconds(12)
+        for i in 1...2 {
+            link.updateText("harbor")
+            if !silent { link.receive(.init(.marked, take: "t", seq: i, ok: true, markedLength: 0)) }
+        }
         try? await Task.sleep(for: .milliseconds(45))
         #expect(bounces == 1)
-        link.receive(.init(.attached, take: "t"))
-        #expect(marks == 1)
+        link.updateText("later")
+        #expect(marks == 2)
         try? await Task.sleep(for: .milliseconds(65))
         #expect(link.metrics.phase == .stopped)
         #expect(link.metrics.interruptedReason == "unconfirmedMark")
@@ -147,10 +154,12 @@ struct LiveCursorM1Tests {
             return true
         }
         link.updateText("harbor")
-        link.receive(.init(.marked, take: "t", seq: 1, ok: false, markedLength: 0))
+        link.receive(.init(.marked, take: "t", seq: 1, ok: true, markedLength: 0))
+        link.updateText("harbor")
+        link.receive(.init(.marked, take: "t", seq: 2, ok: true, markedLength: 0))
         link.receive(.init(.attached, take: "t", bundle: "test"))
-        #expect(sent == [1, 2])
-        link.receive(.init(.marked, take: "t", seq: 2, ok: true, markedLength: 6))
+        #expect(sent == [1, 2, 3])
+        link.receive(.init(.marked, take: "t", seq: 3, ok: true, markedLength: 6))
         try? await Task.sleep(for: .milliseconds(155))
         #expect(link.metrics.phase == .showing && link.metrics.ackCount == 1)
         link.endTake(clearMarked: true)
@@ -930,6 +939,8 @@ struct LiveCursorM1Tests {
             link.hooks.clearRestoreSource = {}
             link.hooks.launchHelper = {}
             link.hooks.ackTimeout = .milliseconds(50)
+            link.hooks.attachTimeout = .milliseconds(70)
+            link.hooks.maxAttachBounces = 0
             link.hooks.clearTimeout = .milliseconds(60)
             link.hooks.watchdogDelay = .seconds(60)
             link.sendOverride = { _ in true }
