@@ -178,13 +178,9 @@ struct TemplateEditor: View {
                     Picker("Headings", selection: $draft.headingStyle) {
                         ForEach(ReportHeadingStyle.allCases) { Text($0.title).tag($0) }
                     }
-                    Toggle("Bold headings", isOn: Binding(
+                    SettingsToggleRow(setting: .bold, isOn: Binding(
                         get: { draft.boldHeadings == true },
                         set: { draft.boldHeadings = $0 }))
-                    if draft.boldHeadings == true {
-                        Text("Bold headings work in apps that accept formatted text. Plain text fields keep the headings without bold.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
                     LabeledBox("When a section has nothing") {
                         TextField("Leave empty for a blank section", text: $draft.missingText)
                     }
@@ -220,12 +216,10 @@ struct TemplateEditor: View {
                                                   axis: .vertical)
                                             .lineLimit(2...5)
                                     }
-                                    HStack {
-                                        Toggle("Bullet points", isOn: sectionBinding(section, \.bullets))
-                                        Toggle("Summarize", isOn: sectionBinding(section, \.summarize))
-                                    }.font(.caption)
+                                    SettingsToggleRow(setting: .bullets, isOn: sectionBinding(section, \.bullets))
+                                    SettingsToggleRow(setting: .summary, isOn: sectionBinding(section, \.summarize))
                                 case .everything:
-                                    Text("Keeps the full account without summarizing. Adds paragraphs and uses light cleanup when Clean up transcripts is on.")
+                                    Text("Keeps the full account without summarizing. Adds paragraphs and uses light cleanup when you choose to tidy up your words.")
                                         .font(.caption).foregroundStyle(.secondary)
                                 case .filled(let fill):
                                     Text(Self.fillNote(fill)).font(.caption).foregroundStyle(.secondary)

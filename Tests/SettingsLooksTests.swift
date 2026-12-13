@@ -42,10 +42,42 @@ struct SettingsLooksTests {
         return count
     }
 
+    @Test func everySwitchShowsItsStateAndBothOutcomes() throws {
+        let root = TestSources.root.appending(path: "Sources")
+        let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        #expect(SwitchText.sounds.title == "Play a sound when recording starts and ends")
+        #expect(SwitchText.sounds.line == "On: you hear a short sound each time. Off: no sound.")
+        for setting in SwitchText.allCases {
+            #expect(setting.state(true) == "On" && setting.state(false) == "Off")
+            let parts = setting.line.components(separatedBy: ". Off: ")
+            #expect(parts.count == 2 && setting.line.hasPrefix("On: ") && setting.line.hasSuffix("."))
+            #expect(!setting.line.contains("\n"))
+        }
+        var toggles = [String]()
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for line in text.split(separator: "\n") where line.contains("Toggle(") && line.contains("isOn:") {
+                toggles.append(file.lastPathComponent)
+            }
+        }
+        // No bare switches outside the shared row, its accessibility representation and the menu.
+        #expect(toggles.sorted() == ["PFlowApp.swift", "SettingsView.swift", "Theme.swift"])
+        let settings = try String(contentsOf: root.appending(path: "Views/SettingsView.swift"), encoding: .utf8)
+        let editor = try String(contentsOf: root.appending(path: "Views/TemplatesView.swift"), encoding: .utf8)
+        for setting in SwitchText.allCases where setting != .live {
+            #expect((settings + editor).contains("SettingsToggleRow(setting: .\(setting),"))
+        }
+        #expect(settings.contains("Text(setting.state(isOn))"))
+        #expect(settings.contains("detail: setting.line"))
+        let menu = try String(contentsOf: root.appending(path: "PFlowApp.swift"), encoding: .utf8)
+        #expect(menu.contains("SwitchText.login.state(app.launchAtLogin.isEnabled)"))
+        #expect(menu.contains("Text(SwitchText.login.line)"))
+    }
+
     @Test func switchesShowOnAndOffApartInAWindowThatIsNotInFront() throws {
         for (look, name) in Self.looks {
             func row(_ on: Bool) -> some View {
-                SettingsToggleRow(title: "Start and stop sounds", subtitle: "Play a cue.", isOn: .constant(on))
+                SettingsToggleRow(setting: .sounds, isOn: .constant(on))
             }
             let on = greenPixels(try render(row(true), width: 420, look: name))
             let off = greenPixels(try render(row(false), width: 420, look: name))
@@ -57,7 +89,7 @@ struct SettingsLooksTests {
     /// All three choices are drawn side by side, no menu to open: selecting
     /// each one in turn changes pixels in its own third of the control, and
     /// the control fits the Settings column.
-    @Test func liveTextShowsAllThreeChoicesWithoutOpeningAMenu() throws {
+    @Test func liveTextShowsBothChoicesWithoutOpeningAMenu() throws {
         let width = MainWindowView.minimumSize.width - 2 * Theme.pageInset - 2 * Theme.cardInset
         func controls(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + controls($0) } }
         var reps: [NSBitmapImageRep] = []
@@ -155,25 +187,47 @@ struct SettingsLooksTests {
         }
         #expect(uses == ["SettingsView.swift"])
         let names = SettingsContent(model: SettingsLayoutTests.fixture()).sections.map(\.name)
-        #expect(names.filter { $0 == "Live text" }.count == 1)
+        #expect(names.filter { $0 == SwitchText.live.title }.count == 1)
         let shortcut = try #require(names.firstIndex(of: "Shortcut"))
-        #expect(names.firstIndex(of: "Live text") == shortcut + 1)
+        #expect(names.firstIndex(of: SwitchText.live.title) == shortcut + 1)
     }
 
-    @Test func iconHintsDescribeTheNextActionInEveryState() {
-        for dock in [false, true] {
-            for menu in [false, true] {
-                let dockHint = SettingsContent.iconHint(dock: true, showInDock: dock, showInMenuBar: menu)
-                let menuHint = SettingsContent.iconHint(dock: false, showInDock: dock, showInMenuBar: menu)
-                let hidden = !dock && !menu ? "Both icons are hidden. " : ""
-                #expect(dockHint == (!dock ? hidden + "Turn on to show the Dock icon." : menu
-                    ? "Turn off to hide the Dock icon and use the menu bar."
-                    : "Turn off to hide both icons. Use Spotlight to reopen pFlow."))
-                #expect(menuHint == (!menu ? hidden + "Turn on to show the menu bar icon." : dock
-                    ? "Turn off to hide the menu bar icon and use the Dock."
-                    : "Turn off to hide both icons. Use Spotlight to reopen pFlow."))
-            }
-        }
+    @Test(arguments: [false, true]) func savedDockChoiceControlsActivationPolicy(_ on: Bool) {
+        let scratch = ScratchDefaults("icons")
+        scratch.defaults.set(on, forKey: "showInDock")
+        let saved = AppStartupSettings(defaults: scratch.defaults)
+        #expect(AppState.dockPolicy(saved.dock) == (on ? .regular : .accessory))
+    }
+
+    @Test(arguments: [false, true]) func savedMenuChoiceControlsMenuBarExtra(_ on: Bool) throws {
+        let scratch = ScratchDefaults("menu")
+        scratch.defaults.set(on, forKey: "showInMenuBar")
+        #expect(AppStartupSettings(defaults: scratch.defaults).menuBar == on)
+        let app = try String(contentsOf: TestSources.root.appending(path: "Sources/PFlowApp.swift"), encoding: .utf8)
+        #expect(app.contains("MenuBarExtra(isInserted: $app.menuIconOn)"))
+    }
+
+    @Test func loginWritesTheSystemChoice() throws {
+        var registered = false
+        try LaunchAtLoginService.apply(true, status: .notRegistered,
+                                       register: { registered = true }, unregister: { registered = false })
+        #expect(registered)
+        try LaunchAtLoginService.apply(false, status: .enabled,
+                                       register: { registered = true }, unregister: { registered = false })
+        #expect(!registered)
+    }
+
+    @Test(arguments: [false, true]) func savedCleanupChoiceControlsTheCleaner(_ on: Bool) async {
+        let scratch = ScratchDefaults("cleanup")
+        scratch.defaults.set(on, forKey: "cleanupEnabled")
+        let cleaner = FakeCleaner()
+        let session = FakeSession()
+        session.textToReturn = "The harbor lights glow softly."
+        let coordinator = makeCoordinator(session: session, cleaner: cleaner,
+                                          cleanupEnabled: AppStartupSettings(defaults: scratch.defaults).cleanup)
+        await coordinator.toggle()
+        await coordinator.finish()
+        #expect(cleaner.cleaned.count == (on ? 1 : 0))
     }
 
     @Test(.enabled(if: shots != nil)) func renderSettingsLooks() throws {

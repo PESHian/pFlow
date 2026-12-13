@@ -1,7 +1,7 @@
 /// Titles of the menu bar items, in order. Dictation starts with Right
 /// Command, never from the menu, so there is no start item.
 enum MenuBarMenu {
-    static let launchAtLogin = "Launch at Login"
+    static let launchAtLogin = SwitchText.login.title
     static let approveLogin = "Approve Launch at Login…"
     static let settings = "Settings…"
     static let history = "Recording History…"

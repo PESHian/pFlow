@@ -87,7 +87,7 @@ struct LiveTextTests {
         #expect(TranscriptionEngine.saved(in: defaults) == .whisper)
         #expect(defaults.object(forKey: "soundsEnabled") as? Bool == false)
         #expect(defaults.string(forKey: "dictationLanguage") == "de-DE")
-        #expect(LiveTextMode.allCases.map(\.title) == ["Off", "Show words while I talk"])
+        #expect(LiveTextMode.allCases.map(\.title) == ["Off", "On"])
         #expect(LiveTextMode.allCases.map(\.showsPreview) == [false, true])
         let retiredScratch = ScratchDefaults("pflow-live-text-retired-preview")
         defer { withExtendedLifetime(retiredScratch) {} }

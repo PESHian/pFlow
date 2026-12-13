@@ -16,6 +16,27 @@ struct ClipboardSettingsTests {
         #expect(!ClipboardSettings(defaults: defaults).copyDictation)
     }
 
+    @Test(arguments: [false, true]) func savedChoiceControlsWhatRemainsAfterPaste(_ on: Bool) async {
+        let scratch = ScratchDefaults("clipboard.switch")
+        ClipboardSettings(defaults: scratch.defaults).copyDictation = on
+        let saved = ClipboardSettings(defaults: scratch.defaults)
+        let board = NSPasteboard(name: .init("pflow.clipboard.tests.\(UUID())"))
+        defer { board.releaseGlobally() }
+        _ = PasteboardSnapshot.writeText("Earlier copy", to: board)
+        let hold = ClipboardHold(pasteboard: board)
+        let injector = TextInjector(pasteboard: board, spacing: CaretSpacing(), clipboardHold: hold)
+        injector.copyToClipboard = { saved.copyDictation }
+        injector.keysHeld = { false }
+        injector.sendPaste = { true }
+        injector.pasteFactsProvider = { _, _ in DeliveryFacts(keyDownApp: 100, frontApp: 100) }
+        injector.caretReadProvider = { (nil, nil) }
+        injector.currentFieldValueProvider = { nil }
+        let outcome = await injector.deliver("Harbor lights.")
+        #expect(outcome == .pasted)
+        hold.flushNow()
+        #expect(board.string(forType: .string) == (on ? "Harbor lights." : "Earlier copy"))
+    }
+
     @Test func copyOffLeavesImageAndOtherRepresentationsUntouchedOnPasswordAndTerminalRefusals() async {
         let board = NSPasteboard(name: .init("pflow.clipboard.tests.\(UUID())"))
         defer { board.releaseGlobally() }

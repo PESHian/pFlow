@@ -42,10 +42,11 @@ struct PFlowApp: App {
 
     var body: some Scene {
         MenuBarExtra(isInserted: $app.menuIconOn) {
-            Toggle(MenuBarMenu.launchAtLogin, isOn: Binding(
+            Toggle("\(MenuBarMenu.launchAtLogin) · \(SwitchText.login.state(app.launchAtLogin.isEnabled))", isOn: Binding(
                 get: { app.launchAtLogin.isEnabled },
                 set: { app.launchAtLogin.set($0) }
             ))
+            Text(SwitchText.login.line)
             if app.launchAtLogin.needsApproval {
                 Button(MenuBarMenu.approveLogin) { app.launchAtLogin.openApproval() }
             }

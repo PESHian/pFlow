@@ -805,7 +805,7 @@ struct ConsistencySlice2aTests {
             app.clipboardSettings.copyDictation = priorCopy
             app.transcriptCleanupOn = priorCleanup
         }
-        // Turn other General toggles off so only "Start and stop sounds" contributes green switch pixels.
+        // Turn other General toggles off so only "Play a sound when recording starts and ends" contributes green switch pixels.
         app.dockIconOn = false
         app.menuIconOn = false
         app.clipboardSettings.copyDictation = false
@@ -839,7 +839,7 @@ struct ConsistencySlice2aTests {
         let spyPlayer = SystemSoundPlayer { played.append($0) }
         spyPlayer.enabled = { app.recordingSoundsEnabled }
 
-        // Unticking the Settings "Start and stop sounds" toggle silences the sound player.
+        // Unticking the Settings "Play a sound when recording starts and ends" toggle silences the sound player.
         model.sounds.wrappedValue = false
         #expect(!app.recordingCuesOn)
         #expect(!UserDefaults.standard.bool(forKey: "soundsEnabled"))
@@ -848,7 +848,7 @@ struct ConsistencySlice2aTests {
         #expect(played.isEmpty, "unticked Settings toggle silences sound player")
         let offGreen = try generalGreenPixels()
 
-        // Ticking the Settings "Start and stop sounds" toggle lights the switch and enables cues.
+        // Ticking the Settings "Play a sound when recording starts and ends" toggle lights the switch and enables cues.
         model.sounds.wrappedValue = true
         #expect(app.recordingCuesOn)
         #expect(UserDefaults.standard.bool(forKey: "soundsEnabled"))
@@ -856,11 +856,11 @@ struct ConsistencySlice2aTests {
         spyPlayer.playStart(); spyPlayer.playStop()
         #expect(played == [.start, .stop], "ticked Settings toggle plays start and stop cues")
         let onGreen = try generalGreenPixels()
-        #expect(onGreen > offGreen + 200, "Settings General 'Start and stop sounds' switch visually reflects ticked state (\(onGreen) vs \(offGreen))")
+        #expect(onGreen > offGreen + 200, "Settings General 'Play a sound when recording starts and ends' switch visually reflects ticked state (\(onGreen) vs \(offGreen))")
     }
 
     @Test func setting2LiveTextLabelsMigrationAndNote() {
-        #expect(LiveTextMode.allCases.map(\.title) == ["Off", "Show words while I talk"])
+        #expect(LiveTextMode.allCases.map(\.title) == ["Off", "On"])
         let scratch = ScratchDefaults("pflow.2a.livetext")
         defer { withExtendedLifetime(scratch) {} }
         scratch.defaults.set("type", forKey: LiveTextMode.defaultsKey)

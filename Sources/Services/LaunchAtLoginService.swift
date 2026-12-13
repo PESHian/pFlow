@@ -59,7 +59,7 @@ final class LaunchAtLoginService {
         // The supported route for a lingering retired-ID item is Login Items.
         if Self.takeOldLoginNotice(defaults: defaults, hadOldInstall: hadOldInstall) {
             let notice = NSAlert()
-            notice.messageText = "Remove all pFlow entries in Login Items, then turn on Launch at login in pFlow."
+            notice.messageText = "Remove all pFlow entries in Login Items, then turn on “\(SwitchText.login.title)” in pFlow."
             notice.addButton(withTitle: "Login Items")
             notice.addButton(withTitle: "Later")
             NSApp.activate()
@@ -67,14 +67,17 @@ final class LaunchAtLoginService {
         }
     }
 
+    static func apply(_ enabled: Bool, status: SMAppService.Status,
+                      register: () throws -> Void, unregister: () throws -> Void) throws {
+        if !enabled { try unregister() }
+        else if status != .enabled { try register() }
+    }
+
     func set(_ enabled: Bool) {
         let service = SMAppService.mainApp
         do {
-            switch (enabled, service.status) {
-            case (true, .enabled): break
-            case (true, _): try service.register()
-            case (false, _): try service.unregister()
-            }
+            try Self.apply(enabled, status: service.status, register: { try service.register() },
+                           unregister: { try service.unregister() })
         } catch {
             NSLog("pFlow: the log in startup setting could not be changed")
         }

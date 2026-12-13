@@ -220,7 +220,7 @@ struct SettingsContent: View {
                 subtitle: "Help pFlow learn words and names it misses.",
                 action: model.openDictionary))),
             ("Shortcut", AnyView(shortcutSection)),
-            ("Live text", AnyView(liveTextSection)),
+            (SwitchText.live.title, AnyView(liveTextSection)),
             ("Speech recognition", AnyView(transcriptionSection)),
             ("Apple Intelligence", AnyView(intelligenceSection)),
             ("Language", AnyView(languageSection)),
@@ -269,7 +269,7 @@ struct SettingsContent: View {
 
     private var liveTextSection: some View {
         VStack(alignment: .leading, spacing: Theme.rowInset) {
-            SectionLabel("Live text")
+            SectionLabel(SwitchText.live.title)
             Card {
                 VStack(alignment: .leading, spacing: Theme.rowInset) {
                     LiveTextPicker(mode: model.liveTextMode, engine: model.engine.wrappedValue)
@@ -304,64 +304,33 @@ struct SettingsContent: View {
         }
     }
 
-    static func iconHint(dock: Bool, showInDock: Bool, showInMenuBar: Bool) -> String {
-        let enabled = dock ? showInDock : showInMenuBar
-        let otherEnabled = dock ? showInMenuBar : showInDock
-        let icon = dock ? "Dock" : "menu bar"
-        let other = dock ? "menu bar" : "Dock"
-        if !enabled {
-            return (otherEnabled ? "" : "Both icons are hidden. ") + "Turn on to show the \(icon) icon."
-        }
-        return otherEnabled
-            ? "Turn off to hide the \(icon) icon and use the \(other)."
-            : "Turn off to hide both icons. Use Spotlight to reopen pFlow."
-    }
-
     private var generalSection: some View {
         SettingsGroup(title: "General", padding: Theme.rowGap) {
-                VStack(spacing: 0) {
-                    SettingsToggleRow(
-                        title: "Launch at login",
-                        subtitle: "Open pFlow when you log in.",
-                        isOn: model.launchAtLogin
-                    )
-                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
-                    SettingsToggleRow(
-                        title: "Show in Dock",
-                        subtitle: SettingsContent.iconHint(dock: true, showInDock: model.showInDock.wrappedValue,
-                                                           showInMenuBar: model.showInMenuBar.wrappedValue),
-                        isOn: model.showInDock
-                    )
-                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
-                    SettingsToggleRow(
-                        title: "Show in menu bar",
-                        subtitle: SettingsContent.iconHint(dock: false, showInDock: model.showInDock.wrappedValue,
-                                                           showInMenuBar: model.showInMenuBar.wrappedValue),
-                        isOn: model.showInMenuBar
-                    )
-                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
-                    SettingsToggleRow(
-                        title: "Start and stop sounds",
-                        subtitle: "Hear a sound at the start and end of a recording.",
-                        isOn: model.sounds
-                    )
-                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
-                    SettingsToggleRow(
-                        title: "Copy dictation to clipboard",
-                        subtitle: "Off keeps copied screenshots and text. Your words still go into the current app.",
-                        isOn: model.copyDictation
-                    )
-                    Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
-                    SettingsToggleRow(
-                        title: "Clean up transcripts",
-                        subtitle: model.cleanupAvailable
-                            ? "Use your selected Apple Intelligence option to punctuate text, lay out lists, and apply spoken corrections."
-                            : "Turn on Apple Intelligence in System Settings to use this.",
-                        isOn: model.cleanup
-                    )
+            VStack(spacing: 0) {
+                SettingsToggleRow(setting: .login, isOn: model.launchAtLogin)
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsToggleRow(setting: .dock, isOn: model.showInDock)
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsToggleRow(setting: .menuBar, isOn: model.showInMenuBar)
+                if !model.showInDock.wrappedValue || !model.showInMenuBar.wrappedValue {
+                    Text("If both icons are hidden, use Spotlight to reopen pFlow.")
+                        .peshText(12).foregroundStyle(.secondary).padding(.horizontal, Theme.rowInset)
+                        .padding(.bottom, Theme.rowGap)
+                }
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsToggleRow(setting: .sounds, isOn: model.sounds)
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsToggleRow(setting: .clipboard, isOn: model.copyDictation)
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsToggleRow(setting: .cleanup, isOn: model.cleanup)
                     .disabled(!model.cleanupAvailable)
+                if !model.cleanupAvailable {
+                    Text("Turn on Apple Intelligence in System Settings to use this.")
+                        .peshText(12).foregroundStyle(.secondary).padding(.horizontal, Theme.rowInset)
+                        .padding(.bottom, Theme.rowGap)
                 }
             }
+        }
     }
 
     private var intelligenceSection: some View {
@@ -466,13 +435,7 @@ struct SettingsContent: View {
             SectionLabel("Troubleshooting")
             Card(padding: Theme.rowGap) {
                 VStack(spacing: 0) {
-                    SettingsToggleRow(
-                        title: "Troubleshooting log",
-                        subtitle: model.troubleshootingLog.wrappedValue
-                            ? "pFlow notes each step it takes, never your words. Turning it off deletes the log."
-                            : "Off. If pFlow misbehaves, turn it on: it notes each step it takes, never your words.",
-                        isOn: model.troubleshootingLog
-                    )
+                    SettingsToggleRow(setting: .log, isOn: model.troubleshootingLog)
                     if model.troubleshootingLog.wrappedValue {
                         Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
                         HStack(spacing: Theme.rowInset) {
@@ -555,24 +518,24 @@ struct SettingsLinkRow: View {
 }
 
 struct SettingsToggleRow: View {
-    let title: String
-    let subtitle: String
+    let setting: SwitchText
     @Binding var isOn: Bool
 
     var body: some View {
-        SettingsDetailRow(title: title, detail: subtitle) {
-            Toggle(title, isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(PeshSwitchStyle(title: title))
-                .accessibilityLabel(title)
+        SettingsDetailRow(title: setting.title, detail: setting.line) {
+            HStack(spacing: Theme.rowGap) {
+                Text(setting.state(isOn)).peshText(13, .medium).fixedSize().accessibilityHidden(true)
+                Toggle(setting.title, isOn: $isOn)
+                    .labelsHidden()
+                    .toggleStyle(PeshSwitchStyle(title: setting.title))
+                    .accessibilityLabel(setting.title)
+                    .accessibilityHint(setting.line)
+            }
         }
     }
 }
 
-/// The Live text choice, all three options in view as tiles, and a plain note
-/// on what the selected one does. Settings shows it once, in its own section.
-/// A segmented control cannot shrink below its labels and made the whole page
-/// wider than the window; tiles wrap their titles.
+/// Keep both choices visible even when the tiles wrap.
 struct LiveTextPicker: View {
     @Binding var mode: LiveTextMode
     let engine: TranscriptionEngine
@@ -584,7 +547,7 @@ struct LiveTextPicker: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 110 * Theme.textScale(typeSize)), spacing: 10)], spacing: 10) {
                 ForEach(LiveTextMode.allCases) { choice in
                     ChoiceTile(title: choice.title, selected: mode == choice) { mode = choice }
-                        .accessibilityLabel("Live text: \(choice.title)")
+                        .accessibilityLabel("\(SwitchText.live.title): \(choice.title)")
                 }
             }
             Text(note)

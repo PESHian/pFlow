@@ -11,9 +11,12 @@ struct TroubleshootingLogTests {
     @Test func offKeepsNothingAndOnKeepsTheLine() throws {
         let folder = scratch()
         defer { TroubleshootingLog.testing = nil; try? FileManager.default.removeItem(at: folder) }
-        TroubleshootingLog.testing = (false, folder)
+        let scratch = ScratchDefaults("log.switch")
+        scratch.defaults.set(false, forKey: TroubleshootingLog.defaultsKey)
+        TroubleshootingLog.testing = (AppStartupSettings(defaults: scratch.defaults).log, folder)
         ReasonLog.note("troubleshooting test: a line while the log is off")
-        TroubleshootingLog.testing = (true, folder)
+        scratch.defaults.set(true, forKey: TroubleshootingLog.defaultsKey)
+        TroubleshootingLog.testing = (AppStartupSettings(defaults: scratch.defaults).log, folder)
         ReasonLog.note("troubleshooting test: a line while the log is on")
         let lines = TroubleshootingLog.lines(in: folder)
         #expect(lines.contains { $0.hasSuffix("pFlow  troubleshooting test: a line while the log is on") })

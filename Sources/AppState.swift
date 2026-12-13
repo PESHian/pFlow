@@ -422,9 +422,12 @@ final class AppState {
         Task.detached(priority: .utility) { await DictationSession.prewarm(locale: requested) }
     }
 
+    static func dockPolicy(_ visible: Bool) -> NSApplication.ActivationPolicy {
+        visible ? .regular : .accessory
+    }
+
     private func applyDockVisibility() {
-        let policy: NSApplication.ActivationPolicy = dockIconOn ? .regular : .accessory
-        NSApp.setActivationPolicy(policy)
+        NSApp.setActivationPolicy(Self.dockPolicy(dockIconOn))
     }
 
     private func observeWindowClosesForDockVisibility() {
