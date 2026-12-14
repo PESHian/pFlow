@@ -60,6 +60,8 @@ internal static partial class Program
                     live.IsChecked = on; Drain();
                     Check("Live words save each change", new StateStore(root).Preferences.LiveTextMode == (on ? LiveTextModes.Show : LiveTextModes.Off));
                 }
+                var login = Descendants<CheckBox>(settings).Single(x => x.Content as string == "Open pFlow when I log in");
+                Check("login switch explains both choices", System.Windows.Automation.AutomationProperties.GetHelpText(login) == "On: pFlow opens automatically. Off: you open it yourself.");
                 var sound = Descendants<CheckBox>(settings).Single(x => x.Content as string == SoundPreference.Label);
                 Check("Copy dictation uses unified label", Descendants<CheckBox>(settings).Any(x => x.Content as string == "Keep my words on the clipboard after pasting"));
                 bool previous = store.Preferences.Sounds;

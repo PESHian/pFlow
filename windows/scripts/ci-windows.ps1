@@ -1,6 +1,7 @@
 param([Parameter(Mandatory=$true)][ValidateSet('arm64','x64','x86')][string]$Architecture)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+& "$PSScriptRoot\test-login.ps1"
 $root = Split-Path $PSScriptRoot -Parent
 $rid = "win-$Architecture"
 # These payloads are what the package is made from, so this is the release build (W6).

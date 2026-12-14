@@ -56,6 +56,11 @@ internal static class Uninstaller
                 if (!quiet) MessageBox.Show(why, Title, MessageBoxButton.OK, MessageBoxImage.Warning); else Console.Error.WriteLine(why);
                 return 1;
             }
+            Exception? failed = null;
+            if (keepData) try {
+                using var run = Registry.CurrentUser.OpenSubKey(RunKey);
+                LoginChoice.Remember(DataRoot, installRoot, run?.GetValue(Identity.RunValue) as string);
+            } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { failed = error; }
             bool textServiceRemoved = TextServiceRegistration.UnregisterElevated();
             foreach (string link in new[] { Path.Combine(Roaming, "Microsoft", "Windows", "Start Menu", "Programs", Identity.Shortcut), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), Identity.Shortcut) })
                 if (File.Exists(link)) File.Delete(link);
@@ -70,7 +75,6 @@ internal static class Uninstaller
                     try { folder.Delete(true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { later.Add(folder.FullName); }
                 }
             if (later.Count > 0) RemoveAfterExit(later);
-            Exception? failed = null;
             if (Directory.Exists(Programs))
                 foreach (var file in new DirectoryInfo(Programs).EnumerateFiles().Where(f => UninstallEntry.IsRollback(f.Name))) {
                     try { file.Delete(); }

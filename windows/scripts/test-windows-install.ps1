@@ -73,6 +73,9 @@ if ($Setup) {
             } finally { if(!$busy.HasExited){Stop-Process -Id $busy.Id -Force}; Start-Sleep 1; Remove-Item "$installed\engine\pFlow.exe" -Force }
             # A protected record must not strand the application after its shortcuts are gone.
             if ($ReadOnlyRollback) { (Get-Item "$programs\pFlow.rollback").IsReadOnly=$true }
+            $marker=Join-Path $dataDir 'login-on'
+            $owned=$savedRun -eq ('"'+$installed+'\pFlow.exe"')
+            if (!$savedRun) { New-Item -ItemType File $marker | Out-Null }
             $partial=Join-Path $fixture 'partial.txt'
             $u=Start-Process -FilePath "$installed\pFlow.exe" -ArgumentList '--uninstall','--quiet' -PassThru -NoNewWindow -RedirectStandardError $partial
             $null=$u.Handle
@@ -88,6 +91,8 @@ if ($Setup) {
             Check (!(Test-Path "$programs\$link") -and (Test-Path "$programs\decoy-target\keep.txt")) 'uninstall removed only the pFlow junction, not the folder it pointed at'
             Check ((Test-Path "$programs\pFlowNotes\keep.txt") -and (Test-Path "$programs\pFlow backup\keep.txt")) 'uninstall left sibling folders with similar names alone'
             Check (!(Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk")) 'uninstall removed the Start menu shortcut'
+            Check ($null -eq (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).'pFlow by Pesh') 'uninstall removed the login entry'
+            if (!$savedRun -or $owned) { Check ((Test-Path $marker) -eq $owned) 'uninstall remembered the current login choice' }
             Check (!(Test-Path $uninstKey)) 'uninstall removed the Installed apps row'
             Check (Test-Path "$dataDir\settings.json") 'quiet uninstall keeps settings and History'
         } finally {

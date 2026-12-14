@@ -56,7 +56,7 @@ internal static class Program
             window.Show(); window.Say("Unpacking pFlow…");
             Extract(me, zipStart, temp, window);
             window.Say("Installing pFlow for your account…");
-            RunInstall(temp, desktop);
+            bool loginFailed = RunInstall(temp, desktop);
             string installed = Path.Combine(AppIdentity.Release.InstallRoot(local)!, AppIdentity.Release.Executable);
             if (!File.Exists(installed)) throw new InvalidOperationException("The install finished without pFlow.exe in place.");
             window.Say("Setting up live words at the cursor…");
@@ -64,7 +64,10 @@ internal static class Program
             // The first start after Setup opens Settings, so the person sees pFlow is there and how it works.
             if (launch) Process.Start(new ProcessStartInfo(installed, "--settings") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(installed) });
             window.Hide();
-            if (!quiet) MessageBox.Show(launch ? "pFlow is installed and open. Look for its icon in the tray, near the clock." : "pFlow is installed.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            string done = launch ? "pFlow is installed and open. Look for its icon in the tray, near the clock." : "pFlow is installed.";
+            if (loginFailed) done += " pFlow couldn’t change when it opens. Check Startup apps in Windows Settings.";
+            if (!quiet) MessageBox.Show(done, Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else if (loginFailed) Console.Error.WriteLine(done);
             return 0;
         } catch (Exception error) {
             window.Hide();
@@ -219,7 +222,7 @@ internal static class Program
         }
     }
 
-    static void RunInstall(string root, bool desktop)
+    static bool RunInstall(string root, bool desktop)
     {
         string shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
         if (!File.Exists(shell)) throw new InvalidOperationException("Windows PowerShell is missing, so pFlow could not be installed.");
@@ -237,6 +240,7 @@ internal static class Program
             string reason = lines.FirstOrDefault(l => l.EndsWith('.') && !l.StartsWith('+') && !l.StartsWith("At ")) ?? string.Join("\n", lines.TakeLast(5));
             throw new InvalidOperationException(reason.Length > 0 ? reason : "The install script failed.");
         }
+        return output.Split('\n').Any(line => line.Trim() == "login-failed");
     }
 
     /// A read-only view of one part of a file, so ZipArchive sees the package as a whole ZIP.

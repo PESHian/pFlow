@@ -117,14 +117,18 @@ internal sealed partial class SettingsWindow : Window
     }
     void Save() { try { store.SavePreferences(); appearance(); ApplyTheme(); } catch (Exception error) { MessageBox.Show(error.Message, "Settings were not saved"); } }
     void ApplyTheme() => PeshTheme.Apply(this, store.Preferences);
-    void Check(StackPanel panel, string label, string explanation, bool value, Action<bool> change)
+    CheckBox Check(StackPanel panel, string label, string explanation, bool value, Action<bool>? change = null)
     {
         var check = new CheckBox { Content = label, IsChecked = value, Margin = new Thickness(0, 1, 0, 1) };
         System.Windows.Automation.AutomationProperties.SetName(check, label);
-        void Changed(object sender, RoutedEventArgs e) { change(check.IsChecked == true); Save(); }
-        check.Checked += Changed; check.Unchecked += Changed; panel.Children.Add(check);
+        if (change != null) {
+            void Changed(object sender, RoutedEventArgs e) { change(check.IsChecked == true); Save(); }
+            check.Checked += Changed; check.Unchecked += Changed;
+        }
+        panel.Children.Add(check);
         var line = Muted(explanation); line.Margin = new Thickness(1, 0, 1, 10); panel.Children.Add(line);
         System.Windows.Automation.AutomationProperties.SetHelpText(check, explanation);
+        return check;
     }
     UIElement General()
     {
@@ -317,9 +321,7 @@ internal sealed partial class SettingsWindow : Window
         p.Children.Add(processingTime);
         p.Children.Add(Text($"Microphone devices: {WaveRecorder.waveInGetNumDevs()}. Windows microphone access must allow desktop apps."));
         p = Section(root, "General");
-        using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-            Check(p, "Open pFlow when I sign in", "On: pFlow opens automatically. Off: you open it yourself.",
-                run?.GetValue(ThisCopy.Identity.RunValue) != null, SetStartup);
+        LoginSwitch(p);
         p = Section(root, "Updates"); p.Children.Add(Text("pFlow " + UpdateWindow.CurrentVersion + " · " + whisper.EngineDescription));
         p.Children.Add(Button("Check for updates", () => this.checkUpdates?.Invoke()));
         p.Children.Add(Text("Checks GitHub only when you ask. Settings and History are kept during updates."));
@@ -349,10 +351,43 @@ internal sealed partial class SettingsWindow : Window
     }
     /// A secondary line: smaller, in the muted ink.
     static TextBlock Muted(string value) { var line = Text(value); line.FontSize = 12; line.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); return line; }
-    void SetStartup(bool enabled)
+    void LoginSwitch(StackPanel panel)
     {
-        using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-        if (enabled) key.SetValue(ThisCopy.Identity.RunValue, "\"" + Environment.ProcessPath + "\""); else key.DeleteValue(ThisCopy.Identity.RunValue, false);
+        const string runKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string failure = "pFlow couldn’t change when it opens. Check Startup apps in Windows Settings.";
+        var name = ThisCopy.Identity.RunValue;
+        var box = Check(panel, "Open pFlow when I log in", "On: pFlow opens automatically. Off: you open it yourself.", false);
+        void Read()
+        {
+            try {
+                using var run = Registry.CurrentUser.OpenSubKey(runKey);
+                bool on = run?.GetValue(name) != null;
+                bool disabled = on && new[] { "Run", "Run32" }.Any(folder => {
+                    using var approval = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\" + folder);
+                    return LoginChoice.Disabled(approval?.GetValue(name));
+                });
+                box.IsChecked = on && !disabled;
+                if (disabled) {
+                    box.IsEnabled = false;
+                    panel.Children.Add(Muted("Windows has turned this off. You can turn it on in Startup apps."));
+                }
+            } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
+                box.IsEnabled = false;
+                panel.Children.Add(Muted(failure));
+            }
+        }
+        Read();
+        box.Click += (_, _) => {
+            try {
+                using var key = Registry.CurrentUser.CreateSubKey(runKey);
+                if (box.IsChecked == true) key.SetValue(name, "\"" + Environment.ProcessPath + "\"");
+                else key.DeleteValue(name, false);
+            } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
+                box.IsChecked = box.IsChecked != true;
+                MessageBox.Show(failure, "pFlow");
+            }
+            Read();
+        };
     }
     string? Blocked() => busy() ? "Finish or cancel dictation first." : null;
     UIElement Dictionary()

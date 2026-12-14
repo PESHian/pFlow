@@ -13,6 +13,19 @@ await TakePowerChecks.Run();
 await PFlow.Windows.Program.CheckQuit();
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());
 try {
+    string data = Path.Combine(root, "login");
+    string marker = Path.Combine(data, "login-on");
+    LoginChoice.Remember(data, root, null);
+    if (!Directory.Exists(data) || File.Exists(marker)) throw new Exception("keep Off without a profile");
+    LoginChoice.Remember(data, root, "\"" + Path.Combine(root, "pFlow.exe") + "\"");
+    if (!File.Exists(marker)) throw new Exception("keep On after uninstall");
+    LoginChoice.Remember(data, root, null);
+    if (File.Exists(marker)) throw new Exception("clear stale On");
+    LoginChoice.Remember(data, root, "other.exe");
+    if (File.Exists(marker)) throw new Exception("do not claim another program");
+    if (!LoginChoice.Disabled(new byte[] { 3 }) || !LoginChoice.Disabled(new byte[] { 7 }) ||
+        LoginChoice.Disabled(new byte[] { 2 }) || LoginChoice.Disabled(null)) throw new Exception("Windows startup override");
+    Console.WriteLine("Login choices passed");
     PreviousChecks.Run(Path.Combine(root, "retention"));
     if (args.Contains("--retention-only")) return;
     if (args.Contains("--delivery-only")) { await DeliveryChecks.Run(root); await LiveCursorPipelineChecks.Run(root); return; }

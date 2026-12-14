@@ -9,6 +9,30 @@ if (!(Test-Path "$Source\pFlow.exe") -or !(Test-Path "$Source\engine\whisper-cli
 $swap = Enter-PFlowLock Swap
 if (!$swap) { throw 'pFlow is already being installed. Wait for it to finish, then try again.' }
 try {
+function Test-PFlowLogin {
+    if (!$SharedModelDirectory -or $env:LOCALAPPDATA -ne [Environment]::GetFolderPath('LocalApplicationData')) { return $false }
+    $desktop=[Environment]::GetFolderPath('Desktop')
+    if (!$desktop -or !$env:APPDATA) { return $false }
+    foreach ($path in $destination,"$cv\Uninstall\pFlow by Pesh","$desktop\pFlow by Pesh.lnk","$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk") {
+        if (Test-Path -LiteralPath $path) { return $false }
+    }
+    # An interrupted swap can leave the program folder missing.
+    $parent=Split-Path $destination
+    if ((Test-Path -LiteralPath $parent) -and (Get-ChildItem -LiteralPath $parent -Filter 'pFlow.*' -Force)) { return $false }
+    $data=Join-Path $env:LOCALAPPDATA 'pFlow'
+    $restore=Test-Path -LiteralPath "$data\login-on" -PathType Leaf
+    if (!$restore -and (Test-Path -LiteralPath $data)) { return $false }
+    if ((Test-Path -LiteralPath $runKey) -and $null -ne (Get-ItemProperty -LiteralPath $runKey).'pFlow by Pesh') { return $false }
+    foreach ($key in "$cv\Explorer\StartupApproved\Run","$cv\Explorer\StartupApproved\Run32") {
+        if (!(Test-Path -LiteralPath $key)) { continue }
+        $state=(Get-ItemProperty -LiteralPath $key).'pFlow by Pesh'
+        if ($null -ne $state -and !($restore -and $state -is [byte[]] -and $state[0] -in 2,6)) { return $false }
+    }
+    return $true
+}
+$cv="HKCU:\Software\Microsoft\Windows\CurrentVersion"
+$runKey="$cv\Run"
+try { $enableLogin=Test-PFlowLogin } catch { $enableLogin=$false; Write-Output 'login-failed' }
 $staging = "$destination.new-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force (Split-Path $destination -Parent) | Out-Null
 New-Item -ItemType Directory -Path $staging | Out-Null
@@ -75,4 +99,10 @@ public static class PFlowShellIconRefresh { [DllImport("shell32.dll")] public st
 '@
 }
 [PFlowShellIconRefresh]::SHChangeNotify(0x08000000,0,[IntPtr]::Zero,[IntPtr]::Zero)
+if ($enableLogin) {
+    try {
+        if (!(Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -ItemType Directory | Out-Null }
+        New-ItemProperty -LiteralPath $runKey -Name 'pFlow by Pesh' -PropertyType String -Value ('"' + $destination + '\pFlow.exe"') | Out-Null
+    } catch { Write-Output 'login-failed' }
+}
 } finally { $swap.ReleaseMutex(); $swap.Dispose() }
