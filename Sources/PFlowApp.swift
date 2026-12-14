@@ -150,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Quitting during a put-back wait: restore the person's saved clipboard immediately if still owned.
     func applicationWillTerminate(_ notification: Notification) {
-        AppState.shared.endLiveCursorOnTerminate()
+        AppState.shared.coordinator?.prepareForTermination()
         AppState.shared.flushPendingClipboardRestore()
     }
 

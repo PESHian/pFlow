@@ -1,4 +1,5 @@
 import Testing
+import IOKit.pwr_mgt
 import Foundation
 @testable import PFlow
 
@@ -67,6 +68,7 @@ final class FakeInjector: TextInjecting {
     private var attempts: [(String, NSAttributedString?)] = []
     var delivered: [String] { attempts.map { $0.0 } }
     var receivedFormatting: [NSAttributedString?] { attempts.map { $0.1 } }
+    var onDeliver: (() -> Void)?
     var outcome = InjectionOutcome.pasted
     var targetApplicationName: String? = "TextEdit", targetApplicationBundleID: String? = "com.apple.TextEdit"
     private(set) var targetCaptures: Int = 0
@@ -75,10 +77,12 @@ final class FakeInjector: TextInjecting {
         targetCaptures += 1
     }
     func deliver(_ text: String, formatted: NSAttributedString?) async -> InjectionOutcome {
+        onDeliver?()
         attempts.append((text, formatted))
         return outcome
     }
     func deliver(_ text: String) async -> InjectionOutcome {
+        onDeliver?()
         attempts.append((text, nil))
         return outcome
     }
@@ -215,6 +219,46 @@ func makeCoordinator(
 
 @MainActor
 struct RecordingCoordinatorTests {
+    enum End: CaseIterable { case paste, card, cancel, short, startFailure, engineFailure, empty, quit }
+
+    @Test(arguments: End.allCases)
+    func displayAwakeOnlyDuringTake(_ end: End) async throws {
+        let session = FakeSession(), injector = FakeInjector()
+        let coordinator = makeCoordinator(session: session, injector: injector)
+        #expect(coordinator.displayAssertion == nil)
+        if end == .startFailure { session.startError = FakeSession.Failure.start }
+        if end == .engineFailure { session.stopError = FakeSession.Failure.stop }
+        if end == .empty { session.textToReturn = "" }
+        if end == .card {
+            injector.outcome = .refused(Delivery.decide(DeliveryFacts(keyDownApp: 1, frontApp: 2)))
+        }
+        coordinator.begin()
+        let id = try #require(coordinator.displayAssertion?.id)
+        #expect(IOPMAssertionCopyProperties(id) != nil)
+        coordinator.begin()
+        #expect(coordinator.displayAssertion?.id == id)
+        session.onStop = { #expect(IOPMAssertionCopyProperties(id) != nil) }
+        injector.onDeliver = { #expect(IOPMAssertionCopyProperties(id) != nil) }
+        switch end {
+        case .cancel: await coordinator.cancel()
+        case .short: await coordinator.discardTooShort()
+        case .quit: coordinator.prepareForTermination()
+        case .startFailure:
+            for _ in 0..<100 where coordinator.state != .idle { await Task.yield() }
+        default: await coordinator.finish()
+        }
+        #expect(coordinator.displayAssertion == nil)
+        #expect(IOPMAssertionCopyProperties(id) == nil)
+        if end == .paste {
+            await coordinator.toggle()
+            let next = try #require(coordinator.displayAssertion?.id)
+            session.onStop = { #expect(IOPMAssertionCopyProperties(next) != nil) }
+            #expect(IOPMAssertionCopyProperties(next) != nil)
+            await coordinator.cancel()
+            #expect(IOPMAssertionCopyProperties(next) == nil)
+        }
+    }
+
     @Test func finishedParakeetTakePreservesOrdinaryWordsAndSkipsMeaningModel() async {
         for engine in [TranscriptionEngine.parakeet, .apple] {
             let session = FakeSession()

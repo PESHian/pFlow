@@ -1,5 +1,21 @@
 import Foundation
 import Observation
+import IOKit.pwr_mgt
+
+final class TakeDisplayAssertion {
+    let id: IOPMAssertionID
+
+    init?() {
+        var id: IOPMAssertionID = 0
+        guard IOPMAssertionCreateWithDescription(
+            kIOPMAssertPreventUserIdleDisplaySleep as CFString, "pFlow dictation" as CFString,
+            nil, nil, nil, 2 * 60 * 60, kIOPMAssertionTimeoutActionRelease as CFString, &id
+        ) == kIOReturnSuccess else { return nil }
+        self.id = id
+    }
+
+    deinit { IOPMAssertionRelease(id) }
+}
 
 @MainActor
 @Observable
@@ -8,7 +24,19 @@ final class RecordingCoordinator {
         case idle, recording, transcribing, inserting
     }
 
-    private(set) var state: State = .idle
+    @ObservationIgnored private(set) var displayAssertion: TakeDisplayAssertion?
+    private(set) var state: State = .idle {
+        didSet {
+            if state == .recording { displayAssertion = TakeDisplayAssertion() }
+            if state == .idle { displayAssertion = nil }
+        }
+    }
+
+    func prepareForTermination() {
+        displayAssertion = nil
+        liveCursor.endTake(clearMarked: true)
+    }
+
     var updateInProgress = false
     /// When this take began, for a report section filled with today's date.
     private(set) var takeStartedAt: Date?

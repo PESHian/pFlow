@@ -367,10 +367,6 @@ final class AppState {
         if inputMethodEnabled { InputMethodInstall.launch() }
     }
 
-    func endLiveCursorOnTerminate() {
-        InputMethodLink.shared.endTake(clearMarked: true)
-    }
-
     func refreshTemplateAvailability() {
         _ = TemplateAvailability.clearUnavailableSaved(store: templates, model: textModelAvailability)
     }
