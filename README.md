@@ -4,7 +4,7 @@ pFlow is a free, open-source dictation app for macOS. Hold Right Command and tal
 
 It runs on your Mac. No account, no subscription, no word limit.
 
-**[Download pFlow for Mac 0.3.25](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.11.30.1/pFlow-Mac-0.3.25.dmg)** · Apple Silicon · macOS 27 or later · [All releases](https://github.com/PESHian/pFlow/releases)
+**[Download pFlow for Mac 2026.3.28](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.12.13.1/pFlow-Mac-2026.3.28.dmg)** · Apple Silicon · macOS 27 or later · [All releases](https://github.com/PESHian/pFlow/releases)
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/PESHian/pFlow/main/docs/images/demo-dark.gif"><img src="docs/images/demo.gif" alt="pFlow shows words in a Chrome message box while you talk, then puts in the finished text when you let go"></picture>
 
@@ -27,7 +27,7 @@ Paid dictation apps charge for this. Wispr Flow Pro is $15 a month, or $12 a mon
 
 ## Install on a Mac
 
-1. Download [pFlow-Mac-0.3.25.dmg](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.11.30.1/pFlow-Mac-0.3.25.dmg). You can check it against the `.sha256` file on the release page.
+1. Download [pFlow-Mac-2026.3.28.dmg](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.12.13.1/pFlow-Mac-2026.3.28.dmg). You can check it against the `.sha256` file on the release page.
 2. Open the disk image and drag **pFlow by Pesh** into Applications.
 3. Open pFlow. This build is signed with Developer ID and notarized by Apple.
 4. pFlow's setup page opens. Allow **Microphone** and **Speech Recognition**, and press **Grant** next to **Accessibility**.
