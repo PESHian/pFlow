@@ -181,7 +181,9 @@ internal static partial class Program
             ShowWindow(handle, 7); Drain();
             Check("the card can be minimized from outside", IsIconic(handle));
             preview.Reveal(anchorHandle); Drain();
-            Check("W10 revealed, a minimized card shows again without taking focus", !IsIconic(handle) && preview.IsVisible && !preview.IsActive);
+            Check("W10 revealed card is restored", !IsIconic(handle));
+            Check("W10 restored card is visible", preview.IsVisible);
+            // A private desktop has no foreground editor. W1 checks focus and delivery in Notepad.
             preview.Conceal(); Drain();
             Check("W10 hidden while words go into the app, the card keeps its words and note", !preview.IsVisible && preview.Shown.EndsWith("tonight") && preview.Note == "Can't type here live. Words go in when you stop");
             preview.Reveal(anchorHandle); Drain();

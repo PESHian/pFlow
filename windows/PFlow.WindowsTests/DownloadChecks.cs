@@ -20,7 +20,7 @@ internal static partial class Program
         const long text = 1107409472, speech = 487601967;
         Check("before: one Download button with the size, nothing else", DownloadControl.Describe(DownloadState.Ready, text, 0, null) == new DownloadControl.Look("Download (1.1 GB)", false, false, ""));
         Check("during: the bar, the plain line and one Cancel; no Download button", DownloadControl.Describe(DownloadState.Downloading, text, 120_000_000, null) == new DownloadControl.Look(null, true, true, "Downloading… 120 MB of 1.1 GB"));
-        Check("after: Downloaded with the size and nothing to press", DownloadControl.Describe(DownloadState.Installed, speech, 0, null) == new DownloadControl.Look(null, false, false, "Downloaded · 488 MB"));
+        Check("after: Downloaded with the size and nothing to press", DownloadControl.Describe(DownloadState.Installed, speech, 0, null) == new DownloadControl.Look(null, false, false, "Downloaded · 488 MB · works offline"));
         Check("failed: the plain reason and the Download button again", DownloadControl.Describe(DownloadState.Failed, text, 0, "The server said no.") == new DownloadControl.Look("Download (1.1 GB)", false, false, "The server said no."));
         Check("sizes read as the buttons always have", FileSize.Describe(2497280256) == "2.5 GB" && FileSize.Describe(speech) == "488 MB" && FileSize.Describe(0) == "0 MB");
 
@@ -46,8 +46,8 @@ internal static partial class Program
             Press("Download (1.1 GB)"); pending!.SetException(new IOException("The server said no.")); Drain();
             Check("a failed download shows its plain line and the Download button", Buttons().SequenceEqual(["Download (1.1 GB)"]) && !Bar() && Line() == "The server said no." && control.State == DownloadState.Failed);
             Press("Download (1.1 GB)"); installed = true; pending!.SetResult(); Drain();
-            Check("after: Downloaded · 1.1 GB and no buttons", Buttons().Count == 0 && !Bar() && Line() == "Downloaded · 1.1 GB" && control.State == DownloadState.Installed);
-            Check("a progress report after the download ended changes nothing", Run(() => report!.Report(.5)) && Line() == "Downloaded · 1.1 GB");
+            Check("after: Downloaded · 1.1 GB and no buttons", Buttons().Count == 0 && !Bar() && Line() == "Downloaded · 1.1 GB · works offline" && control.State == DownloadState.Installed);
+            Check("a progress report after the download ended changes nothing", Run(() => report!.Report(.5)) && Line() == "Downloaded · 1.1 GB · works offline");
         } finally { window.Close(); }
 
         // Inside Settings: each control, with its bar, sits in the card of its own section.
@@ -56,7 +56,7 @@ internal static partial class Program
             try {
                 var store = new StateStore(root); store.Preferences.Theme = theme;
                 using var hook = new KeyboardHook(_ => { }) { Enabled = false };
-                var settings = new SettingsWindow(store, new Whisper(root), new LocalTextModel(root), hook, () => { }, () => false) { ShowActivated = false, Width = width, Height = 640 };
+                var settings = new SettingsWindow(store, new Whisper(root, root), new LocalTextModel(root), hook, () => { }, () => false) { ShowActivated = false, Width = width, Height = 640 };
                 try {
                     settings.Show(); settings.UpdateLayout(); Drain();
                     string tag = $"{theme} {width:F0}: ";
@@ -64,11 +64,11 @@ internal static partial class Program
                     var textControl = controls.Single(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Text model download");
                     var language = Descendants<ComboBox>(settings).Single(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Speech language");
                     var textCard = CardAround(textControl); var speechCard = CardAround(language);
-                    Check(tag + "the text model control is in the Report templates card with its bar under its button; Speech recognition names Whisper small and has no download",
-                        textCard != speechCard && !Descendants<CheckBox>(textCard).Any(c => c.IsVisible) && Descendants<TextBlock>(speechCard).Any(t => t.IsVisible && t.Text == SpeechModels.SettingsLine)
-                        && Descendants<ProgressBar>(textControl).Count() == 1 && !Descendants<DownloadControl>(speechCard).Any() && controls.Count == 1 && !Descendants<ProgressBar>(textCard).Except(Descendants<ProgressBar>(textControl)).Any());
-                    Check(tag + "before any download Settings shows one Download button, the text model's, and no Cancel", Descendants<Button>(textCard).Count(b => b.IsVisible && b.Content is string s && s.StartsWith("Download")) == 1
-                        && Descendants<Button>(settings).Count(b => b.IsVisible && b.Content is string s && s.StartsWith("Download")) == 1 && !Descendants<Button>(settings).Any(b => b.IsVisible && b.Content as string == "Cancel")
+                    Check(tag + "the text model control is in the Report templates card with its bar under its button; Speech recognition has its own Parakeet download",
+                        textCard != speechCard && !Descendants<CheckBox>(textCard).Any(c => c.IsVisible) && Descendants<TextBlock>(speechCard).Any(t => t.IsVisible && t.Text == "Speech listener")
+                        && Descendants<ProgressBar>(textControl).Count() == 1 && Descendants<DownloadControl>(speechCard).Single() == controls.Single(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Parakeet download") && controls.Count == 2 && !Descendants<ProgressBar>(textCard).Except(Descendants<ProgressBar>(textControl)).Any());
+                    Check(tag + "before either download Settings shows both Download buttons and no Cancel", Descendants<Button>(textCard).Count(b => b.IsVisible && b.Content is string s && s.StartsWith("Download")) == 1
+                        && Descendants<Button>(settings).Count(b => b.IsVisible && b.Content is string s && s.StartsWith("Download")) == 2 && !Descendants<Button>(settings).Any(b => b.IsVisible && b.Content as string == "Cancel")
                         && !Descendants<Button>(settings).Any(b => b.IsVisible && b.Content as string == "Cancel download"));
                     Check(tag + "the Settings line says no model is in use yet and the button carries the model's size", Descendants<TextBlock>(textCard).Any(t => t.IsVisible && t.Text == "Local AI is unavailable until its model is installed. Plain dictation still works.")
                         && Descendants<Button>(textCard).Any(b => b.IsVisible && b.Content as string == $"Download ({FileSize.Describe(LocalTextModel.Current.Size)})"));
@@ -128,13 +128,12 @@ internal static partial class Program
             try {
                 var model = new LocalTextModel(root) { Supported = false };
                 using var hook = new KeyboardHook(_ => { }) { Enabled = false };
-                var settings = new SettingsWindow(new StateStore(root), new Whisper(root), model, hook, () => { }, () => false) { ShowActivated = false };
+                var settings = new SettingsWindow(new StateStore(root), new Whisper(root, root), model, hook, () => { }, () => false) { ShowActivated = false };
                 settings.Show(); settings.UpdateLayout(); Drain();
-                // No text model control, and no other download either (the speech model is included).
-                bool noControl = !Descendants<DownloadControl>(settings).Any(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Text model download") && !Descendants<DownloadControl>(settings).Any();
+                bool noControl = !Descendants<DownloadControl>(settings).Any(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Text model download");
                 bool reason = Descendants<TextBlock>(settings).Any(t => t.Text == LocalTextModel.UnsupportedReason);
                 settings.Close(); Drain();
-                Check("with the local model unsupported Settings shows the reason, no download at all, and closes without an error", noControl && reason && !settings.IsVisible && !model.FilesPresent);
+                Check("with the local model unsupported Settings shows the reason, no text model download, and closes without an error", noControl && reason && !settings.IsVisible && !model.FilesPresent);
             } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
         }
 

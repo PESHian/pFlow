@@ -10,7 +10,6 @@ internal static partial class Program
     /// Whisper small is the one speech model (0.1.26). At start pFlow deletes the two downloads 0.1.25
     /// offered (large-v3-turbo q8_0, medium q5_0) and their unfinished downloads from its own folder:
     /// only those exact names, nothing else in the folder, the log naming files and never a path.
-    /// Settings names the model and offers nothing to choose or download for speech.
     /// PFLOW_SHOTS writes speech-{theme}-{width}.png and templates-{theme}-{width}.png to look at.
     static void NativeSpeechModels()
     {
@@ -57,7 +56,6 @@ internal static partial class Program
             File.Delete(Path.Combine(root, turbo));
         } finally { InsertionLog.Written -= Logged; Directory.Delete(root, true); }
 
-        // Settings: the speech card names the one model; no tiles, no rows, no speech download, in both themes at both widths.
         string states = Path.Combine(Path.GetTempPath(), "pflow-speech-settings-fictional-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(states);
         try {
             string? shots = Environment.GetEnvironmentVariable("PFLOW_SHOTS");
@@ -74,9 +72,13 @@ internal static partial class Program
                         texts.Contains("TROUBLESHOOTING") && texts.Contains(TroubleshootingSave.Note)
                         && Descendants<CheckBox>(settings).Count(c => c.Content as string == TroubleshootingSave.Title && c.IsChecked == false) == 1
                         && !Descendants<Button>(settings).Any(b => b.Content as string == TroubleshootingSave.ButtonLabel && b.IsVisible) && !texts.Contains("Save a diagnostic report"));
-                    Check(tag + "Settings says \"Speech model: Whisper small (included)\" and shows nothing to choose or download for speech",
-                        texts.Contains(SpeechModels.SettingsLine) && !Descendants<RadioButton>(settings).Any(r => r.GroupName == "SpeechModel")
-                        && !texts.Any(t => t.Contains("large-v3-turbo") || t.Contains("Whisper medium")) && Descendants<DownloadControl>(settings).Count() == 1);
+                    var listeners = Descendants<ComboBox>(settings).Single(c => c.SelectedValue as string == SpeechListeners.Resolve(store.Preferences.SpeechListener));
+                    Check(tag + "speech listener offers Whisper and Parakeet without the retired models",
+                        texts.Contains("Speech listener") && listeners.Items.Count == 2
+                        && listeners.Items.Cast<object>().Select(i => i.GetType().GetProperty("Id")!.GetValue(i))
+                            .SequenceEqual([SpeechListeners.Whisper, SpeechListeners.Parakeet])
+                        && !texts.Any(t => t.Contains("large-v3-turbo") || t.Contains("Whisper medium"))
+                        && Descendants<DownloadControl>(settings).Count(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Parakeet download") == (Environment.Is64BitProcess ? 1 : 0));
                     if (shots != null) {
                         Directory.CreateDirectory(shots);
                         var page = Descendants<ScrollViewer>(settings).First(x => x.Content is StackPanel);
