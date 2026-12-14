@@ -18,9 +18,10 @@ internal static partial class Program
             Console.WriteLine("PASS pinned Qwen and Parakeet downloads verified"); return 0;
         }
         var outputs = new Dictionary<string, object>();
-        foreach (string listener in new[] { SpeechListeners.Parakeet, SpeechListeners.Whisper }) {
+        foreach (string listener in new[] { SpeechListeners.Base, SpeechListeners.Parakeet, SpeechListeners.Whisper }) {
             await using var whisper = new Whisper(root, assets) { SelectedEngine = () => listener };
             string raw = await whisper.Transcribe(audio, "en", [], default);
+            if (listener == SpeechListeners.Base && (whisper.FinishedEngine != "Whisper Base" || Path.GetFileName(whisper.ModelPath) != LiveSpeechModel.FileName)) throw new Exception("Base did not finish");
             if (string.IsNullOrWhiteSpace(raw)) throw new Exception("Empty fictional recognition");
             if (listener == SpeechListeners.Parakeet && !whisper.FinishedEngine.StartsWith("Parakeet")) throw new Exception("Parakeet fell back in its own proof");
             string finished = USSpelling.Finish(raw, "en", []);

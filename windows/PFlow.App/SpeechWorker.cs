@@ -52,7 +52,7 @@ internal sealed class SpeechWorker : IDisposable, IFinalWorker
     /// (a chunk hashed, a frame from the worker), and only `StallLimit` without any progress ends it. A slow
     /// disk or a virus scanner reading the file makes a start slow, not stuck. `liveModel` (null when the
     /// file is not installed) is checked the same way; a damaged one is left out, never blocking dictation.
-    internal static async Task<SpeechWorker> Start(string executable, string model, string? liveModel, CancellationToken cancel)
+    internal static async Task<SpeechWorker> Start(string executable, string model, string? liveModel, CancellationToken cancel, SpeechModel pin)
     {
         if (FailNextStarts > 0) { FailNextStarts--; throw new SpeechWorkerLost(Stalled); }
         LiveModelRejected = false;
@@ -62,7 +62,7 @@ internal sealed class SpeechWorker : IDisposable, IFinalWorker
         using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancel); stall.CancelAfter(StallLimit);
         var token = stall.Token;
         try {
-            await Verify(lease, SpeechModels.Small.Bytes, SpeechModels.Small.Sha, "The Whisper model", "Install a complete pFlow package.", stall, token);
+            await Verify(lease, pin.Bytes, pin.Sha, "The Whisper model", "Install a complete pFlow package.", stall, token);
             if (liveModel != null) {
                 // The live model only speeds up live words: a damaged one is left out (Settings says so) and
                 // the finished text is never held up by it.

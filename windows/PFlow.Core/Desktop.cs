@@ -145,7 +145,7 @@ public static class UninstallEntry
     }
 
     public const string ConfirmQuestion = "Remove pFlow from this PC?";
-    public const string KeepDataQuestion = "Keep your settings and History? (Yes keeps them for a later install; No deletes them.)";
+    public const string KeepDataQuestion = "Keep your settings, History and downloaded listeners for a later install?\n\nYes keeps them on this PC. No deletes them.";
     public const string Done = "pFlow was removed.";
     /// A running copy that will not quit (it may be finishing a dictation or putting the clipboard back) is never ended by force.
     public const string CannotQuit = "pFlow is still busy, so nothing was removed. Quit pFlow from its tray icon, then run the uninstall again.";

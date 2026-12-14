@@ -75,15 +75,7 @@ internal static partial class Program
             Check("isolated window station", ObjectName(GetProcessWindowStation()) == args[2]);
             Check("isolated desktop", ObjectName(GetThreadDesktop(GetCurrentThreadId())) == "fixture");
             if (args.Contains("--notice-only")) {
-                var app = new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                bool? answered = null;
-                app.Startup += (_, _) => {
-                    var notice = new Window();
-                    app.Dispatcher.InvokeAsync(() => app.Shutdown());
-                    answered = app.ShowListenerNotice(notice);
-                };
-                app.Run();
-                Check("Shutdown without Quit leaves listener notice unanswered", answered == false);
+                NativeListenerOffer();
                 return 0;
             }
             if (args.Contains("--insertion-only")) { NativeInsertion(); NativeLiveTyping(); NativeReplaceEnd(); NativeRoundTwo(); Console.WriteLine($"{passed} native insertion/caret checks passed."); return 0; }

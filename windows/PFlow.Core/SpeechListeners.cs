@@ -2,10 +2,10 @@ namespace PFlow.Core;
 
 public static class SpeechListeners
 {
-    // New installs use Parakeet; saved choices and the Whisper fallback stay available.
+    public const string Base = "base";
     public const string Whisper = "whisper";
     public const string Parakeet = "parakeet";
-    public static string Resolve(string? value) => value == Parakeet ? Parakeet : Whisper;
+    public static string Resolve(string? value) => value is Base or Parakeet ? value : Whisper;
     public static async Task<string> WholeTake(string selected, Func<CancellationToken, Task<string?>>? pieces,
         Func<CancellationToken, Task<string>> recognize, CancellationToken cancel)
     {

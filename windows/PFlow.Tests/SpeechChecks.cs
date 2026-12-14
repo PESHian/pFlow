@@ -9,7 +9,7 @@ internal static class SpeechChecks
     public static void Run()
     {
         passed = 0;
-        foreach (var listener in new[] { SpeechListeners.Whisper, SpeechListeners.Parakeet }) {
+        foreach (var listener in new[] { SpeechListeners.Base, SpeechListeners.Whisper, SpeechListeners.Parakeet }) {
             bool piecesCalled = false, wholeCalled = false;
             var result = SpeechListeners.WholeTake(listener, _ => { piecesCalled = true; return Task.FromResult<string?>("Whisper live pieces"); },
                 _ => { wholeCalled = true; return Task.FromResult("Parakeet whole take"); }, default).GetAwaiter().GetResult();
@@ -18,11 +18,11 @@ internal static class SpeechChecks
                 : result == "Whisper live pieces" && piecesCalled && !wholeCalled);
         }
 
-        Check("fresh Windows settings use Parakeet", new Preferences().SpeechListener == SpeechListeners.Parakeet);
+        Check("shared preferences retain the Parakeet default before Windows startup", new Preferences().SpeechListener == SpeechListeners.Parakeet);
         string folder = Path.Combine(Path.GetTempPath(), "pflow-listener-tests-" + Guid.NewGuid());
         try {
             var store = new StateStore(folder);
-            foreach (string choice in new[] { SpeechListeners.Parakeet, SpeechListeners.Whisper }) {
+            foreach (string choice in new[] { SpeechListeners.Base, SpeechListeners.Parakeet, SpeechListeners.Whisper }) {
                 store.Preferences.SpeechListener = choice; store.SavePreferences();
                 Check("listener choice persists: " + choice, new StateStore(folder).Preferences.SpeechListener == choice);
             }

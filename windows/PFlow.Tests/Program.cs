@@ -44,6 +44,7 @@ if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); re
 if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
 Windows043Checks.Run();
 await ParakeetDownloadChecks.Run();
+await ListenerChecks.Run();
 QuietMicChecks.Run();
 UpdateChecks.Run();
 if (!args.Contains("--hotkeys-only")) await UpdateChecks.Network();

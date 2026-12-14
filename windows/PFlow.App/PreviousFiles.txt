@@ -764,3 +764,4 @@ text-engine/vcruntime140_threads.dll
 @2026.1.56
 @2026.1.57
 @2026.1.58
+@2026.1.59

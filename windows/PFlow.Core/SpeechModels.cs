@@ -3,8 +3,7 @@ namespace PFlow.Core;
 /// The speech model for the finished text: one pinned file from the whisper.cpp model repository.
 public sealed record SpeechModel(string Title, string FileName, string Sha, long Bytes);
 
-/// Whisper small is the one speech model; every package ships it. The live-words model
-/// (LiveSpeechModel, base-q5_1) is separate.
+/// Small is an optional finishing listener on Windows.
 public static class SpeechModels
 {
     public static readonly SpeechModel Small = new("Whisper small", "ggml-small.bin", "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b", 487601967);

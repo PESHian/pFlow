@@ -65,10 +65,13 @@ internal static partial class Program
                     var language = Descendants<ComboBox>(settings).Single(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Speech language");
                     var textCard = CardAround(textControl); var speechCard = CardAround(language);
                     Check(tag + "the text model control is in the Report templates card with its bar under its button; Speech recognition has its own Parakeet download",
-                        textCard != speechCard && !Descendants<CheckBox>(textCard).Any(c => c.IsVisible) && Descendants<TextBlock>(speechCard).Any(t => t.IsVisible && t.Text == "Speech listener")
-                        && Descendants<ProgressBar>(textControl).Count() == 1 && Descendants<DownloadControl>(speechCard).Single() == controls.Single(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Parakeet download") && controls.Count == 2 && !Descendants<ProgressBar>(textCard).Except(Descendants<ProgressBar>(textControl)).Any());
+                        textCard != speechCard && !Descendants<CheckBox>(textCard).Any(c => c.IsVisible) && Descendants<TextBlock>(speechCard).Any(t => t.IsVisible && t.Text == "Speech listeners")
+                        && Descendants<ProgressBar>(textControl).Count() == 1 && controls.Count == 1
+                        && Descendants<Button>(speechCard).Any(b => b.Content as string == "Download and use Whisper Small (488 MB)")
+                        && Descendants<Button>(speechCard).Any(b => b.Content as string == "Download and use Parakeet (671 MB)") == Environment.Is64BitProcess
+                        && !Descendants<ProgressBar>(textCard).Except(Descendants<ProgressBar>(textControl)).Any());
                     Check(tag + "before either download Settings shows both Download buttons and no Cancel", Descendants<Button>(textCard).Count(b => b.IsVisible && b.Content is string s && s.StartsWith("Download")) == 1
-                        && Descendants<Button>(settings).Count(b => b.IsVisible && b.Content is string s && s.StartsWith("Download")) == 2 && !Descendants<Button>(settings).Any(b => b.IsVisible && b.Content as string == "Cancel")
+                        && Descendants<Button>(settings).Count(b => b.IsVisible && b.Content is string s && s.StartsWith("Download")) == (Environment.Is64BitProcess ? 3 : 2) && !Descendants<Button>(settings).Any(b => b.IsVisible && b.Content as string == "Cancel")
                         && !Descendants<Button>(settings).Any(b => b.IsVisible && b.Content as string == "Cancel download"));
                     Check(tag + "the Settings line says no model is in use yet and the button carries the model's size", Descendants<TextBlock>(textCard).Any(t => t.IsVisible && t.Text == "Local AI is unavailable until its model is installed. Plain dictation still works.")
                         && Descendants<Button>(textCard).Any(b => b.IsVisible && b.Content as string == $"Download ({FileSize.Describe(LocalTextModel.Current.Size)})"));

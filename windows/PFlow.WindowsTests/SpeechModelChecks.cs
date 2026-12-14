@@ -7,7 +7,32 @@ using System.Windows.Media;
 
 internal static partial class Program
 {
-    /// Whisper small is the one speech model (0.1.26). At start pFlow deletes the two downloads 0.1.25
+    static void NativeListenerOffer()
+    {
+        var app = new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        string root = Path.Combine(Path.GetTempPath(), "pflow-offer-" + Guid.NewGuid());
+        try {
+            var model = new LocalTextModel(root, root);
+            var store = PFlow.Windows.Program.LoadStartupStore(root, model);
+            var whisper = new Whisper(root, root);
+            var session = new ListenerSession(store, whisper, () => false, _ => { }) { Offer = true };
+            using var hook = new KeyboardHook(_ => { }) { Enabled = false };
+            var settings = new SettingsWindow(store, whisper, model, hook, () => { }, () => false, session: session);
+            app.Startup += (_, _) => {
+                settings.Show(); settings.UpdateLayout();
+                Check("first offer lives in Settings without a modal", app.Windows.Count == 1 &&
+                    Descendants<TextBlock>(settings).Any(t => t.Text == "You can start dictating now."));
+                Check("no automatic listener download or default button", session.Pending == null &&
+                    Descendants<Button>(settings).All(b => !b.IsDefault || b.Content is not string text || !text.StartsWith("Download")));
+                app.Dispatcher.InvokeAsync(() => app.Shutdown());
+            };
+            app.Run();
+            Check("shutdown during the offer leaves Base and no listener download", !settings.IsVisible &&
+                new StateStore(root).Preferences.SpeechListener == SpeechListeners.Base && !Directory.Exists(Path.Combine(root,"Listeners")));
+        } finally { Directory.Delete(root,true); }
+    }
+
+    /// At start pFlow deletes the two downloads 0.1.25
     /// offered (large-v3-turbo q8_0, medium q5_0) and their unfinished downloads from its own folder:
     /// only those exact names, nothing else in the folder, the log naming files and never a path.
     /// PFLOW_SHOTS writes speech-{theme}-{width}.png and templates-{theme}-{width}.png to look at.
@@ -72,13 +97,10 @@ internal static partial class Program
                         texts.Contains("TROUBLESHOOTING") && texts.Contains(TroubleshootingSave.Note)
                         && Descendants<CheckBox>(settings).Count(c => c.Content as string == TroubleshootingSave.Title && c.IsChecked == false) == 1
                         && !Descendants<Button>(settings).Any(b => b.Content as string == TroubleshootingSave.ButtonLabel && b.IsVisible) && !texts.Contains("Save a diagnostic report"));
-                    var listeners = Descendants<ComboBox>(settings).Single(c => c.SelectedValue as string == SpeechListeners.Resolve(store.Preferences.SpeechListener));
-                    Check(tag + "speech listener offers Whisper and Parakeet without the retired models",
-                        texts.Contains("Speech listener") && listeners.Items.Count == 2
-                        && listeners.Items.Cast<object>().Select(i => i.GetType().GetProperty("Id")!.GetValue(i))
-                            .SequenceEqual([SpeechListeners.Whisper, SpeechListeners.Parakeet])
-                        && !texts.Any(t => t.Contains("large-v3-turbo") || t.Contains("Whisper medium"))
-                        && Descendants<DownloadControl>(settings).Count(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Parakeet download") == (Environment.Is64BitProcess ? 1 : 0));
+                    Check(tag + "one nonmodal list with all three listeners and no retired models",
+                        texts.Count(t => t == "Speech listeners") == 1 && texts.Contains("Whisper Base · 60 MB") &&
+                        texts.Contains("Whisper Small · 488 MB") && texts.Contains("Parakeet · 671 MB")
+                        && !texts.Any(t => t.Contains("large-v3-turbo") || t.Contains("Whisper medium")));
                     if (shots != null) {
                         Directory.CreateDirectory(shots);
                         var page = Descendants<ScrollViewer>(settings).First(x => x.Content is StackPanel);

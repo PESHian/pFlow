@@ -30,7 +30,7 @@ internal sealed partial class DictationPipeline
             catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new RecognitionFailure("Transcription took too long. Try a shorter recording.", null); }
             catch (Exception error) when (error is not OperationCanceledException) { throw new RecognitionFailure(error.Message, error); }
         }
-        string engine = listener == SpeechListeners.Parakeet ? whisper.FinishedEngine : "Whisper small";
+        string engine = listener == SpeechListeners.Parakeet ? whisper.FinishedEngine : listener == SpeechListeners.Base ? "Whisper Base" : "Whisper small";
         InsertionLog.Record(engine.StartsWith("Parakeet", StringComparison.Ordinal) ? "take listener: parakeet" : "take listener: whisper");
         return await Shape(raw, folder, state, cancel, engine.StartsWith("Parakeet", StringComparison.Ordinal));
     }

@@ -66,7 +66,12 @@ internal static class Uninstaller
                 if (File.Exists(link)) File.Delete(link);
             using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true)) run?.DeleteValue(Identity.RunValue, false);
             Registry.CurrentUser.DeleteSubKeyTree(UninstallEntry.KeyPath, false);
-            if (!keepData && Directory.Exists(DataRoot)) Directory.Delete(DataRoot, true);
+            bool listenersLeft = false;
+            if (!keepData && Directory.Exists(DataRoot)) {
+                try { ListenerStore.RemoveForUninstall(DataRoot); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { listenersLeft = true; }
+                if (!listenersLeft) Directory.Delete(DataRoot, true);
+            }
             // Folders this process is not running from go now; the install folder (holding this exe) goes a moment after exit.
             var later = new List<string>();
             if (Directory.Exists(Programs))
@@ -80,6 +85,10 @@ internal static class Uninstaller
                     try { file.Delete(); }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { failed = error; }
                 }
+            if (listenersLeft) {
+                MessageBox.Show($"pFlow couldn’t remove all the listener files. The remaining files are in {Path.Combine(DataRoot, "Listeners")}.", Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                return 1;
+            }
             if (failed != null) throw failed;
             const string stayedNote = "To finish removing pFlow, uninstall “pFlow Live Words” in Windows Settings > Apps > Installed apps.";
             string done = textServiceRemoved ? UninstallEntry.Done : stayedNote;

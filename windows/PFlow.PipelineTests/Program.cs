@@ -13,6 +13,7 @@ await TakePowerChecks.Run();
 await PFlow.Windows.Program.CheckQuit();
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());
 try {
+    await ListenerSession.CheckChoices(root);
     string data = Path.Combine(root, "login");
     string marker = Path.Combine(data, "login-on");
     LoginChoice.Remember(data, root, null);
@@ -105,7 +106,16 @@ namespace PFlow.Windows {
     internal sealed class Whisper {
         internal string FinishedEngine { get; set; } = "";
         internal int Calls;
-        internal string SelectedEngine() => SpeechListeners.Parakeet;
+        internal Func<string> SelectedEngine { get; init; } = () => SpeechListeners.Parakeet;
+        internal Whisper(string? root = null) { }
+        internal bool BaseOnly { get; init; }
+        internal string? SmallDirectory { get; init; }
+        internal string? ParakeetDirectory { get; init; }
+        internal static bool FailLoad;
+        internal bool Disposed;
+        internal Task LoadChoice(CancellationToken token) => FailLoad ? Task.FromException(new IOException()) : Task.CompletedTask;
+        internal void Abort() { }
+        internal ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; }
         internal Task<string> Transcribe(string audio, string language, IEnumerable<string> terms, CancellationToken cancel) {
             Calls++; return Task.FromResult("Candle wicks. WIX login. Senten.");
         }
