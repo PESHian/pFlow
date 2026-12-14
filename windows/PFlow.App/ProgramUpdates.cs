@@ -8,7 +8,7 @@ internal sealed partial class Program
 {
     UpdateWindow? updateWindow;
     bool updateApplying;
-    internal bool CanUpdate => listeners?.Pending == null && listeners?.Checking != true && !quitting && !updateApplying && !operations.Busy && phase != Phase.Inserting && !ClipboardLease.Waiting;
+    internal bool CanUpdate => !quitting && !updateApplying && !operations.Busy && phase != Phase.Inserting && !ClipboardLease.Waiting;
     void OpenUpdates()
     {
         if (updateWindow != null) { updateWindow.Activate(); return; }
@@ -16,6 +16,8 @@ internal sealed partial class Program
     }
     internal async Task InstallUpdate(UpdateOffer offer, IProgress<double> progress, CancellationToken cancel)
     {
+        if (listeners?.Pending != null || listeners?.Checking == true)
+            throw new InvalidOperationException("pFlow is getting a listener ready. Try the update again when it is done.");
         if (!CanUpdate) throw new InvalidOperationException("Finish dictation and text insertion before updating.");
         // W6: pFlow Dev never installs an update, so it can never write into the installed pFlow's folder.
         if (!ThisCopy.Identity.InstallsUpdates || ThisCopy.Identity.InstallRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)) is not { } installed)

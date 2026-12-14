@@ -88,7 +88,7 @@ internal sealed partial class Program : Application
             // The speech models 0.1.25 could download are gone since 0.1.26: their files, checked by size and checksum, are
             // deleted in the background (the worker never reads them).
             _ = Task.Run(() => { try { whisper.RemoveRetiredModels(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { } });
-            _ = Task.Run(async () => { try { await textModel.Prewarm(); } catch { /* The next take verifies the file and reports it. */ } });
+            if (store.Preferences.UseLocalAI) _ = Task.Run(async () => { try { await textModel.Prewarm(); } catch { /* The next take verifies the file and reports it. */ } });
             // Only our abandoned private recording folders are removed. History/settings remain.
             foreach (var stale in Directory.EnumerateDirectories(directory, "recording-*")) Directory.Delete(stale, true);
             capsule = new Capsule(store);
@@ -450,6 +450,7 @@ internal sealed partial class Program : Application
     void OpenSettings()
     {
         if (settings != null) { settings.Activate(); return; }
+        listeners.Inspect();
         settings = new SettingsWindow(store, whisper, textModel, keyboard, () => { capsule.ApplyTheme(); preview.ApplyTheme(); prompt.ApplyTheme(); }, () => operations.Busy || updateApplying, OpenUpdates, listeners);
         settings.Closed += (_, _) => settings = null; settings.Show();
     }

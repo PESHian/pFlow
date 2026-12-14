@@ -56,22 +56,20 @@ internal static class Uninstaller
                 if (!quiet) MessageBox.Show(why, Title, MessageBoxButton.OK, MessageBoxImage.Warning); else Console.Error.WriteLine(why);
                 return 1;
             }
-            Exception? failed = null;
+            var removal = new Removal();
             if (keepData) try {
                 using var run = Registry.CurrentUser.OpenSubKey(RunKey);
                 LoginChoice.Remember(DataRoot, installRoot, run?.GetValue(Identity.RunValue) as string);
             } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { /* Keeping a preference is optional. */ }
-            bool textServiceRemoved = TextServiceRegistration.UnregisterElevated();
+            if (!TextServiceRegistration.UnregisterElevated()) removal.LiveWordsStayed();
             foreach (string link in new[] { Path.Combine(Roaming, "Microsoft", "Windows", "Start Menu", "Programs", Identity.Shortcut), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), Identity.Shortcut) })
-                if (File.Exists(link)) File.Delete(link);
-            using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true)) run?.DeleteValue(Identity.RunValue, false);
-            Registry.CurrentUser.DeleteSubKeyTree(UninstallEntry.KeyPath, false);
-            bool listenersLeft = false;
-            if (!keepData && Directory.Exists(DataRoot)) {
-                try { ListenerStore.RemoveForUninstall(DataRoot); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { listenersLeft = true; }
-                if (!listenersLeft) Directory.Delete(DataRoot, true);
-            }
+                removal.Attempt(() => File.Delete(link));
+            removal.Attempt(() => {
+                using var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+                run?.DeleteValue(Identity.RunValue, false);
+            });
+            removal.Attempt(() => Registry.CurrentUser.DeleteSubKeyTree(UninstallEntry.KeyPath, false));
+            if (!keepData) removal.DeleteData(DataRoot);
             // Folders this process is not running from go now; the install folder (holding this exe) goes a moment after exit.
             var later = new List<string>();
             if (Directory.Exists(Programs))
@@ -79,22 +77,13 @@ internal static class Uninstaller
                     if (InstalledCopies.Inside(Me, folder.FullName)) { later.Add(folder.FullName); continue; }
                     try { folder.Delete(true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { later.Add(folder.FullName); }
                 }
-            if (later.Count > 0) RemoveAfterExit(later);
+            if (later.Count > 0) removal.Attempt(() => RemoveAfterExit(later));
             if (Directory.Exists(Programs))
-                foreach (var file in new DirectoryInfo(Programs).EnumerateFiles().Where(f => UninstallEntry.IsRollback(f.Name))) {
-                    try { file.Delete(); }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { failed = error; }
-                }
-            if (listenersLeft) {
-                MessageBox.Show($"pFlow couldn’t remove all the listener files. The remaining files are in {Path.Combine(DataRoot, "Listeners")}.", Title, MessageBoxButton.OK, MessageBoxImage.Warning);
-                return 1;
-            }
-            if (failed != null) throw failed;
-            const string stayedNote = "To finish removing pFlow, uninstall “pFlow Live Words” in Windows Settings > Apps > Installed apps.";
-            string done = textServiceRemoved ? UninstallEntry.Done : stayedNote;
-            if (!quiet) MessageBox.Show(done, Title, MessageBoxButton.OK, MessageBoxImage.Information);
-            else if (!textServiceRemoved) Console.Error.WriteLine(stayedNote);
-            return textServiceRemoved ? 0 : 1;
+                foreach (var file in new DirectoryInfo(Programs).EnumerateFiles().Where(f => UninstallEntry.IsRollback(f.Name)))
+                    removal.Attempt(file.Delete);
+            if (!quiet) MessageBox.Show(removal.Message, Title, MessageBoxButton.OK, removal.Complete ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            else if (!removal.Complete) Console.Error.WriteLine(removal.Message);
+            return removal.Complete ? 0 : 1;
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
             string message = "pFlow could not be removed completely: " + PrivateLog.Scrub(error.Message);
             if (!quiet) MessageBox.Show(message, Title, MessageBoxButton.OK, MessageBoxImage.Error); else Console.Error.WriteLine(message);

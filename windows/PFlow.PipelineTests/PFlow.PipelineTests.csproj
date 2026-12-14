@@ -4,6 +4,7 @@
     <Compile Include="../PFlow.App/ClosePolicy.cs" />
     <Compile Include="../PFlow.App/LoginChoice.cs" />
     <Compile Include="../PFlow.App/ListenerSession.cs" />
+    <Compile Include="../PFlow.App/Removal.cs" />
     <Compile Include="../PFlow.App/Previous*.cs" />
     <EmbeddedResource Include="../PFlow.App/PreviousFiles.txt" LogicalName="PreviousFiles.txt" />
     <Compile Include="../PFlow.App/TakePower.cs" Link="TakePower.cs"/>

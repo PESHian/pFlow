@@ -35,7 +35,8 @@ internal sealed class Whisper : IAsyncDisposable
     }
     string SmallPath => SmallDirectory != null ? Path.Combine(SmallDirectory, SpeechModels.Small.FileName)
         : OwnCopy == OwnCopyState.Usable ? OwnCopyPath : PackagePath;
-    bool UseBase => BaseOnly || SelectedEngine() == SpeechListeners.Base || (SmallDirectory == null && !File.Exists(SmallPath) && LiveModelPresent);
+    internal bool SmallFailed { get; private set; }
+    bool UseBase => SmallFailed || BaseOnly || SelectedEngine() == SpeechListeners.Base || (SmallDirectory == null && !File.Exists(SmallPath) && LiveModelPresent);
     SpeechModel MainPin => UseBase ? ListenerPack.Base.Files[0] : SpeechModels.Small;
     public string ModelPath => UseBase ? Path.Combine(assets, "models", LiveSpeechModel.FileName) : SmallPath;
     string? SecondModel => UseBase ? null : LiveModelPath;
@@ -111,15 +112,22 @@ internal sealed class Whisper : IAsyncDisposable
     /// For Settings: "x64, fast speech engine (AVX2)" and the like (one rule: SpeechEngine.Describe).
     public string EngineDescription => SpeechEngine.Describe(RuntimeInformation.ProcessArchitecture.ToString(), System.IO.Path.GetFileName(Executable), LiveModelReady) + $", threads {SpeechThreads.Final(SpeechWorker.LogicalProcessors)} final / {SpeechThreads.Live(SpeechWorker.LogicalProcessors)} live";
     public Whisper(string root, string? assetsRoot = null) { this.root = root; assets = assetsRoot ?? AppContext.BaseDirectory; ParakeetModelDownload = new(root, System.IO.Path.Combine(assets, "models", ParakeetModel.Folder)); }
-    void ResetWorker() { worker?.Dispose(); worker = null; }
+    internal void ResetWorker() { worker?.Dispose(); worker = null; }
     /// A live worker is kept for every take; one that was lost is replaced (as 0.1.23 did, one model).
-    async Task EnsureWorker(CancellationToken cancel)
+    async Task EnsureWorker(CancellationToken cancel, bool selecting = false)
     {
         if (worker != null && !worker.Exited) return;
         ResetWorker();
         string model = ModelPath; var clock = Stopwatch.StartNew();
         try {
             try { worker = await SpeechWorker.Start(Executable, model, SecondModel, cancel, MainPin); }
+            catch (Exception error) when (!selecting && !UseBase && LiveModelPresent &&
+                error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException &&
+                (SmallDirectory != null || model != OwnCopyPath)) {
+                // A failed restart must still finish this take. Never save a fallback as the person's choice.
+                SmallFailed = true;
+                worker = await SpeechWorker.Start(Executable, ModelPath, null, cancel, MainPin);
+            }
             catch (InvalidDataException) when (SmallDirectory == null && model == OwnCopyPath) {
                 // pFlow's own copy failed its size or checksum: the package's copy is used from now on.
                 MarkOwnCopyDamaged(); InsertionLog.Record("own copy of Whisper small failed its check; using the package's copy");
@@ -171,7 +179,7 @@ internal sealed class Whisper : IAsyncDisposable
     }
     internal async Task LoadChoice(CancellationToken cancel)
     {
-        await EnsureWorker(cancel);
+        await EnsureWorker(cancel, selecting: true);
         if (SelectedEngine() == SpeechListeners.Parakeet)
             parakeet = await ParakeetWorker.Start(assets, cancel, ParakeetDirectory);
     }
@@ -198,7 +206,7 @@ internal sealed class Whisper : IAsyncDisposable
                     return await SpeechListeners.Finish(attempt == 1 && SelectedEngine() == SpeechListeners.Parakeet,
                         ParakeetModel.Supports(language, RuntimeInformation.ProcessArchitecture.ToString()),
                         () => FinishParakeet(audio, cancel),
-                        async () => { FinishedEngine = MainPin.Title; return await TranscribeOnce(audio, language, vocabulary, cancel); },
+                        async () => { var text = await TranscribeOnce(audio, language, vocabulary, cancel); FinishedEngine = MainPin.Title; return text; },
                         reason => { InsertionLog.Record("Parakeet fallback to Whisper: " + reason); Diagnostics.Recorder.Event("parakeet.fallback", new DiagField("reason", reason), new DiagField("engine", MainPin.Title)); }, cancel);
                 }
                 catch (SpeechWorkerLost) when (attempt == 1 && !cancel.IsCancellationRequested) { Retries++; ResetWorker(); }
@@ -215,7 +223,7 @@ internal sealed class Whisper : IAsyncDisposable
         LastMetrics = default; await EnsureWorker(cancel); double initialization = watch.Elapsed.TotalMilliseconds;
         string prompt = TextProcessing.RecognitionPrompt(vocabulary);
         double seconds = Math.Max(0, (new FileInfo(audio).Length - 44) / 32000.0);
-        var accelerated = await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null));
+        var accelerated = SmallFailed ? null : await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null));
         var result = accelerated ?? await worker!.Transcribe(audio, language, prompt, cancel);
         if (accelerated == null) gpu?.CpuCompleted(result.Text);
         LastMetrics = result.Metrics with { Reused = reused, InitializationMs = initialization };

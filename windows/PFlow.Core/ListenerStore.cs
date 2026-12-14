@@ -28,11 +28,16 @@ public sealed class ListenerStore(string data, string models)
     string Root => Path.Combine(data, "Listeners");
     public string Folder(ListenerPack pack) => pack.Id == SpeechListeners.Base ? models : Path.Combine(Root, pack.Folder);
     string Pending(ListenerPack pack) => pack.Id == SpeechListeners.Base ? throw new InvalidOperationException() : Folder(pack) + ".partial";
-    static string Safe(string path)
+    string Safe(string path)
     {
-        for (string? item = Path.GetFullPath(path); item != null; item = Path.GetDirectoryName(item)) {
+        // Windows may redirect the profile. Only the store itself and its children belong to us.
+        string root = Path.GetFullPath(Root);
+        string full = Path.GetFullPath(path);
+        if (full != root && !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return path;
+        for (string? item = full; item != null; item = Path.GetDirectoryName(item)) {
             try { if ((File.GetAttributes(item) & FileAttributes.ReparsePoint) != 0) throw new IOException("Linked listener path."); }
             catch (FileNotFoundException) { } catch (DirectoryNotFoundException) { }
+            if (item == root) break;
         }
         return path;
     }
@@ -41,7 +46,7 @@ public sealed class ListenerStore(string data, string models)
         Directory.CreateDirectory(Safe(Root));
         return File.Open(Safe(Path.Combine(Root, ".writer")), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
     }
-    static async Task<bool> Matches(string path, SpeechModel file, CancellationToken token)
+    async Task<bool> Matches(string path, SpeechModel file, CancellationToken token)
     {
         if (!File.Exists(Safe(path))) return false;
         using var input = File.OpenRead(path);
@@ -95,23 +100,30 @@ public sealed class ListenerStore(string data, string models)
     public static void RemoveForUninstall(string data)
     {
         var store = new ListenerStore(data, "");
-        string root = Safe(store.Root);
+        string root = store.Safe(store.Root);
         if (!Directory.Exists(root)) return;
+        Exception? failure = null;
+        void Attempt(Action remove)
+        {
+            try { remove(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { failure ??= e; }
+        }
         using (store.Writer()) {
             foreach (var pack in new[] { ListenerPack.Small, ListenerPack.Parakeet }) {
                 foreach (var dir in new[] { store.Folder(pack), store.Pending(pack) }) {
-                    if (!Directory.Exists(Safe(dir))) continue;
+                    if (!Directory.Exists(dir)) continue;
                     foreach (var file in pack.Files) {
                         string path = Path.Combine(dir,file.FileName);
-                        File.Delete(Safe(path));
-                        File.Delete(Safe(path + ".import"));
+                        Attempt(() => File.Delete(store.Safe(path)));
+                        Attempt(() => File.Delete(store.Safe(path + ".import")));
                     }
-                    Directory.Delete(Safe(dir));
+                    Attempt(() => Directory.Delete(store.Safe(dir)));
                 }
             }
         }
-        File.Delete(Safe(Path.Combine(root,".writer")));
-        Directory.Delete(Safe(root));
+        Attempt(() => File.Delete(store.Safe(Path.Combine(root,".writer"))));
+        Attempt(() => Directory.Delete(store.Safe(root)));
+        if (failure != null) throw failure;
     }
     public void DeletePartial(ListenerPack pack)
     {
@@ -121,13 +133,28 @@ public sealed class ListenerStore(string data, string models)
         foreach (var file in pack.Files) File.Delete(Safe(Path.Combine(dir,file.FileName)));
         Directory.Delete(dir);
     }
+    public const string Stopped = "The download stopped. Check your connection and try again.";
+    static async Task<HttpResponseMessage> Fetch(HttpClient http, Uri url, long offset, CancellationToken token)
+    {
+        for (int redirects = 0; redirects <= 5 && url.Scheme == Uri.UriSchemeHttps; redirects++) {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            if (offset > 0) request.Headers.Range = new RangeHeaderValue(offset, null);
+            var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)) return response;
+            using (response) {
+                if (response.Headers.Location is not { } location || !Uri.TryCreate(url,location,out var next)) break;
+                url = next;
+            }
+        }
+        throw new HttpRequestException(Stopped);
+    }
     public Task Download(ListenerPack pack, IProgress<long>? progress, CancellationToken token) => Download(pack, progress, token, null);
     internal async Task Download(ListenerPack pack, IProgress<long>? progress, CancellationToken token, HttpMessageHandler? handler)
     {
         string pending = Safe(Pending(pack));
         using var writer = Writer();
         Directory.CreateDirectory(pending);
-        using var http = new HttpClient(handler ?? new SocketsHttpHandler { UseCookies = false }, handler == null) { Timeout = TimeSpan.FromMinutes(2) };
+        using var http = new HttpClient(handler ?? new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false }, handler == null) { Timeout = TimeSpan.FromMinutes(2) };
         long done = 0;
         foreach (var file in pack.Files) {
             token.ThrowIfCancellationRequested();
@@ -135,9 +162,7 @@ public sealed class ListenerStore(string data, string models)
             if (!await Matches(path, file, token)) {
                 long offset = Length(path);
                 if (offset >= file.Bytes) { File.Delete(path); offset = 0; }
-                using var request = new HttpRequestMessage(HttpMethod.Get, pack.Url + file.FileName);
-                if (offset > 0) request.Headers.Range = new RangeHeaderValue(offset, null);
-                using var reply = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+                using var reply = await Fetch(http, new Uri(pack.Url + file.FileName), offset, token);
                 reply.EnsureSuccessStatusCode();
                 if (reply.StatusCode == HttpStatusCode.OK) { offset = 0; File.Delete(Safe(path)); }
                 else if (reply.StatusCode != HttpStatusCode.PartialContent || reply.Content.Headers.ContentRange is not { Unit: "bytes" } range ||

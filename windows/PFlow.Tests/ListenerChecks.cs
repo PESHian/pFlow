@@ -6,6 +6,26 @@ using PFlow.Core;
 static class ListenerChecks
 {
     static void Require(bool ok, string why) { if (!ok) throw new Exception("Listener: " + why); }
+    sealed class TooLong(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            if (Position != 0) throw new Exception("download kept reading past the cap");
+            return base.ReadAsync(buffer, token);
+        }
+    }
+    sealed class Redirect(int hops, bool plain, byte[] bytes) : HttpMessageHandler
+    {
+        internal int Requests;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Requests++;
+            if (Requests > hops) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+            var response = new HttpResponseMessage(HttpStatusCode.Redirect);
+            response.Headers.Location = new Uri((plain ? "http" : "https") + "://fictional.invalid/" + Requests);
+            return Task.FromResult(response);
+        }
+    }
     sealed class Host(byte[] bytes, string mode) : HttpMessageHandler
     {
         internal int Requests;
@@ -14,9 +34,10 @@ static class ListenerChecks
             Requests++;
             Require(request.RequestUri!.Scheme == "https" && request.RequestUri.AbsolutePath.Contains("/5359861c739e955e79d9a303bcbc70fb988958b1/"), "pinned route");
             int offset = (int)(request.Headers.Range?.Ranges.Single().From ?? 0);
-            Require(offset == (mode == "drop" ? 0 : 4), "resume offset");
+            Require(offset == (mode is "drop" or "bad-full" ? 0 : 4), "resume offset");
             if (mode == "restart") offset = 0;
-            var content = new ByteArrayContent(mode == "drop" ? bytes[..4] : mode == "extra" ? [..bytes[offset..], 0] : bytes[offset..]);
+            HttpContent content = mode == "extra" ? new StreamContent(new TooLong([..bytes[offset..], 0]))
+                : new ByteArrayContent(mode == "drop" ? bytes[..4] : bytes[offset..]);
             if (offset > 0) content.Headers.ContentRange = new ContentRangeHeaderValue(mode == "bent" ? 3 : offset, bytes.Length-1, bytes.Length);
             return Task.FromResult(new HttpResponseMessage(offset == 0 ? HttpStatusCode.OK : HttpStatusCode.PartialContent) { Content = content });
         }
@@ -36,6 +57,17 @@ static class ListenerChecks
             Require(SpeechListeners.Resolve("base") == "base" && SpeechListeners.Resolve(null) == "whisper", "Base and legacy choice");
             Require(ListenerPack.Recommend("en","X64") == ListenerPack.Parakeet && ListenerPack.Recommend("en","X86") == ListenerPack.Small &&
                 ListenerPack.Recommend("zh","Arm64") == ListenerPack.Small, "language and machine");
+            foreach (var (hops,plain) in new[] { (5,false), (6,false), (1,true) }) {
+                var redirects = new Redirect(hops,plain,bytes);
+                var store = new ListenerStore(Path.Combine(root, "hops" + hops),root);
+                try {
+                    await store.Download(ListenerPack.Small with { Files = [file] },null,default,redirects);
+                    Require(hops == 5, "unsafe redirect followed");
+                } catch (HttpRequestException e) {
+                    Require(hops != 5 && e.Message == "The download stopped. Check your connection and try again." &&
+                        redirects.Requests == (plain ? 1 : 6), "redirect refusal");
+                }
+            }
             foreach (var mode in new[] { "resume", "restart", "bent", "extra", "delete", "corrupt" }) {
                 var store = new ListenerStore(Path.Combine(root, mode), root);
                 var pack = ListenerPack.Small with { Files = [file] };
@@ -46,7 +78,21 @@ static class ListenerChecks
                 var host = new Host(mode == "corrupt" ? new byte[bytes.Length] : bytes, mode);
                 try { await store.Download(pack, null, default, host); Require(mode is "resume" or "restart", "invalid accepted"); }
                 catch (InvalidDataException) when (mode is "corrupt" or "bent" or "extra") { }
+                Require(mode != "extra" || store.Partial(pack) <= file.Bytes, "oversize partial");
                 Require(host.Requests == 1 && await store.Valid(pack, store.Folder(pack), default) == (mode is "resume" or "restart"), mode);
+            }
+            {
+                var pack = ListenerPack.Small with { Files = [file] };
+                var repair = new ListenerStore(Path.Combine(root,"repair"),root);
+                Directory.CreateDirectory(repair.Folder(pack));
+                string target = Path.Combine(repair.Folder(pack),file.FileName);
+                File.WriteAllBytes(target,new byte[bytes.Length]);
+                Require(await repair.Import(pack,default) == null,"bad store trusted by size");
+                Directory.CreateDirectory(repair.Folder(pack)+".partial");
+                File.WriteAllBytes(Path.Combine(repair.Folder(pack)+".partial",file.FileName),new byte[bytes.Length]);
+                var host = new Host(bytes,"bad-full");
+                await repair.Download(pack,null,default,host);
+                Require(host.Requests == 1 && File.ReadAllBytes(target).SequenceEqual(bytes), "bad full partial reused");
             }
             using (var token = new CancellationTokenSource()) {
                 var pause = new ListenerStore(Path.Combine(root,"pause"), root);
@@ -87,6 +133,10 @@ static class ListenerChecks
             Directory.Delete(migration.Folder(small),true);
             Require(await migration.Import(small, default) == migration.Folder(small), "personal import");
             if (!OperatingSystem.IsWindows()) {
+                string link = Path.Combine(root, "linked");
+                Directory.CreateSymbolicLink(link,data);
+                var moved = new ListenerStore(link,link);
+                Require(await moved.Valid(small,moved.Folder(small),default) && await moved.Valid(small,link,default), "linked profile");
                 Directory.Delete(migration.Folder(small),true);
                 Directory.CreateSymbolicLink(migration.Folder(small), data);
                 try { await migration.Import(small, default); throw new Exception("followed link"); } catch (IOException) { }

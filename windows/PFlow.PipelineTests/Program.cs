@@ -108,6 +108,8 @@ namespace PFlow.Windows {
         internal int Calls;
         internal Func<string> SelectedEngine { get; init; } = () => SpeechListeners.Parakeet;
         internal Whisper(string? root = null) { }
+        internal bool SmallFailed => false;
+        internal bool LiveModelReady => true;
         internal bool BaseOnly { get; init; }
         internal string? SmallDirectory { get; init; }
         internal string? ParakeetDirectory { get; init; }

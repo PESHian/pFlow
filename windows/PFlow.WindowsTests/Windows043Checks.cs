@@ -27,6 +27,22 @@ internal static partial class Program
             string finished = USSpelling.Finish(raw, "en", []);
             outputs[listener] = new { raw, finished, engine = whisper.FinishedEngine };
         }
+        string temporary = Path.Combine(root, "restart-" + Guid.NewGuid());
+        Directory.CreateDirectory(temporary);
+        try {
+            string small = Path.Combine(temporary, SpeechModels.Small.FileName);
+            File.Copy(Path.Combine(assets,"models",SpeechModels.Small.FileName),small);
+            await using var restarting = new Whisper(root,assets) { SmallDirectory = temporary };
+            await restarting.LoadChoice(default);
+            restarting.TakeStarted();
+            restarting.ResetWorker();
+            using (var output = File.OpenWrite(small)) output.WriteByte(0);
+            File.SetLastWriteTimeUtc(small, DateTime.UtcNow.AddMinutes(-5));
+            var recovered = await restarting.Transcribe(audio,"en",[],default);
+            if (string.IsNullOrWhiteSpace(recovered) || restarting.FinishedEngine != "Whisper Base" || !restarting.SmallFailed)
+                throw new Exception("Small restart did not finish on Base");
+            restarting.TakeEnded();
+        } finally { Directory.Delete(temporary,true); }
         var report = await model.Report("The fictional meeting is at the gray center. We will organize the license records tomorrow.", DictationTemplate.GeneralNotes(), root, default);
         if (report == null || !report.Value.Text.Contains("gray center", StringComparison.Ordinal)) throw new Exception("General notes did not keep the fictional facts");
         outputs["report"] = new { completed = true, text = report.Value.Text };

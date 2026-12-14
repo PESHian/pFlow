@@ -21,10 +21,12 @@ internal sealed partial class SettingsWindow
             rows.Children.Clear();
             string label = languages[listeners.Language];
             var recommended = listeners.Recommended;
-            language.IsEnabled = !listeners.Checking && listeners.Pending == null;
+            language.IsEnabled = !listeners.Checking && (listeners.Pending == null || listeners.Downloading != null);
             if (listeners.Offer) {
                 rows.Children.Add(Text("You can start dictating now."));
-                rows.Children.Add(Muted($"Whisper Base is included. For {label}, try {recommended.Name}. You can keep dictating while it downloads."));
+                string offer = $"Whisper Base is included. For {label}, try {recommended.Name}.";
+                if (!listeners.Checking && !listeners.Ready(recommended)) offer += " You can keep dictating while it downloads.";
+                rows.Children.Add(Muted(offer));
             }
             if (listeners.Message.Length > 0) rows.Children.Add(Text(listeners.Message));
             if (listeners.Deferred && listeners.Active != null) {
@@ -37,16 +39,21 @@ internal sealed partial class SettingsWindow
                 rows.Children.Add(Muted(pack == ListenerPack.Base ? "Shows words while you talk and can finish your dictation offline."
                     : pack == ListenerPack.Small ? "Works in many languages, including Chinese, Japanese and Arabic."
                     : "A good choice for English and 24 other languages."));
-                if (pack == ListenerPack.Parakeet && recommended != pack) {
-                    rows.Children.Add(Muted(Environment.Is64BitProcess ? $"Parakeet doesn’t support {label}." : "Parakeet isn’t available on this PC."));
-                    continue;
-                }
                 if (listeners.Downloading == pack) {
                     progress.Maximum = pack.Bytes; Progress(listeners.Received);
                     rows.Children.Add(status); rows.Children.Add(progress);
                     rows.Children.Add(Button("Stop download", listeners.Stop)); continue;
                 }
-                if (listeners.Checking && !ready) { rows.Children.Add(Muted($"Checking {pack.Name}…")); continue; }
+                bool paused = pack != ListenerPack.Base && listeners.Partial(pack) > 0;
+                if (paused) {
+                    rows.Children.Add(Muted("Download paused."));
+                    if (listeners.Pending == null && !listeners.Checking) rows.Children.Add(Button("Delete download", () => listeners.Delete(pack)));
+                }
+                if (pack == ListenerPack.Parakeet && recommended != pack) {
+                    rows.Children.Add(Muted(Environment.Is64BitProcess ? $"Parakeet doesn’t support {label}." : "Parakeet isn’t available on this PC."));
+                    continue;
+                }
+                if (listeners.Checking && !active) { rows.Children.Add(Muted($"Checking {pack.Name}…")); continue; }
                 if (pack == ListenerPack.Base) {
                     if (!ready) { rows.Children.Add(Muted("Run pFlow Setup to add Whisper Base.")); continue; }
                     rows.Children.Add(Muted("Included"));
@@ -60,11 +67,8 @@ internal sealed partial class SettingsWindow
                 if (active && pack.Id != SpeechListeners.Resolve(store.Preferences.SpeechListener))
                     rows.Children.Add(Muted($"Using {pack.Name} for {label}."));
                 if (listeners.Pending != null || listeners.Checking || active) continue;
-                bool paused = !ready && listeners.Partial(pack) > 0;
-                if (paused) rows.Children.Add(Muted("Download paused."));
                 string action = listeners.Retry == pack ? "Try again" : ready ? $"Use {pack.Name}" : paused ? "Resume download" : listeners.Damaged.Contains(pack) ? "Download again" : $"Download and use {pack.Name} ({Math.Round(pack.Bytes / 1e6)} MB)";
                 rows.Children.Add(Button(action, async () => await listeners.Use(pack)));
-                if (paused) rows.Children.Add(Button("Delete download", () => listeners.Delete(pack)));
                 if (listeners.Offer && pack == recommended) rows.Children.Add(Button("Not now", () => { listeners.Offer = false; Render(); }));
             }
         }
@@ -73,7 +77,7 @@ internal sealed partial class SettingsWindow
         language.SelectionChanged += async (_, _) => {
             if (language.SelectedValue is not string value || value == store.Preferences.Language) return;
             if (busy()) { language.SelectedValue = store.Preferences.Language; return; }
-            store.Preferences.Language = value; Save(); Render(); await listeners.RestoreChoice();
+            store.Preferences.Language = value; Save(); await listeners.LanguageChanged();
         };
         Render();
         if (listeners.Offer) Loaded += (_, _) => panel.BringIntoView(new Rect(0, 0, 1, 1));
