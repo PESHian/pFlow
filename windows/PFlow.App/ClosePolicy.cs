@@ -18,7 +18,7 @@ internal static class ClosePolicy
                 request();
                 // A .55 receiver stops waiting after 85 seconds. Keep watching and
                 // renew the request while the person has chosen to wait.
-                next = version >= new Version(2026, 1, 55) ? now() + 90000 : long.MaxValue;
+                next = version == null || version >= new Version(2026, 1, 55) ? now() + 90000 : long.MaxValue;
             }
             if (!listens || elapsed >= 1000) {
                 var answer = show(!listens ? Stage.Older : elapsed < 90000 ? Stage.Waiting : Stage.Slow);
@@ -32,6 +32,17 @@ internal static class ClosePolicy
             if (exited(100)) return true;
         }
         return true;
+    }
+
+    // Older listeners finish quitting even after the person cancels the install.
+    internal static Func<bool>? Watch(Version? version, Func<int, bool> exited) =>
+        version != null && (version < new Version(0, 1, 20) || version >= new Version(2026, 1, 55)) ? null : () => exited(95000);
+
+    internal static void Restore(Func<bool>? watch, bool closed, Action reopen, Func<IDisposable?> enter)
+    {
+        if (watch?.Invoke() != true && !closed) return;
+        using var installer = enter();
+        if (installer != null) reopen();
     }
 
     internal static async Task<bool> Ready(Func<bool> busy, Func<bool> requested, Func<int, Task> delay)

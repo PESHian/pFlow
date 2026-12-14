@@ -69,10 +69,14 @@ internal static class Uninstaller
                     if (InstalledCopies.Inside(Me, folder.FullName)) { later.Add(folder.FullName); continue; }
                     try { folder.Delete(true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { later.Add(folder.FullName); }
                 }
-            if (Directory.Exists(Programs))
-                foreach (var file in new DirectoryInfo(Programs).EnumerateFiles().Where(f => UninstallEntry.IsRollback(f.Name)))
-                    file.Delete();
             if (later.Count > 0) RemoveAfterExit(later);
+            Exception? failed = null;
+            if (Directory.Exists(Programs))
+                foreach (var file in new DirectoryInfo(Programs).EnumerateFiles().Where(f => UninstallEntry.IsRollback(f.Name))) {
+                    try { file.Delete(); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { failed = error; }
+                }
+            if (failed != null) throw failed;
             const string stayedNote = "To finish removing pFlow, uninstall “pFlow Live Words” in Windows Settings > Apps > Installed apps.";
             string done = textServiceRemoved ? UninstallEntry.Done : stayedNote;
             if (!quiet) MessageBox.Show(done, Title, MessageBoxButton.OK, MessageBoxImage.Information);

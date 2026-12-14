@@ -1,4 +1,4 @@
-param([string]$PackageRoot, [switch]$DetectionOnly, [string]$ExpectedNative, [string]$Setup)
+param([string]$PackageRoot, [switch]$DetectionOnly, [string]$ExpectedNative, [string]$Setup, [switch]$ReadOnlyRollback)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\WindowsArchitecture.ps1"
 function Check([bool]$Value,[string]$Name) { if(!$Value){throw "FAIL: $Name"}; Write-Output "PASS: $Name" }
@@ -71,14 +71,19 @@ if ($Setup) {
                 Check (!$busy.HasExited) 'the busy copy was not ended by force'
                 Check ((Test-Path "$installed\pFlow.exe") -and (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk")) 'a refused uninstall removes nothing'
             } finally { if(!$busy.HasExited){Stop-Process -Id $busy.Id -Force}; Start-Sleep 1; Remove-Item "$installed\engine\pFlow.exe" -Force }
-            $u=Start-Process -FilePath "$installed\pFlow.exe" -ArgumentList '--uninstall','--quiet' -PassThru -NoNewWindow
+            # A protected record must not strand the application after its shortcuts are gone.
+            if ($ReadOnlyRollback) { (Get-Item "$programs\pFlow.rollback").IsReadOnly=$true }
+            $partial=Join-Path $fixture 'partial.txt'
+            $u=Start-Process -FilePath "$installed\pFlow.exe" -ArgumentList '--uninstall','--quiet' -PassThru -NoNewWindow -RedirectStandardError $partial
             $null=$u.Handle
             for($k=0;$k -lt 60 -and !$u.HasExited;$k++){Start-Sleep 1}
-            Check ($u.HasExited -and $u.ExitCode -eq 0) 'quiet uninstall finished without error'
+            if ($ReadOnlyRollback) {
+                Check ($u.HasExited -and $u.ExitCode -eq 1 -and (Get-Content $partial -Raw) -like '*could not be removed completely*') 'quiet uninstall reports protected record'
+            } else { Check ($u.HasExited -and $u.ExitCode -eq 0) 'quiet uninstall finished without error' }
             for($k=0;$k -lt 40 -and (Test-Path $installed);$k++){Start-Sleep 1}
             Check (!(Test-Path $installed)) 'uninstall removed the app folder'
             Check ((Test-Path "$programs\pFlow.previous-fictional\keep.txt") -and (Test-Path "$programs\pFlow.previous-link")) 'uninstall ignored look-alike names'
-            Check (!(Test-Path "$programs\pFlow.rollback") -and !(Test-Path "$programs\$tempRecord") -and (Test-Path "$programs\pFlow.rollback-note")) 'uninstall removed only rollback records'
+            Check (((Test-Path "$programs\pFlow.rollback") -eq [bool]$ReadOnlyRollback) -and !(Test-Path "$programs\$tempRecord") -and (Test-Path "$programs\pFlow.rollback-note")) 'uninstall removed only writable rollback records'
             Check (!(Test-Path "$programs\$previous")) 'uninstall removed a previous pFlow folder'
             Check (!(Test-Path "$programs\$link") -and (Test-Path "$programs\decoy-target\keep.txt")) 'uninstall removed only the pFlow junction, not the folder it pointed at'
             Check ((Test-Path "$programs\pFlowNotes\keep.txt") -and (Test-Path "$programs\pFlow backup\keep.txt")) 'uninstall left sibling folders with similar names alone'

@@ -42,13 +42,15 @@ internal static class Program
             var running = CloseRunning.Copies(AppIdentity.Release.ProcessName);
             if (running.Length > 0) {
                 if (quiet) throw new InvalidOperationException("Quit pFlow before installing. Your settings and History will be kept.");
-                var path = CloseRunning.PathOf(running[0]);
-                bool closed = CloseRunning.End(running, setup: true);
-                if (closed || running.Any(p => CloseRunning.Exited(p, 0))) previous = replacing ? app : path;
-                if (!closed) {
-                    if (previous != null) Reopen(previous);
+                var path = replacing ? app : CloseRunning.PathOf(running[0]);
+                if (!CloseRunning.End(running, setup: true, out var watch)) {
+                    installer.Dispose();
+                    ClosePolicy.Restore(watch, running.Any(p => CloseRunning.Exited(p, 0)),
+                        () => { if (path != null) Reopen(path); },
+                        () => InstallLock.Enter(InstallLock.Installer));
                     return 1;
                 }
+                previous = path;
             }
             bool desktop = askDesktop && !quiet && MessageBox.Show("Add a pFlow shortcut on the desktop too?", Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
             window.Show(); window.Say("Unpacking pFlow…");

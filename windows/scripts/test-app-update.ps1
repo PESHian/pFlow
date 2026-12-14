@@ -14,11 +14,11 @@ try {
         dotnet publish "$root\fixtures\UpdaterApp" -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -p:Version=$version -o "$fixture\binaries\$version" > "$root\dist\stub-$version-$Architecture.log"
         if($LASTEXITCODE){throw 'Could not build the controlled updater fixture.'}
     }
-    foreach($scenario in @('success','legacy-cwd','cancel','corrupt','startup-failure')) {
+    foreach($scenario in @('success','legacy-cwd','cancel','corrupt','startup-failure','held-failure')) {
         $case=Join-Path $fixture $scenario
         $env:LOCALAPPDATA=Join-Path $case 'Local';$env:APPDATA=Join-Path $case 'Roaming'
         $env:PFLOW_UPDATER_TEST_STARTED=Join-Path $case 'started-';$env:PFLOW_UPDATER_TEST_STOP=Join-Path $case 'stop-'
-        $env:PFLOW_UPDATER_TEST_FAIL=if($scenario -eq 'startup-failure'){'0.1.11'}else{''}
+        $env:PFLOW_UPDATER_TEST_FAIL=if($scenario -in 'startup-failure','held-failure'){'0.1.11'}else{''}
         $installed=Join-Path $env:LOCALAPPDATA 'Programs\pFlow'
         New-Item -ItemType Directory -Force $installed | Out-Null
         Copy-Item "$fixture\binaries\0.1.10\*" $installed -Recurse
@@ -34,6 +34,14 @@ try {
         $manifest | ConvertTo-Json | Set-Content "$package\package-hashes.json" -Encoding UTF8
         if($scenario -eq 'corrupt'){Add-Content "$package\pFlow.dll" 'fictional damage'}
         Copy-Item "$PSScriptRoot\update-install.ps1","$PSScriptRoot\install-windows.ps1","$PSScriptRoot\WindowsArchitecture.ps1" $job
+        if ($scenario -eq 'held-failure') {
+            # Hold the failed copy in place. Record which dialog would open without showing UI on CI.
+            $script=Get-Content "$job\update-install.ps1" -Raw
+            $script=$script.Replace('Move-PFlowDirectory $expected (', '$held=[IO.File]::OpenRead("$expected\pFlow.dll"); Move-PFlowDirectory $expected (')
+            $script=$script.Replace('Show-PFlowRecovery $env:PFLOW_RELEASE_PAGE','Set-Content "$job\reinstall" yes')
+            $script=$script -replace '(?m)^\s*\$null=\[Windows.Forms.MessageBox\]::Show\(.*$', 'Set-Content "$$job\startMenu" yes'
+            Set-Content "$job\update-install.ps1" $script -Encoding UTF8
+        }
         $old=Start-Process "$installed\pFlow.exe" -PassThru
         Wait-File ($env:PFLOW_UPDATER_TEST_STARTED+'0.1.10')
         @{package=$package;destination=$installed;version='0.1.11';processId=$old.Id;startedTicks=$old.StartTime.ToUniversalTime().Ticks}|ConvertTo-Json|Set-Content "$job\plan.json" -Encoding UTF8
@@ -70,6 +78,9 @@ try {
                     Check ([Diagnostics.FileVersionInfo]::GetVersionInfo("$installed\pFlow.exe").FileBuildPart -eq 11) 'new application version installed'
                 } elseif($scenario -eq 'cancel') {
                     Check ($helper.ExitCode -ne 0 -and !$old.HasExited) 'cancel keeps original application alive'
+                } elseif($scenario -eq 'held-failure') {
+                    Check ($helper.ExitCode -ne 0 -and (Get-Item "$installed\pFlow.exe").VersionInfo.FileBuildPart -eq 11) 'failed new copy still in place'
+                    Check ((Test-Path "$job\reinstall") -and !(Test-Path "$job\startMenu")) 'reinstall required, not Start menu'
                 } else {
                     Check ($helper.ExitCode -ne 0) 'failed new startup reported'
                     Check ([Diagnostics.FileVersionInfo]::GetVersionInfo("$installed\pFlow.exe").FileBuildPart -eq 10) 'failed new startup restores previous application'

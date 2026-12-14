@@ -22,7 +22,7 @@ internal static class StaleCopies
         .Where(p => {
             var path = PathOf(p);
             var version = VersionOf(path);
-            return version == null || InstalledCopies.OlderCopyShouldYield(path, version, Me, Mine);
+            return InstalledCopies.OlderCopyShouldYield(path, version, Me, Mine);
         }).ToList();
 
     internal static bool Acquire(Mutex single, int milliseconds)
@@ -35,7 +35,9 @@ internal static class StaleCopies
     {
         var older = Identity.TakesOverOtherCopies ? OlderCopies() : [];
         if (older.Count == 0) { reopen?.Invoke(); return false; }
-        return End(older, setup: false) && (Acquire(single, 5000) || Failed(false));
+        if (!End(older, setup: false, out var watch))
+            return watch?.Invoke() == true && Acquire(single, 0);
+        return Acquire(single, 5000) || Failed(false);
     }
 
     /// Opening pFlow while it already runs: the running copy is asked to open

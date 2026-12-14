@@ -7,7 +7,7 @@ public sealed class InstallLock : IDisposable
     public const string Busy = "pFlow is already being installed. Wait for it to finish, then try again.";
     public const string Installer = @"Local\pFlow-by-Pesh-Installer";
     public const string Swap = @"Local\pFlow-by-Pesh-Swap";
-    readonly Mutex mutex;
+    Mutex? mutex;
     InstallLock(Mutex mutex) => this.mutex = mutex;
 
     public static InstallLock? Enter(string name)
@@ -20,5 +20,5 @@ public sealed class InstallLock : IDisposable
         return null;
     }
 
-    public void Dispose() { mutex.ReleaseMutex(); mutex.Dispose(); }
+    public void Dispose() { mutex?.ReleaseMutex(); mutex?.Dispose(); mutex = null; }
 }

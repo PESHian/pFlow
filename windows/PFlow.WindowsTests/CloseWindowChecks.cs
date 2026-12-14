@@ -16,6 +16,17 @@ internal static partial class Program
         F.Application.SetHighDpiMode(F.HighDpiMode.PerMonitorV2);
         F.Application.EnableVisualStyles();
         Directory.CreateDirectory(output);
+        static IEnumerable<System.Diagnostics.Process> BrokenList()
+        {
+            yield return Missing();
+            static System.Diagnostics.Process Missing() => throw new IOException();
+        }
+        foreach (bool setup in new[] { true, false }) {
+            string? shown = null;
+            Check("close failure stops", !CloseRunning.End(BrokenList(), setup, out _, (text, title) => shown = title + " " + text));
+            Check("close failure explains how to quit", shown?.StartsWith(setup ? "pFlow Setup pFlow Setup could not close" : "pFlow pFlow is already running") == true
+                && shown.Contains("near the clock"));
+        }
         using var editor = new F.Form();
         editor.Show(); SetActiveWindow(editor.Handle);
         foreach (bool setup in new[] { true, false }) {

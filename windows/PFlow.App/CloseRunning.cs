@@ -48,12 +48,13 @@ internal static class CloseRunning
         }
     }
 
-    internal static bool Failed(bool setup)
+    internal static bool Failed(bool setup, Action<string, string>? show = null)
     {
-        F.MessageBox.Show(setup
+        show ??= (message, title) => F.MessageBox.Show(message, title, F.MessageBoxButtons.OK);
+        show(setup
             ? "pFlow Setup could not close pFlow. Quit pFlow from its icon in the tray, near the clock, then run pFlow Setup again."
             : "pFlow is already running and could not be closed. Quit it from its icon in the tray, near the clock, then open pFlow again.",
-            setup ? "pFlow Setup" : "pFlow", F.MessageBoxButtons.OK);
+            setup ? "pFlow Setup" : "pFlow");
         return false;
     }
 
@@ -64,19 +65,25 @@ internal static class CloseRunning
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    internal static bool End(IEnumerable<Process> copies, bool setup)
+    internal static bool End(IEnumerable<Process> copies, bool setup, out Func<bool>? watch, Action<string, string>? showError = null)
     {
+        watch = null;
         try {
             F.Application.EnableVisualStyles();
             using var held = new Mutex(false, AppIdentity.Release.UninstallingLock);
             foreach (var process in copies) {
                 using var window = new CloseWindow(setup);
                 using var signal = QuitSignal(); // Keep an early request until startup attaches its listener.
-                if (!Run(VersionOf(PathOf(process)), ms => Exited(process, ms), () => signal?.Set(),
-                    window.Poll, () => process.Kill(), () => Environment.TickCount64)) return false;
+                var version = VersionOf(PathOf(process));
+                bool sent = false;
+                if (!Run(version, ms => Exited(process, ms), () => sent = signal?.Set() == true,
+                    window.Poll, () => process.Kill(), () => Environment.TickCount64)) {
+                    if (sent) watch = Watch(version, ms => Exited(process, ms));
+                    return false;
+                }
             }
             return true;
-        } catch (Exception) { return Failed(setup); }
+        } catch (Exception) { return Failed(setup, showError); }
     }
 }
 
