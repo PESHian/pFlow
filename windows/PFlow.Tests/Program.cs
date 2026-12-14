@@ -2,6 +2,17 @@ using PFlow.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
+    var planner = new FinishedPiecePlanner(); var cuts = new List<long>(); var plan = new List<object>(); byte[] pcm = File.ReadAllBytes(args[1]);
+    for (int at = 0; at < pcm.Length; at += 3200) {
+        planner.Append(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(pcm.AsSpan(at, Math.Min(3200, pcm.Length - at))));
+        while (planner.Next() is { } piece) {
+            cuts.Add(piece.End); plan.Add(new { end = piece.End, ready = Math.Min(at + 3200, pcm.Length) / 2 });
+        }
+    }
+    Console.WriteLine(args[0] == "--cut-pcm" ? JsonSerializer.Serialize(cuts) : JsonSerializer.Serialize(plan)); return;
+}
+
 KeepMoveChecks.Run();
 DeliverySpacingChecks.Run();
 LiveCursorChecks.Run();
@@ -18,16 +29,6 @@ if (args.Contains("--spoken-template-only")) { SpokenTemplateChecks.Run(); retur
 SpokenTemplateChecks.Run();
 
 if (args.Contains("--updates-network-only")) { await UpdateChecks.Network(); return; }
-if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
-    var planner = new FinishedPiecePlanner(); var cuts = new List<long>(); var plan = new List<object>(); byte[] pcm = File.ReadAllBytes(args[1]);
-    for (int at = 0; at < pcm.Length; at += 3200) {
-        planner.Append(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(pcm.AsSpan(at, Math.Min(3200, pcm.Length - at))));
-        while (planner.Next() is { } piece) {
-            cuts.Add(piece.End); plan.Add(new { end = piece.End, ready = Math.Min(at + 3200, pcm.Length) / 2 });
-        }
-    }
-    Console.WriteLine(args[0] == "--cut-pcm" ? JsonSerializer.Serialize(cuts) : JsonSerializer.Serialize(plan)); return;
-}
 if (args.Contains("--w044-only")) { SpokenTemplateChecks.Run(); return; }
 if (args.Contains("--w031-only")) { QuietMicChecks.Run(); return; }
 if (args.Contains("--capture-only")) { KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
