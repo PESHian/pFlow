@@ -463,6 +463,9 @@ static class ListenerDefaultChecks
             foreach (string saved in new[] { "{}", "{\"speechListener\":\"whisper\"}", "{\"speechListener\":\"parakeet\"}" }) {
                 string path = Path.Combine(root, Guid.NewGuid().ToString()); Directory.CreateDirectory(path); File.WriteAllText(Path.Combine(path, "settings.json"), saved);
                 var update = new StateStore(path); string expected = saved.Contains("parakeet") ? SpeechListeners.Parakeet : SpeechListeners.Whisper;
+                Check(update.NeedsListenerNotice == (expected == SpeechListeners.Whisper), "notice eligibility");
+                update.SavePreferences();
+                Check(new StateStore(path).NeedsListenerNotice == update.NeedsListenerNotice, "an unanswered notice survives Quit");
                 Check(update.Preferences.SpeechListener == expected && update.TakeListenerNotice() == (expected != SpeechListeners.Parakeet), "update preserves choice/notice");
                 Check(!new StateStore(path).TakeListenerNotice(), "notice once after keep/close");
                 update.SwitchToParakeet();
@@ -474,7 +477,7 @@ static class ListenerDefaultChecks
             try { blocked.TakeListenerNotice(); throw new Exception("Notice save should fail"); } catch (UnauthorizedAccessException) { }
             Check(!blocked.Preferences.ListenerNoticeSeen, "failed notice write retries");
             try { blocked.SwitchToParakeet(); throw new Exception("Switch save should fail"); } catch (UnauthorizedAccessException) { }
-            Check(blocked.Preferences.SpeechListener == SpeechListeners.Whisper, "failed switch keeps current listener");
+            Check(!blocked.Preferences.ListenerNoticeSeen && blocked.Preferences.SpeechListener == SpeechListeners.Whisper, "failed switch keeps current listener");
             Directory.Delete(Path.Combine(blockedPath, "settings.json.new"));
             Check(blocked.TakeListenerNotice(), "notice succeeds after write restored");
             Console.WriteLine("Listener default/update/notice-once PASS");

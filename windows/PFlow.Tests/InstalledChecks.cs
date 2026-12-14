@@ -86,8 +86,8 @@ internal static class InstalledChecks
               && (string)values["QuietUninstallString"] == "\"" + current + "\" --uninstall --quiet" && (int)values["EstimatedSize"] == 760 * 1024 + 1 && (int)values["NoModify"] == 1 && (int)values["NoRepair"] == 1
               && UninstallEntry.KeyPath == @"Software\Microsoft\Windows\CurrentVersion\Uninstall\pFlow by Pesh");
           Check("a version without a build number shows 0, never -1", (string)UninstallEntry.Values(current, root, new Version(1, 2), 0, DateTimeOffset.UnixEpoch)["DisplayVersion"] == "1.2.0"); }
-        Check("uninstall removes only pFlow's own folders under Programs", UninstallEntry.OwnsFolder("pFlow") && UninstallEntry.OwnsFolder("pflow.new") && UninstallEntry.OwnsFolder("pFlow.previous-abc")
-            && UninstallEntry.OwnsFolder("pFlow.failed-abc") && !UninstallEntry.OwnsFolder("pFlowOther") && !UninstallEntry.OwnsFolder("Microsoft VS Code") && !UninstallEntry.OwnsFolder("pFlow Setup"));
+        Check("uninstall removes only pFlow's own folders under Programs", UninstallEntry.OwnsFolder("pFlow") && UninstallEntry.OwnsFolder("pflow.new") && UninstallEntry.OwnsFolder("pFlow.previous-0123456789abcdef0123456789abcdef")
+            && UninstallEntry.OwnsFolder("pFlow.failed-0123456789abcdef0123456789abcdef") && !UninstallEntry.OwnsFolder("pFlow.previous-abc") && !UninstallEntry.OwnsFolder("pFlow.failed-abc") && !UninstallEntry.OwnsFolder("pFlowOther") && !UninstallEntry.OwnsFolder("Microsoft VS Code") && !UninstallEntry.OwnsFolder("pFlow Setup"));
         Console.WriteLine($"{passed} installed copies and tray checks passed.");
     }
 }

@@ -201,9 +201,10 @@ public sealed class StateStore
         try { SavePreferences(); } catch { Preferences.TemplateDownloadNoticeSeen = false; throw; }
         return true;
     }
+    public bool NeedsListenerNotice => !Preferences.ListenerNoticeSeen && SpeechListeners.Resolve(Preferences.SpeechListener) != SpeechListeners.Parakeet;
     public bool TakeListenerNotice()
     {
-        if (Preferences.ListenerNoticeSeen || SpeechListeners.Resolve(Preferences.SpeechListener) == SpeechListeners.Parakeet) return false;
+        if (!NeedsListenerNotice) return false;
         Preferences.ListenerNoticeSeen = true;
         try { SavePreferences(); } catch { Preferences.ListenerNoticeSeen = false; throw; }
         return true;
@@ -211,8 +212,10 @@ public sealed class StateStore
     public void SwitchToParakeet()
     {
         string previous = Preferences.SpeechListener;
+        bool seen = Preferences.ListenerNoticeSeen;
         Preferences.SpeechListener = SpeechListeners.Parakeet;
-        try { SavePreferences(); } catch { Preferences.SpeechListener = previous; throw; }
+        Preferences.ListenerNoticeSeen = true;
+        try { SavePreferences(); } catch { Preferences.SpeechListener = previous; Preferences.ListenerNoticeSeen = seen; throw; }
     }
     public void SavePreferences() { Preferences.Validate(); Write("settings.json", Preferences); }
     public void Add(Transcript transcript) { History.Insert(0, transcript); Write("history.json", History); }

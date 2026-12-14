@@ -129,7 +129,17 @@ public static class UninstallEntry
     {
         string folder = AppIdentity.Release.InstallFolder!;
         return name.Equals(folder, StringComparison.OrdinalIgnoreCase) || name.Equals(folder + ".new", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith(folder + ".previous-", StringComparison.OrdinalIgnoreCase) || name.StartsWith(folder + ".failed-", StringComparison.OrdinalIgnoreCase);
+            || IsPrevious(name) || IsRemoving(name) || Numbered(name, ".failed-");
+    }
+
+    public static bool IsPrevious(string name) => Numbered(name, ".previous-");
+    public static bool IsRemoving(string name) => Numbered(name, ".removing-");
+
+    static bool Numbered(string name, string suffix)
+    {
+        string prefix = AppIdentity.Release.InstallFolder + suffix;
+        return name.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            && Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
     }
 
     public const string ConfirmQuestion = "Remove pFlow from this PC?";

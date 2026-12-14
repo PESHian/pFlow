@@ -116,7 +116,7 @@ internal sealed partial class Program : Application
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(RefreshTrayIcon);
             tray.DoubleClick += (_, _) => Dispatcher.Invoke(OpenSettings);
             if (args.Contains("--settings")) OpenSettings();
-            if (TakeNotice(store.TakeListenerNotice)) {
+            if (store.NeedsListenerNotice) {
                 OpenSettings();
                 var notice = new Window { Title = "A new listener is here", Width = 440, SizeToContent = SizeToContent.Height,
                     Owner = settings, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
@@ -131,11 +131,13 @@ internal sealed partial class Program : Application
                         if (label == "Switch to the new listener") {
                             if (!whisper.ParakeetFilesPresent) {
                                 MessageBox.Show("In Settings, under Speech listener, download Parakeet. Whisper keeps working while it downloads. Then choose Parakeet to switch.", "Download Parakeet before switching");
-                                notice.Close(); return;
+                                if (!quitting) notice.Close();
+                                return;
                             }
                             button.IsEnabled = false;
                             try { await whisper.ParakeetModelDownload.Verify(CancellationToken.None); }
-                            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { button.IsEnabled = true; MessageBox.Show("The Parakeet model could not be checked. Your current listener is still selected.", "pFlow"); return; }
+                            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { if (quitting) return; button.IsEnabled = true; MessageBox.Show("The Parakeet model could not be checked. Your current listener is still selected.", "pFlow"); return; }
+                            if (quitting || !notice.IsVisible) return;
                             try { store.SwitchToParakeet(); }
                             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { button.IsEnabled = true; MessageBox.Show("Your listener choice could not be saved. Your current listener is still selected.", "pFlow"); return; }
                             notice.Close(); settings?.Close(); OpenSettings(); return;
@@ -145,15 +147,16 @@ internal sealed partial class Program : Application
                     panel.Children.Add(button);
                 }
                 notice.Content = panel; notice.ShowDialog();
+                // Shutdown also closes the dialog. The choice is still unanswered
+                // and the startup card has already been closed.
+                if (quitting) return;
+                try { store.TakeListenerNotice(); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { InsertionLog.Record("notice not saved: " + error.GetType().Name); }
             }
             // Once per start: where pFlow is and how to dictate. Goes away on its own.
             prompt.ShowNotice(StartNotice.Body(KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))), StartNotice.Settings, TimeSpan.FromSeconds(12));
+            if (ThisCopy.Identity.IsRelease) PreviousInstalls.AfterStart(() => quitting || recorder != null || operations.Busy, InsertionLog.Record);
         } catch (Exception error) { MessageBox.Show(error.Message, "pFlow could not start"); Quit(); }
-    }
-    bool TakeNotice(Func<bool> take)
-    {
-        try { return take(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { InsertionLog.Record("notice not saved: " + error.GetType().Name); return false; }
     }
     internal Forms.ContextMenuStrip CreateTrayMenu()
     {

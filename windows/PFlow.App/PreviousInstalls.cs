@@ -1,0 +1,119 @@
+using System.Runtime.InteropServices;
+
+namespace PFlow.Windows;
+
+internal static class PreviousInstalls
+{
+    [DllImport("shell32.dll")]
+    static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
+
+    internal static void AfterStart(Func<bool> busy, Action<string> log) => _ = Task.Run(async () => {
+        try {
+            // The helper watches for an early exit for two seconds before accepting the restart.
+            await Task.Delay(5000);
+            if (busy() || SHGetKnownFolderPath(new Guid("5CD7AEE2-2219-4A67-B85D-6C9CE15660CB"), 0, IntPtr.Zero, out var raw) != 0) return;
+            string? programs;
+            try { programs = Marshal.PtrToStringUni(raw); } finally { Marshal.FreeCoTaskMem(raw); }
+            if (programs != null) Sweep(programs, Environment.ProcessPath, PreviousFiles.For, Running, busy, log);
+        } catch { } // Maintenance is optional. An unreadable tree can wait until another start.
+    });
+
+    static bool Running(string folder, IEnumerable<string> files)
+    {
+        foreach (var exe in files.Where(p => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))) {
+            foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe))) {
+                using (process) {
+                    string? path = process.MainModule?.FileName;
+                    if (path == null || path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static void Ordinary(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException();
+    }
+
+    internal static void Sweep(string programs, string? me, Func<string, bool, HashSet<string>?> inventory,
+        Func<string, IEnumerable<string>, bool> running, Func<bool> busy, Action<string> log)
+    {
+        var parent = new DirectoryInfo(programs);
+        string install = Path.Combine(parent.FullName, "pFlow");
+        if (!string.Equals(me, Path.Combine(install, "pFlow.exe"), StringComparison.OrdinalIgnoreCase)) return;
+        for (var dir = parent; dir != null; dir = dir.Parent) Ordinary(dir.FullName);
+        Ordinary(install);
+        string record = Path.Combine(install, "previous-install.txt");
+        string? keep = null;
+        if (File.Exists(record)) {
+            Ordinary(record);
+            if (new FileInfo(record).Length > 80) return;
+            keep = File.ReadAllText(record).TrimEnd('\r', '\n');
+            if (!UninstallEntry.IsPrevious(keep)) return;
+        }
+        var dirs = parent.GetDirectories();
+        var previous = dirs.Where(d => UninstallEntry.IsPrevious(d.Name)).ToArray();
+        bool recorded = previous.Any(d => d.Name.Equals(keep, StringComparison.OrdinalIgnoreCase));
+        var latest = previous.Select(d => d.CreationTimeUtc).DefaultIfEmpty().Max();
+        foreach (var dir in dirs) {
+            if (busy()) return;
+            bool removing = UninstallEntry.IsRemoving(dir.Name);
+            if (!removing && (!UninstallEntry.IsPrevious(dir.Name) ||
+                (recorded ? dir.Name.Equals(keep, StringComparison.OrdinalIgnoreCase) : dir.CreationTimeUtc == latest))) continue;
+            try {
+                string path = dir.FullName;
+                var first = Inspect(path, removing, inventory);
+                if (running(path, first.Keys) || busy()) continue;
+                if (!removing) {
+                    string target = Path.Combine(parent.FullName, "pFlow.removing-" + Guid.NewGuid().ToString("N"));
+                    Directory.Move(path, target);
+                    path = target;
+                }
+                var final = Inspect(path, true, inventory);
+                if (!first.SequenceEqual(final) || running(path, final.Keys)) continue;
+                // Never recurse into anything discovered later. Delete the version witness last,
+                // so an interrupted removal can still be checked against its original catalogue.
+                foreach (string name in final.Keys.OrderBy(n => n == "pFlow.exe").ThenByDescending(n => n.Length)) {
+                    if (busy()) return;
+                    string entry = Path.Combine(path, name);
+                    for (var p = entry; p != null; p = Path.GetDirectoryName(p)) Ordinary(p);
+                    if (final[name].Size < 0) Directory.Delete(entry);
+                    else File.Delete(entry);
+                }
+                Directory.Delete(path);
+                log($"removed {dir.Name} entries={final.Count} bytes={final.Values.Sum(v => Math.Max(0, v.Size))}");
+            } catch { } // In use, changed, or not ours. Leave it alone.
+        }
+    }
+
+    static SortedDictionary<string, (long Size, long Time)> Inspect(string path, bool removing, Func<string, bool, HashSet<string>?> inventory)
+    {
+        var entries = new SortedDictionary<string, (long Size, long Time)>(StringComparer.Ordinal);
+        Ordinary(path);
+        string exe = Path.Combine(path, "pFlow.exe");
+        if (removing && !Directory.EnumerateFileSystemEntries(path).Any()) return entries;
+        Ordinary(exe);
+        var files = inventory(exe, removing) ?? throw new IOException();
+        var dirs = files.SelectMany(name => name.Select((c, i) => c == '/' ? name[..i] : null).OfType<string>()).ToHashSet();
+        void Visit(DirectoryInfo folder)
+        {
+            foreach (var entry in folder.EnumerateFileSystemInfos()) {
+                Ordinary(entry.FullName);
+                string name = Path.GetRelativePath(path, entry.FullName).Replace(Path.DirectorySeparatorChar, '/');
+                if (entry is DirectoryInfo child) {
+                    if (!dirs.Contains(name)) throw new IOException();
+                    entries.Add(name, (-1, 0)); // NTFS can refresh a directory timestamp on rename.
+                    Visit(child);
+                } else {
+                    if (!files.Contains(name)) throw new IOException();
+                    using var handle = File.Open(entry.FullName, FileMode.Open, FileAccess.Read, FileShare.None);
+                    entries.Add(name, (handle.Length, File.GetLastWriteTimeUtc(handle.SafeFileHandle).Ticks));
+                }
+            }
+        }
+        Visit(new DirectoryInfo(path));
+        if (!removing && !files.All(entries.ContainsKey)) throw new IOException();
+        return entries;
+    }
+}

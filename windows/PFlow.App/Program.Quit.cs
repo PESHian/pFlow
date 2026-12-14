@@ -4,11 +4,14 @@ internal sealed partial class Program
 {
     bool quitting;
 
-    async Task QuitOnce()
+    async Task QuitOnce(int deadlineMs = 2500)
     {
         if (quitting) return;
         quitting = true;
-        try { await TearDown(); }
+        // Leave time before Setup and takeover reach their four-second limit.
+        // OnExit aborts any engine that didn't finish draining.
+        try { await TearDown().WaitAsync(TimeSpan.FromMilliseconds(deadlineMs)); }
+        catch (TimeoutException) { }
         finally { Shutdown(); }
     }
 }

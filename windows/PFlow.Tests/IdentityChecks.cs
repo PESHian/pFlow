@@ -22,7 +22,7 @@ internal static class IdentityChecks
         Check("the release registers its Installed apps row, repoints the Run key, takes over older copies and installs updates",
             release.RegistersUninstallEntry && release.RepointsRunKey && release.TakesOverOtherCopies && release.InstallsUpdates);
         Check("the Installed apps row is still the release's", UninstallEntry.KeyPath == release.UninstallKey && UninstallEntry.DisplayName == "pFlow by Pesh"
-            && UninstallEntry.OwnsFolder("pFlow") && UninstallEntry.OwnsFolder("pFlow.previous-x") && !UninstallEntry.OwnsFolder("pFlow Dev") && !UninstallEntry.OwnsFolder("pFlowDev"));
+            && UninstallEntry.OwnsFolder("pFlow") && UninstallEntry.OwnsFolder("pFlow.previous-0123456789abcdef0123456789abcdef") && !UninstallEntry.OwnsFolder("pFlow Dev") && !UninstallEntry.OwnsFolder("pFlowDev"));
         Check("pFlow Dev has its own data folder, program, lock and signals, Run value and shortcut",
             dev.Kind == "dev" && !dev.IsRelease && dev.DataFolder == "pFlow Dev" && dev.ProcessName == "pFlowDev" && dev.Executable == "pFlowDev.exe"
             && dev.InstanceLock == @"Local\pFlow-by-Pesh-Windows-Dev" && dev.QuitSignal == @"Local\pFlow-by-Pesh-Windows-Dev-quit"

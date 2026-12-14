@@ -6,6 +6,8 @@ await TakePowerChecks.Run();
 await PFlow.Windows.Program.CheckQuit();
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());
 try {
+    PreviousChecks.Run(Path.Combine(root, "retention"));
+    if (args.Contains("--retention-only")) return;
     if (args.Contains("--delivery-only")) { await DeliveryChecks.Run(root); await LiveCursorPipelineChecks.Run(root); return; }
     foreach (bool primary in new[] { true, false }) {
         var store = new StateStore(Path.Combine(root, primary.ToString()));

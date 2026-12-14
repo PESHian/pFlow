@@ -40,6 +40,7 @@ try {
     if (Test-Path $destination) {
         $previous = "$destination.previous-$([Guid]::NewGuid().ToString('N'))"
         Move-Item -LiteralPath $destination -Destination $previous
+        Set-Content -LiteralPath (Join-Path $staging "previous-install.txt") -Value ([IO.Path]::GetFileName($previous)) -Encoding ASCII
     }
     Move-Item -LiteralPath $staging -Destination $destination
 } catch {
