@@ -65,7 +65,7 @@ internal static class Program
             if (launch) Process.Start(new ProcessStartInfo(installed, "--settings") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(installed) });
             window.Hide();
             string done = launch ? "pFlow is installed and open. Look for its icon in the tray, near the clock." : "pFlow is installed.";
-            if (loginFailed) done += " pFlow couldn’t change when it opens. Check Startup apps in Windows Settings.";
+            if (loginFailed) done = LoginFailure;
             if (!quiet) MessageBox.Show(done, Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             else if (loginFailed) Console.Error.WriteLine(done);
             return 0;
@@ -222,6 +222,7 @@ internal static class Program
         }
     }
 
+    const string LoginFailure = "pFlow is installed. It could not set itself to open when you log in. You can turn that on in pFlow's Settings.";
     static bool RunInstall(string root, bool desktop)
     {
         string shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -240,7 +241,7 @@ internal static class Program
             string reason = lines.FirstOrDefault(l => l.EndsWith('.') && !l.StartsWith('+') && !l.StartsWith("At ")) ?? string.Join("\n", lines.TakeLast(5));
             throw new InvalidOperationException(reason.Length > 0 ? reason : "The install script failed.");
         }
-        return output.Split('\n').Any(line => line.Trim() == "login-failed");
+        return output.Split('\n').Any(line => line.Trim() == LoginFailure);
     }
 
     /// A read-only view of one part of a file, so ZipArchive sees the package as a whole ZIP.

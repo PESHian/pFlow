@@ -9,11 +9,11 @@ if (!(Test-Path "$Source\pFlow.exe") -or !(Test-Path "$Source\engine\whisper-cli
 $swap = Enter-PFlowLock Swap
 if (!$swap) { throw 'pFlow is already being installed. Wait for it to finish, then try again.' }
 try {
-function Test-PFlowLogin {
+function Test-PFlowLogin([ref]$note) {
     if (!$SharedModelDirectory -or $env:LOCALAPPDATA -ne [Environment]::GetFolderPath('LocalApplicationData')) { return $false }
     $desktop=[Environment]::GetFolderPath('Desktop')
     if (!$desktop -or !$env:APPDATA) { return $false }
-    foreach ($path in $destination,"$cv\Uninstall\pFlow by Pesh","$desktop\pFlow by Pesh.lnk","$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk") {
+    foreach ($path in "$cv\Uninstall\pFlow by Pesh","$desktop\pFlow by Pesh.lnk","$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk") {
         if (Test-Path -LiteralPath $path) { return $false }
     }
     # An interrupted swap can leave the program folder missing.
@@ -21,6 +21,10 @@ function Test-PFlowLogin {
     if ((Test-Path -LiteralPath $parent) -and (Get-ChildItem -LiteralPath $parent -Filter 'pFlow.*' -Force)) { return $false }
     $data=Join-Path $env:LOCALAPPDATA 'pFlow'
     $restore=Test-Path -LiteralPath "$data\login-on" -PathType Leaf
+    if ($restore) {
+        if ((Get-Item -LiteralPath $data -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        $note.Value="$data\login-on"
+    }
     if (!$restore -and (Test-Path -LiteralPath $data)) { return $false }
     if ((Test-Path -LiteralPath $runKey) -and $null -ne (Get-ItemProperty -LiteralPath $runKey).'pFlow by Pesh') { return $false }
     foreach ($key in "$cv\Explorer\StartupApproved\Run","$cv\Explorer\StartupApproved\Run32") {
@@ -32,7 +36,9 @@ function Test-PFlowLogin {
 }
 $cv="HKCU:\Software\Microsoft\Windows\CurrentVersion"
 $runKey="$cv\Run"
-try { $enableLogin=Test-PFlowLogin } catch { $enableLogin=$false; Write-Output 'login-failed' }
+$loginFailure="pFlow is installed. It could not set itself to open when you log in. You can turn that on in pFlow's Settings."
+$loginNote=$null
+try { $enableLogin=Test-PFlowLogin ([ref]$loginNote) } catch { $enableLogin=$false; Write-Output $loginFailure }
 $staging = "$destination.new-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force (Split-Path $destination -Parent) | Out-Null
 New-Item -ItemType Directory -Path $staging | Out-Null
@@ -99,10 +105,14 @@ public static class PFlowShellIconRefresh { [DllImport("shell32.dll")] public st
 '@
 }
 [PFlowShellIconRefresh]::SHChangeNotify(0x08000000,0,[IntPtr]::Zero,[IntPtr]::Zero)
+if ($loginNote) {
+    try { Remove-Item -LiteralPath $loginNote -ErrorAction Stop }
+    catch { $enableLogin=$false; Write-Output $loginFailure }
+}
 if ($enableLogin) {
     try {
         if (!(Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -ItemType Directory | Out-Null }
         New-ItemProperty -LiteralPath $runKey -Name 'pFlow by Pesh' -PropertyType String -Value ('"' + $destination + '\pFlow.exe"') | Out-Null
-    } catch { Write-Output 'login-failed' }
+    } catch { Write-Output $loginFailure }
 }
 } finally { $swap.ReleaseMutex(); $swap.Dispose() }

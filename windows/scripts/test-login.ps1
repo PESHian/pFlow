@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $source=Get-Content -Raw "$PSScriptRoot/install-windows.ps1"
 $start=$source.IndexOf('function Test-PFlowLogin')
 $end=$source.IndexOf('$staging =')
-$finish=$source.IndexOf('if ($enableLogin)')
+$finish=$source.IndexOf('if ($loginNote)')
 $swap=$source.IndexOf('Move-PFlowDirectory $staging $destination')
 if($start -lt 0 -or $end -le $start -or $swap -lt $end -or $finish -le $swap -or $finish -le $source.IndexOf('[PFlowShellIconRefresh]::SHChangeNotify')){throw 'Missing login decision before staging or write after installation'}
 $body=$source.Substring($start,$end-$start)+$source.Substring($finish,$source.LastIndexOf('} finally { $swap')-$finish)
@@ -12,6 +12,7 @@ $body=$body.Replace('HKCU:', '$hive')
 if($body -match 'Registry|HKCU:'){throw 'Unexpected registry access'}
 $install=[scriptblock]::Create($body)
 function Get-ItemProperty($LiteralPath) {
+    if(!(Test-Path -LiteralPath $LiteralPath)){throw 'missing key on read'}
     if($case -eq 'denied'){throw 'denied'}
     if($LiteralPath -like '*StartupApproved*'){return @{ 'pFlow by Pesh'=$approved }}
     if($LiteralPath -notlike '*CurrentVersion\Run'){throw 'unexpected key'}
@@ -19,6 +20,7 @@ function Get-ItemProperty($LiteralPath) {
 }
 function New-ItemProperty($LiteralPath,$Name,$Value,$PropertyType) {
     if($case -eq 'write denied'){throw 'denied'}
+    if(!(Test-Path -LiteralPath $LiteralPath)){throw 'missing key on write'}
     $writes.Add("$LiteralPath|$Name|$Value|$PropertyType")
 }
 $root=Join-Path ([IO.Path]::GetTempPath()) ('pflow login '+[guid]::NewGuid())
@@ -62,7 +64,13 @@ try {
     $result=& $install
     $expected=if($case -in 'fresh','no run key','kept on','kept approved'){"$run|pFlow by Pesh|`"$destination\pFlow.exe`"|String"}else{''}
     if(($writes -join ',').Replace('\','/') -cne $expected.Replace('\','/')){throw "FAIL: login $case"}
-    if(($case -in 'denied','write denied') -ne ($result -contains 'login-failed')){throw "FAIL: login warning $case"}
+    if(($case -in 'denied','write denied') -ne ($result -contains "pFlow is installed. It could not set itself to open when you log in. You can turn that on in pFlow's Settings.")){throw "FAIL: login warning $case"}
+    if($case -eq 'kept on'){
+        # Switch Off, then install and uninstall a pre-marker copy with data kept.
+        $writes.Clear()
+        $null=& $install
+        if($writes.Count){throw 'FAIL: old uninstall revived a consumed On choice'}
+    }
     "PASS: login $case"
   }
 } finally {

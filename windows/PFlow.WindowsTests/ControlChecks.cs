@@ -14,6 +14,7 @@ internal static partial class Program
     static void NativeControls()
     {
         _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        NativeLogin();
         NativePreviewCard();
         NativePreviewShows();
         NativePromptCard();

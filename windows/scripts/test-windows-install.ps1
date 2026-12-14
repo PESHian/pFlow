@@ -74,8 +74,13 @@ if ($Setup) {
             # A protected record must not strand the application after its shortcuts are gone.
             if ($ReadOnlyRollback) { (Get-Item "$programs\pFlow.rollback").IsReadOnly=$true }
             $marker=Join-Path $dataDir 'login-on'
-            $owned=$savedRun -eq ('"'+$installed+'\pFlow.exe"')
-            if (!$savedRun) { New-Item -ItemType File $marker | Out-Null }
+            if (!(Test-Path $runKey)) { New-Item $runKey | Out-Null }
+            if ($ReadOnlyRollback) {
+                Remove-ItemProperty $runKey -Name 'pFlow by Pesh' -ErrorAction SilentlyContinue
+                New-Item -ItemType File $marker | Out-Null
+            } else {
+                Set-ItemProperty $runKey -Name 'pFlow by Pesh' -Value ('"'+$installed+'\pFlow.exe"')
+            }
             $partial=Join-Path $fixture 'partial.txt'
             $u=Start-Process -FilePath "$installed\pFlow.exe" -ArgumentList '--uninstall','--quiet' -PassThru -NoNewWindow -RedirectStandardError $partial
             $null=$u.Handle
@@ -92,11 +97,12 @@ if ($Setup) {
             Check ((Test-Path "$programs\pFlowNotes\keep.txt") -and (Test-Path "$programs\pFlow backup\keep.txt")) 'uninstall left sibling folders with similar names alone'
             Check (!(Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk")) 'uninstall removed the Start menu shortcut'
             Check ($null -eq (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).'pFlow by Pesh') 'uninstall removed the login entry'
-            if (!$savedRun -or $owned) { Check ((Test-Path $marker) -eq $owned) 'uninstall remembered the current login choice' }
+            Check ((Test-Path $marker) -eq (!$ReadOnlyRollback)) 'uninstall remembered the current login choice'
             Check (!(Test-Path $uninstKey)) 'uninstall removed the Installed apps row'
             Check (Test-Path "$dataDir\settings.json") 'quiet uninstall keeps settings and History'
         } finally {
-            if($savedRun){New-Item $runKey -Force | Out-Null;Set-ItemProperty $runKey -Name 'pFlow by Pesh' -Value $savedRun}
+            if($null -ne $savedRun){Set-ItemProperty $runKey -Name 'pFlow by Pesh' -Value $savedRun}
+            else {Remove-ItemProperty $runKey -Name 'pFlow by Pesh' -ErrorAction SilentlyContinue}
             if($savedUninst){New-Item $uninstKey -Force | Out-Null;foreach($p in $savedUninst.PSObject.Properties){if($p.Name -notlike 'PS*'){Set-ItemProperty $uninstKey -Name $p.Name -Value $p.Value}}}
             if($savedDesk){[IO.File]::WriteAllBytes($deskLink,$savedDesk)}
         }

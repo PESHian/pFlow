@@ -60,7 +60,7 @@ internal static class Uninstaller
             if (keepData) try {
                 using var run = Registry.CurrentUser.OpenSubKey(RunKey);
                 LoginChoice.Remember(DataRoot, installRoot, run?.GetValue(Identity.RunValue) as string);
-            } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { failed = error; }
+            } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { /* Keeping a preference is optional. */ }
             bool textServiceRemoved = TextServiceRegistration.UnregisterElevated();
             foreach (string link in new[] { Path.Combine(Roaming, "Microsoft", "Windows", "Start Menu", "Programs", Identity.Shortcut), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), Identity.Shortcut) })
                 if (File.Exists(link)) File.Delete(link);

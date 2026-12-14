@@ -353,41 +353,56 @@ internal sealed partial class SettingsWindow : Window
     static TextBlock Muted(string value) { var line = Text(value); line.FontSize = 12; line.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); return line; }
     void LoginSwitch(StackPanel panel)
     {
-        const string runKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        const string failure = "pFlow couldn’t change when it opens. Check Startup apps in Windows Settings.";
-        var name = ThisCopy.Identity.RunValue;
         var box = Check(panel, "Open pFlow when I log in", "On: pFlow opens automatically. Off: you open it yourself.", false);
+        var note = Muted(""); note.Visibility = Visibility.Collapsed;
+        panel.Children.Add(note);
+        BindLogin(box, Registry.CurrentUser, text => {
+            note.Text = text;
+            note.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        });
+    }
+    internal static void BindLogin(CheckBox box, RegistryKey user, Action<string> report)
+    {
+        const string runKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string failure = "pFlow couldn't change this. Try again.";
+        var name = ThisCopy.Identity.RunValue;
+        bool reading = false;
         void Read()
         {
+            reading = true;
             try {
-                using var run = Registry.CurrentUser.OpenSubKey(runKey);
+                using var run = user.OpenSubKey(runKey);
                 bool on = run?.GetValue(name) != null;
-                bool disabled = on && new[] { "Run", "Run32" }.Any(folder => {
-                    using var approval = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\" + folder);
+                bool disabled = new[] { "Run", "Run32" }.Any(folder => {
+                    using var approval = user.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\" + folder);
                     return LoginChoice.Disabled(approval?.GetValue(name));
                 });
                 box.IsChecked = on && !disabled;
                 if (disabled) {
                     box.IsEnabled = false;
-                    panel.Children.Add(Muted("Windows has turned this off. You can turn it on in Startup apps."));
+                    report("Windows has turned this off. You can turn it on in Startup apps.");
                 }
             } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
                 box.IsEnabled = false;
-                panel.Children.Add(Muted(failure));
-            }
+                report(failure);
+            } finally { reading = false; }
         }
         Read();
-        box.Click += (_, _) => {
+        box.Checked += Changed;
+        box.Unchecked += Changed;
+        void Changed(object sender, RoutedEventArgs args)
+        {
+            if (reading || !box.IsEnabled) return;
+            report("");
             try {
-                using var key = Registry.CurrentUser.CreateSubKey(runKey);
+                using var key = user.CreateSubKey(runKey);
                 if (box.IsChecked == true) key.SetValue(name, "\"" + Environment.ProcessPath + "\"");
                 else key.DeleteValue(name, false);
             } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
-                box.IsChecked = box.IsChecked != true;
-                MessageBox.Show(failure, "pFlow");
+                report(failure);
             }
             Read();
-        };
+        }
     }
     string? Blocked() => busy() ? "Finish or cancel dictation first." : null;
     UIElement Dictionary()
