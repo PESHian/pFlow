@@ -81,10 +81,8 @@ public abstract class ClipboardHold<T> : IDisposable where T : class
     /// not (a newer copy); otherwise whether every item went back, with the sequence number the clipboard has after.
     protected abstract bool? PutBack(T copy, uint ours, out uint clipboard);
     protected abstract void Free(T copy);
-    /// However the take ends. A return still to make waits in Returns. Fix round 2: a take that took over a waiting
-    /// return's copy and ended before its words went on (a refused check, Escape, a busy or changed clipboard, any
-    /// throw) gives the copy back to that return, which waits on as before: the same app, the same 30 s, never over a
-    /// newer copy. Only a copy nobody needs any more is freed.
+    /// However the take ends: a return still to make waits in Returns. A take that took over a waiting return's copy
+    /// and ended before its words went on gives the copy back to that return, which waits on as before.
     public void Dispose()
     {
         if (Preserve && Installed && !restored) { if (!returns.Waiting.Contains(this)) returns.Waiting.Add(this); return; }

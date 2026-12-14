@@ -90,13 +90,12 @@ struct ActivationKey: Hashable, Identifiable {
     // MARK: Which keys can be chosen
 
     /// Why `keyCode` can't be the activation key, said plainly; nil when it can.
-    /// Escape is not here: it stops a recording, and while a key is being
-    /// learned it cancels, so it is never learned.
+    /// Escape is reserved for dialogs and key learning, so it is never learned.
     static func refusal(for keyCode: UInt16) -> String? {
         let code = Int(keyCode)
         switch code {
         case kVK_Escape:
-            return "Escape stops a recording, so it can't start one. Press another key."
+            return "Escape cancels dialogs and key selection, so it can't start dictation. Press another key."
         case kVK_CapsLock:
             return "Caps Lock turns capitals on and off. Press another key."
         case kVK_Function:

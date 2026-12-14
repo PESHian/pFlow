@@ -38,43 +38,25 @@ internal static partial class Program
         try {
             foreach (string browser in new[] { "edge", "chrome" })
             foreach (var (variant, live, final) in PlaceholderTakes)
-            foreach (string mode in new[] { LiveTextModes.Off, LiveTextModes.TypeInApp }) {
+            foreach (string mode in new[] { LiveTextModes.Off, LiveTextModes.Show }) {
                 string name = $"{browser} {variant} {mode}";
                 var page = await OpenPlaceholderPage(browser, variant);
                 try {
                     var target = InsertionTarget.Capture(); string before = UiaText();
-                    Console.WriteLine($"PLACEHOLDER {name}: field={target.Kind} before=[{Visible(before)}] helpText=[{Facts(f => f.Current.HelpText)}] classes=[{ClassFacts()}] emptyEditor={(target.EmptyEditor is { } start ? "yes text=[" + start.Text + "]" : "no")}");
-                    string liveSeen = ""; LiveTyping? typing = null;
-                    if (mode == LiveTextModes.TypeInApp) {
-                        var field = target.LiveField(out string why);
-                        var slot = new LiveInlineSlot();
-                        var refused = slot.Begin("w3", field, out string detail);
-                        Console.WriteLine($"PLACEHOLDER {name}: live typing {(refused == null ? "started" : "refused: " + refused + " (" + (field == null ? why : detail) + ")")}");
-                        foreach (string words in live) { if (slot.Reconcile("w3", words) is LiveStop stop) Console.WriteLine($"PLACEHOLDER {name}: typing stopped: {stop}"); await Task.Delay(400); }
-                        liveSeen = Shown(page.Window);
-                        Console.WriteLine($"PLACEHOLDER {name}: live words shown [{Visible(liveSeen)}]");
-                        // As Program.TypingFor: the take's typing goes to the pipeline only when it began.
-                        if (refused == null) typing = new LiveTyping(text => slot.Finalize("w3", text), () => slot.Typed("w3"), () => slot.Cancel("w3"), () => slot.Collapse("w3"), () => slot.Selection("w3"));
-                    }
+                    Console.WriteLine($"PLACEHOLDER {name}: field={target.Kind} before=[{Visible(before)}] helpText=[{Facts(f => f.Current.HelpText)}] classes=[{ClassFacts()}]");
                     int historyBefore = rig.Store.History.Count;
-                    var delivered = await pipeline.Deliver(new DictationPipeline.Prepared(final, null, TextProcessing.WordCount(final), false), 2, target, rig.Owner.Handle, (_, _) => { }, CancellationToken.None, typing);
+                    RequirePrivateClipboard();
+                    var delivered = await pipeline.Deliver(new DictationPipeline.Prepared(final, null, TextProcessing.WordCount(final)), 2, target, rig.Owner.Handle, (_, _) => { }, CancellationToken.None, spacing: new CaretSpacing());
                     string status = delivered.Status;
-                    if (delivered.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, rig.Capsule.Handle);
+                    if (delivered.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, rig.Capsule.Handle, offer.Card);
                     await Task.Delay(700);
                     string shown = Shown(page.Window), after = UiaText();
-                    // The card as the person sees it: on screen, holding the words; and History holds this take's words once.
                     bool card = delivered.Prompt is { } p && p.Text == final && prompt.IsVisible && prompt.WordsShown && prompt.Words == final;
                     bool history = rig.Store.History.Count == historyBefore + 1 && rig.Store.History[0].Text == final && rig.Store.History[0].InsertionStatus == status;
                     prompt.Dismiss();
-                    bool once = shown == final, liveOnce = mode == LiveTextModes.Off || CountOf(liveSeen, "Fictional") == 1;
-                    // (d), the Mac rule in both modes (orchestrator 2026-10-28): a field that reads as it did before took nothing,
-                    // so the words go to History and the Copy card. Type mode's live typing reads its own keys back through the
-                    // placeholder view, where words equal to the placeholder read as the placeholder: it can never see them land,
-                    // so Type mode always ends with the card. Off mode lands only when the field's read changed (the placeholder
-                    // read carries a line break the typed words do not). The harness's whole-field read is not the live view.
-                    bool asBefore = ReadBack.AsBefore(after, before), landedExpected = variant != "same" || mode == LiveTextModes.Off && !asBefore;
-                    bool good = once && liveOnce && history && (landedExpected ? status == "Inserted" && !card : status != "Inserted" && card);
-                    string detailLine = $"shown [{Visible(shown)}] after=[{Visible(after)}] asBefore={asBefore} status [{status}] card={card} history={history} liveOnce={liveOnce} expected={(landedExpected ? "Inserted, no card" : "History + Copy card")}";
+                    bool once = shown == final;
+                    bool good = once && history && status == "Inserted" && !card;
+                    string detailLine = $"shown [{Visible(shown)}] after=[{Visible(after)}] status [{status}] card={card} history={history}";
                     Console.WriteLine($"PLACEHOLDER {name}: {detailLine}");
                     results.Add((name, good, detailLine));
                 } catch (Exception error) when (error is InvalidOperationException or ElementNotAvailableException or System.Runtime.InteropServices.COMException) {

@@ -54,15 +54,14 @@ internal static partial class Program
                 settings.Show(); settings.UpdateLayout(); Drain();
                 var headings = Descendants<TextBlock>(settings).Where(x => x.FontFamily.Source == "Consolas" && x.FontSize == 10).Select(x => x.Text).ToList();
                 Check("Live text has its own section right after Shortcut", headings.Count(x => x == "LIVE TEXT") == 1 && headings.IndexOf("LIVE TEXT") == headings.IndexOf("SHORTCUT") + 1);
-                var liveChoices = Descendants<RadioButton>(settings).Where(x => x.GroupName == "LiveText").ToList();
-                Check("Settings shows both Live text choices, no drop-down", liveChoices.Count == 2 && liveChoices.Select(x => (string)x.Tag).SequenceEqual(LiveTextModes.All.Select(c => c.Id))
-                    && liveChoices.All(x => x.IsVisible) && !Descendants<ComboBox>(settings).Any(x => System.Windows.Automation.AutomationProperties.GetName(x) == "Live text"));
-                Check("the saved Live text choice is the one selected", liveChoices.Single(x => x.IsChecked == true).Tag as string == LiveTextModes.Off);
-                liveChoices[1].IsChecked = true; Drain();
-                Check("picking Type in the current app saves it for the next take", new StateStore(root).Preferences.LiveTextMode == LiveTextModes.TypeInApp && liveChoices.Count(x => x.IsChecked == true) == 1);
-                liveChoices[0].IsChecked = true; Drain();
-                Check("picking Off saves it again", new StateStore(root).Preferences.LiveTextMode == LiveTextModes.Off);
-                var sound = Descendants<CheckBox>(settings).Single(x => x.Content as string == "Quiet start and stop sounds");
+                var live = Descendants<CheckBox>(settings).Single(x => x.Content as string == "Show my words in the app while I talk");
+                Check("Live words start on", live.IsVisible && live.IsChecked == true);
+                foreach (bool on in new[] { false, true, false }) {
+                    live.IsChecked = on; Drain();
+                    Check("Live words save each change", new StateStore(root).Preferences.LiveTextMode == (on ? LiveTextModes.Show : LiveTextModes.Off));
+                }
+                var sound = Descendants<CheckBox>(settings).Single(x => x.Content as string == SoundPreference.Label);
+                Check("Copy dictation uses unified label", Descendants<CheckBox>(settings).Any(x => x.Content as string == "Keep my words on the clipboard after pasting"));
                 bool previous = store.Preferences.Sounds;
                 var toggle = (IToggleProvider)UIElementAutomationPeer.CreatePeerForElement(sound).GetPattern(PatternInterface.Toggle);
                 toggle.Toggle(); Drain();
@@ -217,8 +216,9 @@ internal static partial class Program
                 anchor.Show(); Drain();
                 uint clipboard = Native.GetClipboardSequenceNumber();
                 card.ShowWords(words, "Focus changed. Your text is in History.", new WindowInteropHelper(anchor).Handle); Drain();
-                Check($"{theme} card shows without taking focus", card.IsVisible && !card.ShowActivated && !card.IsActive);
-                Check($"{theme} card shows the title, the plain reason and the exact words to copy", card.Title_ == InsertionPrompt.Title && card.Reason == "You switched to another window before pFlow could type." && card.Words == words && card.WordsShown && card.CopyShown);
+                Check($"{theme} card shows without taking focus", card.IsVisible && !card.ShowActivated && !card.IsActive
+                    && (Native.GetWindowLongPtr(card.Handle, -20).ToInt64() & 0x08000000) == 0x08000000);
+                Check($"{theme} card shows the title, the plain reason and the exact words to copy", card.Title_ == InsertionPrompt.Title && card.Reason == "You switched to another window before pFlow could paste." && card.Words == words && card.WordsShown && card.CopyShown);
                 var face = card.Card is Border b ? b.Background : Brushes.Black;
                 Check($"{theme} card text is readable: title, reason, words and the Copy label", Contrast(card.TitleBrush, face) >= 7 && Contrast(card.ReasonBrush, face) >= 4.5
                     && Contrast(card.WordsBrush, card.WordsBackground) >= 7 && Contrast(card.CopyBrush, card.CopyBackground) >= 4.5);
@@ -227,7 +227,7 @@ internal static partial class Program
                 if (shots != null) Shoot(card, Path.Combine(shots, $"prompt-{theme}.png"), theme == "light");
                 var copy = card.Card is Border border && border.Child is StackPanel stack ? stack.Children.OfType<StackPanel>().Last().Children.OfType<Button>().First() : null;
                 copy!.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Drain();
-                Check($"{theme} Copy puts exactly the words on the clipboard and says Copied", card.Copies == 1 && Native.GetClipboardSequenceNumber() != clipboard && Clipboard.GetText() == words && card.CopyLabel == InsertionPrompt.Copied);
+                Check($"{theme} Copy puts exactly the words on the clipboard and closes the card", card.Copies == 1 && Native.GetClipboardSequenceNumber() != clipboard && Clipboard.GetText() == words && !card.IsVisible);
                 // The words box focused inside pFlow's own window: a take must refuse, never target whatever hides behind the card.
                 // The cursor in the card: a take must refuse, never target whatever hides behind the card. Only pFlow's floating
                 // windows are refused; a window like Settings (not registered) with its own editable fields is not. A process started

@@ -1,7 +1,6 @@
 import Foundation
 import FoundationModels
 
-// Behind a protocol so the coordinator can be unit-tested with a fake.
 @MainActor
 protocol TranscriptCleaning: AnyObject {
     var isAvailable: Bool { get }
@@ -17,16 +16,10 @@ extension TranscriptCleaning {
 }
 
 /// Post-processes with the selected Apple model, on device by default.
-///
-/// Every failure path returns the input unchanged. This is a nicety; losing or
-/// delaying the user's words is never an acceptable trade for it.
 @MainActor
 final class TranscriptCleanupService: TranscriptCleaning {
     nonisolated static let chunkLimit = 2_000
 
-    /// Structured output rather than free text: the schema cannot carry chatty
-    /// framing like "Here is the cleaned transcript:", which would otherwise get
-    /// pasted along with the user's words.
     @Generable
     struct CleanedTranscript {
         @Guide(description: "The complete edited transcript. Group connected sentences into natural paragraphs, usually 2–5 sentences each, with a blank line between topics. Do not put each sentence on its own line. No preamble or commentary.")
@@ -92,21 +85,17 @@ final class TranscriptCleanupService: TranscriptCleaning {
     }
 
     static func instructions(cleanup: Bool, vocabulary: [String]) -> String {
-        var parts = [preamble]
-        if cleanup { parts.append(cleanupRules) }
-        if !vocabulary.isEmpty { parts.append(dictionaryRule(vocabulary)) }
-        if cleanup {
-            parts.append(closing)
-        } else {
-            parts.append("Change no wording. Return the text unchanged, preserving any existing paragraph breaks.")
-        }
-        return parts.joined(separator: "\n\n")
+        let conditionalRules: [String?] = [
+            preamble,
+            cleanup ? cleanupRules : nil,
+            vocabulary.isEmpty ? nil : dictionaryRule(vocabulary),
+            cleanup ? closing : "Change no wording. Return the text unchanged, preserving any existing paragraph breaks."
+        ]
+        return conditionalRules.compactMap { $0 }.joined(separator: "\n\n")
     }
 
     var isAvailable: Bool { IntelligenceSettings.shared.isAvailable }
 
-    /// Loads the model ahead of the first dictation so the first paste doesn't
-    /// pay a cold-start pause.
     func prewarm() {
         guard IntelligenceSettings.shared.mode == .onDevice, isAvailable else { return }
         IntelligenceSettings.shared.session(instructions: Self.preamble, using: .onDevice)?.prewarm()
@@ -194,7 +183,6 @@ final class TranscriptCleanupService: TranscriptCleaning {
                 let stream = session.streamResponse(
                     to: prompt,
                     generating: CleanedTranscript.self,
-                    // Deterministic: the same dictation always edits the same way.
                     options: GenerationOptions(samplingMode: .greedy)
                 )
                 for try await _ in stream { wordsCame() }
@@ -202,27 +190,22 @@ final class TranscriptCleanupService: TranscriptCleaning {
                 return try await stream.collect().content.text
             }
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !edited.isEmpty, Self.isFaithful(input: text, output: edited, vocabulary: vocabulary) else {
-                return text
-            }
+            if edited.isEmpty || !Self.isFaithful(input: text, output: edited, vocabulary: vocabulary) { return text }
             return edited
         } catch {
-            // Timeout, guardrail refusal, context overflow — all land here.
-            NSLog("pFlow: transcript post-processing fell back to the raw text: \(error.localizedDescription)")
+            NSLog("pFlow: cleanup could not finish; keeping the original text (error type: %@)", String(reflecting: type(of: error)))
             return text
         }
     }
 
-    /// Post-processing only removes, rearranges, or corrects the speaker's words,
-    /// so nearly every word of the output should already exist in the input or in
-    /// the input. Dictionary names cannot be introduced. A low ratio means the model answered the transcript
-    /// instead of editing it — the failure mode when a dictation reads like a
-    /// request — and the raw transcript is the safer paste.
     nonisolated static func isFaithful(input: String, output: String, vocabulary: [String] = [], preserveWording: Bool = true) -> Bool {
-        let digits: (String) -> [String] = {
-            $0.components(separatedBy: CharacterSet.decimalDigits.inverted).filter { !$0.isEmpty }
+        func numbers(in passage: String) -> [String] {
+            guard let scanner = try? NSRegularExpression(pattern: #"\p{Nd}+"#) else { return [] }
+            let source = passage as NSString
+            return scanner.matches(in: passage, range: NSRange(location: 0, length: source.length))
+                .map { source.substring(with: $0.range) }
         }
-        let inputNumbers = digits(input)
+        let inputNumbers = numbers(in: input)
         var outputForNumbers = output
         var formattedList = false
         // Formatting may add an ordered list to unnumbered speech. Only allow
@@ -238,11 +221,10 @@ final class TranscriptCleanupService: TranscriptCleaning {
                 formattedList = true
             }
         }
-        guard inputNumbers == digits(outputForNumbers) else { return false }
-        func words(_ s: String) -> [String] {
-            s.lowercased()
-                .components(separatedBy: CharacterSet.alphanumerics.inverted)
-                .filter { $0.count > 2 }
+        guard inputNumbers == numbers(in: outputForNumbers) else { return false }
+        func words(_ passage: String) -> [String] {
+            let boundaries = CharacterSet.alphanumerics.inverted
+            return passage.lowercased().components(separatedBy: boundaries).filter { $0.count >= 3 }
         }
         let allowed = Set(words(input))
         let outputWords = words(output)
@@ -298,9 +280,8 @@ final class TranscriptCleanupService: TranscriptCleaning {
             }
             guard required.allSatisfy({ retained[$0.key, default: 0] >= $0.value }) else { return false }
         }
-        // Too few significant words to judge either way; trust the model.
-        guard !outputWords.isEmpty else { return true }
-        let hits = outputWords.filter { allowed.contains($0) }.count
-        return Double(hits) / Double(outputWords.count) >= 0.6
+        if outputWords.count == 0 { return true }
+        let unsupportedCount = outputWords.filter { !allowed.contains($0) }.count
+        return unsupportedCount * 5 <= outputWords.count * 2
     }
 }

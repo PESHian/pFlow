@@ -42,7 +42,7 @@ struct GeneralNotesOnThisMacTests {
                 session: session, injector: injector, history: FakeHistory(), hud: hud, sounds: FakeSounds(),
                 cleaner: TranscriptCleanupService(), cleanupEnabled: { true }, vocabulary: { [] }, deviceName: { nil },
                 formatter: TemplateFormatter(), activeTemplate: { button ? general : nil },
-                availableTemplates: { [general, detailed, tuning] }, selectTemplate: { selected = $0 }, liveTextMode: { .typeInApp })
+                availableTemplates: { [general, detailed, tuning] }, selectTemplate: { selected = $0 }, liveTextMode: { .showWords })
             let logStart = ReasonLog.recent.count
             var keys = RightCommandActivation()
             let key = ProcessInfo.processInfo.systemUptime

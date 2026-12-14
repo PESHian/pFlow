@@ -12,11 +12,9 @@ internal sealed partial class DictationPipeline
         var clock = Stopwatch.StartNew();
         try { return await action(); } finally { Timing?.Invoke(name, clock.Elapsed.TotalMilliseconds); }
     }
-    internal const string CopyFailed = "Inserted, but it could not be copied to the clipboard. Copy it from History.";
-    /// `Prompt` carries the words for pFlow's "couldn't type this" card, with the
-    /// reason line, whenever the words did not go into the app (one rule: InsertionPrompt.Offer).
-    internal readonly record struct Result(string Status, string? Notice, (string Text, string Reason)? Prompt = null, bool TemplateNeedsDownload = false);
-    internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, bool ReportUnavailable, bool TemplateNeedsDownload = false);
+    internal readonly record struct PromptOffer(string Text, string Reason, DeliveryCard Card = DeliveryCard.CopyOnly);
+    internal readonly record struct Result(string Status, string? Notice, PromptOffer? Prompt = null);
+    internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, TemplateTakeOutcome TemplateOutcome = TemplateTakeOutcome.None);
     internal async Task<Prepared> Prepare(string audio, double seconds, string folder, Action<Phase, string?> state, CancellationToken cancel, Func<CancellationToken, Task<string?>>? pieces = null)
     {
         state(Phase.Processing, "Transcribing");
@@ -42,30 +40,35 @@ internal sealed partial class DictationPipeline
     internal async Task<Prepared> Shape(string raw, string folder, Action<Phase, string?> state, CancellationToken cancel, bool parakeet = false)
     {
         var preferences = store.Preferences;
-        bool localReady = preferences.UseLocalAI && textModel.FilesPresent;
-        string text = await DictionarySpelling.Resolve(raw, preferences.DictionaryReplacements,
-            localReady ? (source, candidates, token) => textModel.DictionaryChoices(source, candidates, folder, token) : null, cancel, parakeet: parakeet, log: InsertionLog.Record);
+        var availability = textModel.Availability(preferences);
+        string recognized = USSpelling.Finish(raw, preferences.Language, preferences.DictionaryReplacements.SelectMany(x => new[] { x.Heard, x.Replacement }).Concat(preferences.RecognitionTerms));
+        string text = await DictionarySpelling.Resolve(recognized, preferences.DictionaryReplacements,
+            availability.Ready ? (source, candidates, token) => textModel.DictionaryChoices(source, candidates, folder, token) : null, cancel, parakeet: parakeet, log: InsertionLog.Record);
         var spoken = TemplateCommand.Parse(text, preferences.Templates);
         if (spoken != null) text = spoken.Text;
         if (preferences.Cleanup) text = TextProcessing.RemoveFillers(text, preferences.DictionaryTerms, preferences.Language);
         if (preferences.Paragraphs) text = TextProcessing.Paragraphs(text);
         var template = spoken?.Template ?? preferences.Templates.FirstOrDefault(x => x.Id == preferences.ActiveTemplateId);
-        bool needsDownload = template?.NeedsAI == true && !textModel.FilesPresent;
-        if (string.IsNullOrWhiteSpace(text)) return new Prepared("", null, 0, false, needsDownload);
-        bool unavailable = template?.NeedsAI == true;
+        InsertionLog.Record("take template: " + (spoken != null ? "spoken command" : template != null ? "saved default" : "none"));
+        if (string.IsNullOrWhiteSpace(text)) return new Prepared("", null, 0, TemplateTakeOutcome.None);
+        bool modelSucceeded = false;
         string? rtf = null;
-        if (template != null && localReady && template.NeedsAI) {
+        if (template != null && template.NeedsAI && TemplateAvailability.CanChoose(template, availability)) {
             state(Phase.Processing, "Formatting");
             using var formatting = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             formatting.CancelAfter(TimeSpan.FromMinutes(3));
             try {
                 var report = await Measure("reportMs", () => textModel.Report(text, template, folder, formatting.Token));
-                if (report != null) { text = report.Value.Text; rtf = report.Value.Rtf; unavailable = false; }
+                if (report != null) { text = report.Value.Text; rtf = report.Value.Rtf; modelSucceeded = true; }
             } catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { }
             catch (Exception error) when (error is not OperationCanceledException) { InsertionLog.Record("report formatting failed: " + error.GetType().Name); }
+        } else if (template != null && !template.NeedsAI) {
+            var formatted = RichText.Render(text, template);
+            text = formatted.Text;
+            rtf = formatted.Rtf;
         }
-        else if (template != null && !template.NeedsAI) { var formatted = RichText.Render(text, template); text = formatted.Text; rtf = formatted.Rtf; }
+        var templateOutcome = TemplateAvailability.Outcome(template, availability, spoken != null, modelSucceeded);
         cancel.ThrowIfCancellationRequested();
-        return new Prepared(text, rtf, TextProcessing.WordCount(raw), unavailable, needsDownload);
+        return new Prepared(text, rtf, TextProcessing.WordCount(raw), templateOutcome);
     }
 }

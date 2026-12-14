@@ -22,7 +22,7 @@ internal static partial class Program
         public bool CanInsert => true;
         public string ApplicationName => "Fictional target";
         public string ApplicationId => "fictional-target";
-        public Task<string> Insert(string text, IntPtr clipboardOwner, bool keepClipboard, CancellationToken cancel, string? rtf = null) { Inserted.Add(text); return Task.FromResult("Inserted"); }
+        public Task<DeliveryResult> DeliverTake(string text, IntPtr clipboardOwner, bool keepClipboard, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null, Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = null) { Inserted.Add(text); return Task.FromResult(new DeliveryResult(true, "Inserted")); }
     }
 
     /// --final-priority: live windows that outlive their limit are canceled and
@@ -40,12 +40,11 @@ internal static partial class Program
             Check("the worker is warm before the take", worker != null);
             const string audio = "medium-1.wav";
             var pipeline = new DictationPipeline(store, whisper, new LocalTextModel(directory, PackageAssets));
-            // 1. Every live window outlives a 1 ms limit: canceled, counted as slow, live words end with the plain note.
-            var report = await FeedTake("final-priority", audio, LiveTextModes.TypeInApp, false, whisper, store, preview, capsule, windowLimit: TimeSpan.FromMilliseconds(1));
-            Check("two live windows slower than the limit end live words with the plain note", report.TooSlowAtMs > 0 && report.Windows == LiveSession.SlowWindowsBeforeStop && preview.Note == LiveTake.TooSlowNote);
-            Check("canceled live windows leave the warm worker running", whisper.WorkerId == worker);
-            Check("live stop returned at once after the slow windows", report.StopMs < 3000);
+            // 1. Slow live windows never end live words, warm worker survives, finished text inserted once.
+            var report = await FeedTake("final-priority", audio, LiveTextModes.Show, false, whisper, store, preview, capsule, windowLimit: TimeSpan.FromMilliseconds(1));
+            Check("slow live windows keep running and leave warm worker intact", whisper.WorkerId == worker && report.StopMs < 3000);
             var target = new FakeTarget();
+            RequirePrivateClipboard();
             var result = await pipeline.Run(Path.Combine(root, audio), report.AudioMs / 1000, target, directory, capsule.Handle, (_, _) => { }, CancellationToken.None, report.LiveWords);
             Check("the finished text is inserted exactly once", result.Status == "Inserted" && target.Inserted.Count == 1 && target.Inserted[0].Split(' ').Length > 20);
             Check("no toast after a normal finished pass", result.Notice == null);
@@ -57,6 +56,7 @@ internal static partial class Program
             //    nothing inserted, the live words kept once in History.
             var kept = new FakeTarget(); SpeechWorker.StallLimit = TimeSpan.FromMilliseconds(1);
             try {
+                RequirePrivateClipboard();
                 var stalled = await pipeline.Run(Path.Combine(root, audio), report.AudioMs / 1000, kept, directory, capsule.Handle, (_, _) => { }, CancellationToken.None, "Fictional live words so far");
                 Check("a quiet worker is reported plainly and the live words are kept", stalled.Status == LiveTake.KeptStatus && stalled.Notice != null
                     && stalled.Notice.Contains(SpeechWorker.Stalled) && !stalled.Notice.Contains("took too long") && kept.Inserted.Count == 0);
@@ -64,6 +64,7 @@ internal static partial class Program
             } finally { SpeechWorker.StallLimit = TimeSpan.FromSeconds(60); }
             // 3. A fresh worker after that; the next take works again with the default limit.
             var again = new FakeTarget();
+            RequirePrivateClipboard();
             var recovered = await pipeline.Run(Path.Combine(root, "short-1.wav"), 5, again, directory, capsule.Handle, (_, _) => { }, CancellationToken.None);
             Check("the next take starts a new worker and inserts normally", recovered.Status == "Inserted" && again.Inserted.Count == 1 && whisper.WorkerId != worker);
 
@@ -72,7 +73,8 @@ internal static partial class Program
             int retries = whisper.Retries;
             SpeechWorker.StartThrottle = () => Task.Delay(8); SpeechWorker.StallLimit = TimeSpan.FromMilliseconds(1500);
             try {
-                whisper.EndWorker(); var slow = new FakeTarget(); var watch = Stopwatch.StartNew();
+                whisper.EndLiveWorker(); var slow = new FakeTarget(); var watch = Stopwatch.StartNew();
+                RequirePrivateClipboard();
                 var slowStart = await pipeline.Run(Path.Combine(root, "short-1.wav"), 5, slow, directory, capsule.Handle, (_, _) => { }, CancellationToken.None, "Fictional live words so far");
                 Console.WriteLine($"START slow start took {watch.Elapsed.TotalMilliseconds:F0} ms with a 1500 ms stall limit; model load {whisper.WorkerLoadMs:F0} ms, load frames {whisper.WorkerStartHeartbeats}");
                 Check("a start several times longer than the stall limit still finishes because it keeps reporting progress", slowStart.Status == "Inserted" && slow.Inserted.Count == 1 && watch.Elapsed > TimeSpan.FromMilliseconds(3000) && whisper.Retries == retries);
@@ -82,10 +84,12 @@ internal static partial class Program
             // 5. The worker fails to start once: one fresh try, the finished text goes in. Twice: an honest message that
             //    does not blame the recording's length, nothing inserted, the live words kept once.
             try {
-                whisper.EndWorker(); SpeechWorker.FailNextStarts = 1; var once = new FakeTarget();
+                whisper.EndLiveWorker(); SpeechWorker.FailNextStarts = 1; var once = new FakeTarget();
+                RequirePrivateClipboard();
                 var retried = await pipeline.Run(Path.Combine(root, "short-1.wav"), 5, once, directory, capsule.Handle, (_, _) => { }, CancellationToken.None, "Fictional live words so far");
                 Check("a worker that fails to start is replaced once and the finished text is inserted", retried.Status == "Inserted" && once.Inserted.Count == 1 && retried.Notice == null && whisper.Retries == retries + 1);
-                whisper.EndWorker(); SpeechWorker.FailNextStarts = 2; var twice = new FakeTarget(); int entries = store.History.Count;
+                whisper.EndLiveWorker(); SpeechWorker.FailNextStarts = 2; var twice = new FakeTarget(); int entries = store.History.Count;
+                RequirePrivateClipboard();
                 var gaveUp = await pipeline.Run(Path.Combine(root, "short-1.wav"), 5, twice, directory, capsule.Handle, (_, _) => { }, CancellationToken.None, "Fictional live words so far");
                 Check("after the retry also fails the live words are kept with a message that does not say 'shorter recording'", gaveUp.Status == LiveTake.KeptStatus && gaveUp.Notice != null
                     && gaveUp.Notice.Contains("stopped answering") && !gaveUp.Notice.Contains("shorter recording") && twice.Inserted.Count == 0 && store.History.Count == entries + 1 && store.History[0].Text == "Fictional live words so far");

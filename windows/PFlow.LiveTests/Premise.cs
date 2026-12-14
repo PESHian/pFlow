@@ -147,7 +147,7 @@ internal static partial class Program
                     var writer = await OpenWriter(profile, file, name);
                     await Front(writer.Window, $"premise run {run}"); Keys(0x11, 0x23); await Task.Delay(500);
                     // As WeakField.Find at each take: accFocus from the window's focused control (LibreOffice's frame here).
-                    IntPtr Control() => LiveTextField.FocusedControl(writer.Window);
+                    IntPtr Control() => WindowCheck.FocusedControl(writer.Window);
 
                     // The real take: the first accessibility request in this LibreOffice, pFlow's pass, the words pasted and checked.
                     SetClipboard(marker);
@@ -205,7 +205,7 @@ internal static partial class Program
                             await Task.Delay(50);
                         }
                         bool endInDocument = last.End != null && PremiseAcc.InDocument(last.End);
-                        string where = Control() == writer.Window ? "" : " (focused control: another window, class " + LiveTextField.BaseClass(Control()) + ")";
+                        string where = Control() == writer.Window ? "" : " (focused control: another window, class " + WindowCheck.BaseClass(Control()) + ")";
                         string said = last.Nothing ? $"gave nothing at 1.5 s (answered in {answers} of {reads} reads)"
                             : $"names role {Hex(PremiseAcc.Role(last.End!))} state {Hex(PremiseAcc.State(last.End!))}{(last.Child != 0 ? " child " + last.Child : "")} {(endInDocument ? "in" : "outside")} the document, first after {first:F0} ms ({answers} of {reads} reads)";
                         var truth = PremiseAcc.Bfs(writer.Window, carets: false);
@@ -234,6 +234,7 @@ internal static partial class Program
             Check("premise: after every move away from the document accFocus names an object outside it, and it gives nothing only while the focus is in the document", failures.Count == 0 && awayMoves > 0);
         } finally {
             rig.Preview.Close(); rig.Capsule.Close(); rig.Owner.Dispose(); await rig.Whisper.DisposeAsync();
+            RequirePrivateClipboard();
             try { System.Windows.Forms.Clipboard.Clear(); } catch (ExternalException) { }
         }
     }

@@ -15,9 +15,15 @@ final class LaunchAtLoginService {
     }
 
     func refresh() {
-        isEnabled = SMAppService.mainApp.status == .enabled
-        let status = isEnabled ? "enabled" : (needsApproval ? "requires approval" : "disabled")
-        NSLog("pFlow: launch-at-login status: \(status)")
+        let current = SMAppService.mainApp.status
+        isEnabled = current == .enabled
+        let label: String
+        switch current {
+        case .enabled: label = "enabled"
+        case .requiresApproval: label = "requires approval"
+        default: label = "disabled"
+        }
+        NSLog("pFlow: launch-at-login status: \(label)")
     }
 
     static let carryOverKey = "pflow.loginCarryOver.v1"
@@ -53,7 +59,7 @@ final class LaunchAtLoginService {
         // The supported route for a lingering retired-ID item is Login Items.
         if Self.takeOldLoginNotice(defaults: defaults, hadOldInstall: hadOldInstall) {
             let notice = NSAlert()
-            notice.messageText = "Remove all pFlow entries in Login Items, then turn on Launch at login in pFlow."
+            notice.messageText = "Remove all pFlow entries in Login Items, then turn on “\(SwitchText.login.title)” in pFlow."
             notice.addButton(withTitle: "Login Items")
             notice.addButton(withTitle: "Later")
             NSApp.activate()
@@ -61,17 +67,19 @@ final class LaunchAtLoginService {
         }
     }
 
+    static func apply(_ enabled: Bool, status: SMAppService.Status,
+                      register: () throws -> Void, unregister: () throws -> Void) throws {
+        if !enabled { try unregister() }
+        else if status != .enabled { try register() }
+    }
+
     func set(_ enabled: Bool) {
+        let service = SMAppService.mainApp
         do {
-            if enabled {
-                if SMAppService.mainApp.status != .enabled {
-                    try SMAppService.mainApp.register()
-                }
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
+            try Self.apply(enabled, status: service.status, register: { try service.register() },
+                           unregister: { try service.unregister() })
         } catch {
-            NSLog("pFlow: launch-at-login toggle failed: \(error.localizedDescription)")
+            NSLog("pFlow: the log in startup setting could not be changed")
         }
         refresh()
     }

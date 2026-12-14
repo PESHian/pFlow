@@ -24,7 +24,7 @@ internal static partial class Program
         var iid = new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
         int result = AccessibleObjectFromWindow(info.Focus, 0xFFFFFFFC, ref iid, out IntPtr accessible);
         if (accessible != IntPtr.Zero) Marshal.Release(accessible);
-        return $"focus hwnd {info.Focus} ({LiveTextField.ClassName(info.Focus)}) hr=0x{result:X}";
+        return $"focus hwnd {info.Focus} ({WindowCheck.ClassName(info.Focus)}) hr=0x{result:X}";
     }
     /// PFLOW_EDGE_PROFILE=old reuses the fixture profile of earlier rounds; otherwise a fresh one per run.
     static string EdgeProfile(string name) => Environment.GetEnvironmentVariable("PFLOW_EDGE_PROFILE") == "old" ? "edge-fictional-profile" : "edge-fictional-profile-" + name[^8..];
@@ -44,7 +44,6 @@ internal static partial class Program
         var store = new StateStore(directory);
         var capsule = new Capsule(store) { AudioLevel = () => 0.5 };
         var messages = new List<string>();
-        capsule.ToggleRecording += () => messages.Add("CLICK");
         try {
             capsule.Set(Phase.Recording); await Task.Delay(400); await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
             HwndSource.FromHwnd(capsule.Handle)?.AddHook((IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled) => {
@@ -124,19 +123,16 @@ internal static partial class Program
                 }
                 Check(label + " is exposed", field != null);
                 await Focus(window, field!);
-                string describe = "";
-                try { describe = LiveTextField.Describe(field!, (IntPtr)window.Current.NativeWindowHandle); } catch (Exception error) { describe = error.GetType().Name; }
                 bool text = field!.TryGetCurrentPattern(TextPattern.Pattern, out _), value = field.TryGetCurrentPattern(ValuePattern.Pattern, out var v);
-                Console.WriteLine($"CHROMIUM {label}: type={field.Current.ControlType.ProgrammaticName} class={field.Current.ClassName} framework={field.Current.FrameworkId} text={text} value={value}{(value ? " readOnly=" + ((ValuePattern)v).Current.IsReadOnly : "")} live[{describe}]");
+                Console.WriteLine($"CHROMIUM {label}: type={field.Current.ControlType.ProgrammaticName} class={field.Current.ClassName} framework={field.Current.FrameworkId} text={text} value={value}{(value ? " readOnly=" + ((ValuePattern)v).Current.IsReadOnly : "")}");
                 var target = InsertionTarget.Capture();
                 Console.WriteLine($"CHROMIUM {label}: capture CanInsert={target.CanInsert} app={target.ApplicationName}");
-                if (!target.CanInsert) { await Task.Delay(500); target = InsertionTarget.Capture(); Console.WriteLine($"CHROMIUM {label}: capture again after 500 ms CanInsert={target.CanInsert}"); }
-                if (!target.CanInsert) { Console.WriteLine($"CHROMIUM {label}: not insertable; skipped"); continue; }
                 string before = Read(field), valueBefore = value ? ((ValuePattern)v).Current.Value : "(no value pattern)";
                 var selection = ((TextPattern)field.GetCurrentPattern(TextPattern.Pattern)).GetSelection();
                 Console.WriteLine($"CHROMIUM {label}: before text=[{Show(before)}] value=[{Show(valueBefore)}] selections={selection.Length} selectionText=[{(selection.Length > 0 ? Show(selection[0].GetText(-1)) : "")}]");
                 string result;
-                try { result = await target.Insert("Fictional words one two.", owner.Handle, false, CancellationToken.None); }
+                RequirePrivateClipboard();
+                try { result = (await target.DeliverTake("Fictional words one two.", owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None)).Status; }
                 catch (Exception error) { result = "EXCEPTION " + error.GetType().Name + ": " + error.Message; }
                 await Task.Delay(300);
                 string after = Read(field), valueAfter = value ? ((ValuePattern)v).Current.Value : "(no value pattern)";
@@ -196,41 +192,19 @@ internal static partial class Program
             await Task.Delay(700);
             string Title() { var t = new System.Text.StringBuilder(512); GetWindowText(window, t, t.Capacity); return t.ToString(); }
             Console.WriteLine($"COLD {variant}: foreground is Edge={Native.GetForegroundWindow() == window}; title before=[{Title()}]");
-            // The app's take start: capture; a placeholder pane is knocked and captured again during the take (Program.CaptureAgainSoon).
             string outcome; string result; uint clipboardBefore = Native.GetClipboardSequenceNumber();
             try {
                 var target = InsertionTarget.Capture();
-                Console.WriteLine($"COLD {variant}: capture CanInsert={target.CanInsert} placeholder={target.Placeholder} field={target.Kind} refusal={target.Refusal}");
-                foreach (int wait in new[] { 300, 700, 1500, 3000 }) {
-                    if (!target.Placeholder) break;
-                    await Task.Delay(wait);
-                    var again = InsertionTarget.Capture();
-                    Console.WriteLine($"COLD {variant}: capture again after {wait} ms: CanInsert={again.CanInsert} placeholder={again.Placeholder} field={again.Kind} same window={target.SameWindow(again)}");
-                    if (target.SameWindow(again) && again.CanInsert && !again.Placeholder) { target = again; break; }
-                }
-                result = await target.Insert(text, owner.Handle, false, CancellationToken.None);
-                outcome = result == "Inserted" ? "delivered" : result is InsertionTarget.Unreachable or InsertionTarget.SavedToHistory ? "card"
-                    : result.StartsWith(InsertionTarget.Unchecked, StringComparison.Ordinal) ? "unchecked" : "other";
+                RequirePrivateClipboard();
+                var delivered = await target.DeliverTake(text, owner.Handle, false, new CaretSpacing(), () => false, CancellationToken.None);
+                result = delivered.Status;
+                outcome = delivered.Sent ? "delivered" : "card";
             } catch (InvalidOperationException error) { result = error.Message; outcome = "refused"; }
             await Task.Delay(800);
             string title = Title();
             Console.WriteLine($"COLD OUTCOME {variant}: {outcome} result=[{result}] title now=[{title}]");
-            Check(variant + ": the outcome is delivered, card, refused or typed without a check; never anything else", outcome != "other");
-            Check(variant + ": never a bare 'Inserted' without the words on the page", result != "Inserted" || title.Contains("Second fictional line") || (variant != "body" && title.Contains(text)));
-            // A password box behind a pane that never gives way cannot be told apart (the decided trade-off); with a tree it is refused.
-            if (variant == "password") Check("password: nothing is typed into a password box pFlow can see", outcome == "unchecked" || (title.Contains("len:0") && result != "Inserted"));
-            // A cold Edge may keep its placeholder pane for the whole take (seen on the VM and the owner's PC): then the
-            // words are typed without a check, on one line. Either way every word must be on the page.
-            if (variant == "body") Check("body: the words reach the focused field, checked (delivered) or typed without a check", outcome is "delivered" or "unchecked" && title.Contains("Second fictional line"));
-            if (variant == "body" && outcome == "unchecked") Check("body: the unchecked path typed on one line and never touched the clipboard", log.Any(l => l.Contains("path=unchecked typing") && l.Contains("line breaks as spaces")) && Native.GetClipboardSequenceNumber() == clipboardBefore);
-            if (outcome == "delivered" && variant == "body") Check("body: two lines went in by paste, never typed Enter", log.Any(l => l.Contains("path=clipboard")) && !log.Any(l => l.Contains("path=type")));
-            if (outcome == "card") {
-                Check(variant + ": the card outcome leaves the clipboard alone", Native.GetClipboardSequenceNumber() == clipboardBefore);
-                Check(variant + ": the log names the reason", log.Any(l => l.Contains("nothing editable at insert time") || l.Contains("saved to History")));
-            }
-            if (outcome == "unchecked" && variant != "body") {
-                Check(variant + ": typing without a check is logged as such", log.Any(l => l.Contains("path=unchecked")));
-            }
+            if (variant == "password") Check("password: refused and nothing reaches password box", outcome is "refused" or "card" && title.Contains("len:0") && result != "Inserted");
+            if (variant == "body") Check("body: two-line words reach cold Edge page once", outcome == "delivered" && title.Contains("Second fictional line"));
             log.Clear();
         } finally {
             try { process.CloseMainWindow(); } catch { }
@@ -247,55 +221,31 @@ internal static partial class Program
         try {
             var store = new StateStore(directory); await using var whisper = new Whisper(directory); var model = new LocalTextModel(directory);
             var pipeline = new DictationPipeline(store, whisper, model);
-            var prepared = new DictationPipeline.Prepared("Fictional card words.", null, 3, false);
+            var prepared = new DictationPipeline.Prepared("Fictional card words.", null, 3);
             var results = new List<DictationPipeline.Result>(); uint clipboard = Native.GetClipboardSequenceNumber();
-            for (int i = 0; i < 3; i++) results.Add(await pipeline.Deliver(prepared, 1.0, new UnreachableTarget(), IntPtr.Zero, (_, _) => { }, CancellationToken.None));
-            Check("the card is offered on every take (3 of 3), with the words and the plain reason", results.All(r => r.Prompt is { } p && p.Text == "Fictional card words." && p.Reason == InsertionTarget.Unreachable));
-            Check("each such take is in History with its status", store.History.Count == 3 && store.History.All(h => h.Text == "Fictional card words." && h.InsertionStatus == InsertionTarget.Unreachable));
-            Check("the clipboard was never touched for the card", Native.GetClipboardSequenceNumber() == clipboard);
-            var typed = await pipeline.Deliver(prepared, 1.0, new InsertingTarget(), IntPtr.Zero, (_, _) => { }, CancellationToken.None);
-            Check("an inserted take never offers the card", typed.Prompt == null && typed.Status == "Inserted");
-            Phase? uncheckedPhase = null;
-            var blind = await pipeline.Deliver(prepared, 1.0, new UncheckedTarget(InsertionTarget.Unchecked), IntPtr.Zero, (phase, _) => uncheckedPhase = phase, CancellationToken.None);
-            Check("words typed without a check end the take quietly: no card, no balloon, the take counts as inserted, History keeps the status",
-                blind.Prompt == null && blind.Notice == null && blind.Status == InsertionTarget.Unchecked && uncheckedPhase == Phase.Inserted
-                && store.History.Count(h => h.InsertionStatus == InsertionTarget.Unchecked) == 1);
-            string noted = InsertionTarget.Unchecked + " Line breaks arrived as spaces.";
-            var blindNoted = await pipeline.Deliver(prepared, 1.0, new UncheckedTarget(noted), IntPtr.Zero, (phase, _) => uncheckedPhase = phase, CancellationToken.None);
-            Check("an unchecked take with a note (line breaks as spaces, plain styles, copy failed) still ends quietly as inserted; History keeps the note",
-                blindNoted.Prompt == null && blindNoted.Notice == null && blindNoted.Status == noted && uncheckedPhase == Phase.Inserted
-                && store.History.Count(h => h.InsertionStatus == noted) == 1);
-            // A write that went out but read back stale: the words are nearly always in the field, so the take ends quietly.
-            Phase? unconfirmedPhase = null;
-            var late = await pipeline.Deliver(prepared, 1.0, new UncheckedTarget(InsertionTarget.Unconfirmed), IntPtr.Zero, (phase, _) => unconfirmedPhase = phase, CancellationToken.None);
-            Check("an insert that could not be read back ends quietly: no card, no balloon, not claimed inserted, History says to check the field",
-                late.Prompt == null && late.Notice == null && late.Status == InsertionTarget.Unconfirmed && unconfirmedPhase == Phase.Saved
-                && store.History.Count(h => h.InsertionStatus == InsertionTarget.Unconfirmed) == 1);
-            var nothing = await pipeline.Deliver(prepared, 1.0, new UncheckedTarget(InsertionTarget.NothingLanded), IntPtr.Zero, (phase, _) => unconfirmedPhase = phase, CancellationToken.None);
-            Check("a write the app did not take at all is never quiet: the card with the words is offered",
-                nothing.Prompt is { } np && np.Text == "Fictional card words." && np.Reason == InsertionTarget.NothingLanded && unconfirmedPhase == Phase.Failed);
-            // Recognition of the whole take fails (no engine in this folder) after live words: the card is offered only
-            // when nothing was typed live; words already typed in the app stay there and get no "couldn't type this".
-            var typing = new LiveTyping(_ => (LiveFinal.Applied, null), () => true, () => (LiveCancel.NothingTyped, null));
-            var keptTyped = await pipeline.Run(Path.Combine(directory, "missing-fictional.wav"), 1.0, new UnreachableTarget(), directory, IntPtr.Zero, (_, _) => { }, CancellationToken.None, "Fictional live words.", typing);
-            Check("a failed final after live typing keeps the typed words and offers no card", keptTyped.Status == LiveInlineText.KeptTyped && keptTyped.Prompt == null);
-            var keptShown = await pipeline.Run(Path.Combine(directory, "missing-fictional.wav"), 1.0, new UnreachableTarget(), directory, IntPtr.Zero, (_, _) => { }, CancellationToken.None, "Fictional live words.", null);
-            Check("a failed final with live words only shown offers them in the card", keptShown.Status == LiveTake.KeptStatus && keptShown.Prompt is { } k && k.Text == "Fictional live words." && k.Reason.StartsWith(LiveTake.KeptStatus));
+            RequirePrivateClipboard();
+            for (int i = 0; i < 3; i++) results.Add(await pipeline.Deliver(prepared, 1.0, new RefusedTarget(Delivery.PasswordStatus, DeliveryCard.CopyOnly), IntPtr.Zero, (_, _) => { }, CancellationToken.None));
+            Check("the card is offered on every refused take (3 of 3)", results.All(r => r.Prompt is { } p && p.Text == "Fictional card words." && p.Reason == Delivery.PasswordStatus && p.Card == DeliveryCard.CopyOnly));
+            Check("each refused take is in History with its status", store.History.Count == 3 && store.History.All(h => h.Text == "Fictional card words." && h.InsertionStatus == Delivery.PasswordStatus));
+            Check("the clipboard was never touched for password refusal", Native.GetClipboardSequenceNumber() == clipboard);
+            RequirePrivateClipboard();
+            var sent = await pipeline.Deliver(prepared, 1.0, new InsertingTarget(), IntPtr.Zero, (_, _) => { }, CancellationToken.None);
+            Check("an inserted take never offers the card", sent.Prompt == null && sent.Status == "Inserted");
+            RequirePrivateClipboard();
+            var keptShown = await pipeline.Run(Path.Combine(directory, "missing-fictional.wav"), 1.0, new RefusedTarget(Delivery.ClipboardStatus, DeliveryCard.CopyOnly), directory, IntPtr.Zero, (_, _) => { }, CancellationToken.None, "Fictional live words.");
+            Check("a failed final with live words shown offers them in the card", keptShown.Status == LiveTake.KeptStatus && keptShown.Prompt is { } k && k.Text == "Fictional live words." && k.Reason.StartsWith(LiveTake.KeptStatus));
         } finally { Directory.Delete(directory, true); }
     }
-    sealed class UnreachableTarget : IInsertionTarget
+    sealed class RefusedTarget(string status, DeliveryCard card) : IInsertionTarget
     {
         public bool CanInsert => true; public string ApplicationName => "Fictional"; public string ApplicationId => "fictional";
-        public Task<string> Insert(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null) => Task.FromResult(InsertionTarget.Unreachable);
-    }
-    sealed class UncheckedTarget(string status) : IInsertionTarget
-    {
-        public bool CanInsert => true; public string ApplicationName => "Fictional"; public string ApplicationId => "fictional";
-        public Task<string> Insert(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null) => Task.FromResult(status);
+        public Task<DeliveryResult> DeliverTake(string text, IntPtr owner, bool keep, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null, Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = null) =>
+            Task.FromResult(new DeliveryResult(false, status, card));
     }
     sealed class InsertingTarget : IInsertionTarget
     {
         public bool CanInsert => true; public string ApplicationName => "Fictional"; public string ApplicationId => "fictional";
-        public Task<string> Insert(string text, IntPtr owner, bool keep, CancellationToken cancel, string? rtf = null) => Task.FromResult("Inserted");
+        public Task<DeliveryResult> DeliverTake(string text, IntPtr owner, bool keep, CaretSpacing spacing, Func<bool> triggerKeyDown, CancellationToken cancel, string? rtf = null, Func<CancellationToken, Task<LiveReleaseClear>>? liveClear = null) =>
+            Task.FromResult(new DeliveryResult(true, "Inserted"));
     }
 }

@@ -16,10 +16,10 @@ namespace PFlow.Windows;
 internal static class InputComposition
 {
     /// Why a paste must wait for the person now, or null.
-    internal static string? InProgress(IntPtr control)
+    internal static string? InProgress(IntPtr control, bool includeTextEdit = true)
     {
         if (CompositionWindowShown(control)) return "the input method's composition window is open";
-        if (TextEditComposing() == true) return "the field has text the input method is still composing";
+        if (includeTextEdit && TextEditComposing() == true) return "the field has text the input method is still composing";
         if (PanelOpen()) return "an input method list or input panel is open";
         return null;
     }
@@ -31,7 +31,7 @@ internal static class InputComposition
         uint thread = Native.GetWindowThreadProcessId(control, out _);
         bool shown = false;
         EnumThreadWindows(thread, (window, _) => {
-            if (IsWindowVisible(window) && LiveTextField.ClassName(window) == "MSCTFIME Composition") { shown = true; return false; }
+            if (IsWindowVisible(window) && WindowCheck.ClassName(window) == "MSCTFIME Composition") { shown = true; return false; }
             return true;
         }, IntPtr.Zero);
         return shown;

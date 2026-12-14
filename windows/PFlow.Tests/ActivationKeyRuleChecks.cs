@@ -32,7 +32,7 @@ internal static class ActivationKeyRuleChecks
             ("media keys", [.. Span(0xB0, 0xB3)], "That key controls music and video. Press another key."),
             ("Print Screen", [0x2C], "Windows uses Print Screen for screenshots. Press another key."),
             ("Sleep", [0x5F], "That key puts the PC to sleep. Press another key."),
-            ("Escape", [0x1B], "Escape cancels dictation, so it can't start it. Press another key."),
+            ("Escape", [0x1B], "Escape cancels dialogs and key selection, so it can't start dictation. Press another key."),
             ("mouse buttons and the generic Shift, Ctrl and Alt codes", [.. Span(0x00, 0x07), 0x10, 0x11, 0x12, 0x100], "Windows did not report a usable keyboard key. Try another key."),
         };
         // Right Windows, Right Ctrl, Left Ctrl, Menu, F1-F24, Pause, Scroll Lock; Left Alt, app-launch buttons and the

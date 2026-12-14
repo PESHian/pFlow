@@ -117,8 +117,10 @@ internal static partial class Program
             catch (InvalidOperationException error) when (error.Message.StartsWith("The clipboard is busy") && busy < 5) { busy++; round--; Thread.Sleep(500); continue; }
             using (lease) {
                 save[round] = clock.Elapsed.TotalMilliseconds;
+                RequirePrivateClipboard();
                 lease.Put("Fictional timing words.\nA second fictional line.");
                 clock.Restart();
+                RequirePrivateClipboard();
                 bool restored = lease.Restore();
                 for (int i = 0; !restored && i < 10; i++) { Thread.Sleep(50); restored = lease.Restore(); tries++; }
                 if (!restored) throw new Exception("FAIL: the timed restore stayed blocked");
@@ -174,6 +176,7 @@ internal static partial class Program
     {
         for (int attempt = 0; !Native.OpenClipboard(owner); attempt++) { if (attempt > 40) throw new Exception("The clipboard stayed busy."); Thread.Sleep(25); }
         try {
+            RequirePrivateClipboard();
             if (!Native.EmptyClipboard()) throw new Exception("The fictional copy could not empty the clipboard.");
             foreach (var (format, handle) in items) if (Native.SetClipboardData(format, handle) == IntPtr.Zero) throw new Exception("The fictional copy's format " + format + " was refused.");
         } finally { Native.CloseClipboard(); }

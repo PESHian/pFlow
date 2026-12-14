@@ -34,152 +34,174 @@ final class AppState {
         didSet { liveTextMode.save() }
     }
 
+    var mainPage: MainPage = .settings
     var currentInputName: String?
-    var soundsEnabled: Bool {
-        didSet { UserDefaults.standard.set(soundsEnabled, forKey: "soundsEnabled") }
-    }
 
-    var cleanupEnabled: Bool {
+    var transcriptCleanupOn: Bool {
         didSet {
-            UserDefaults.standard.set(cleanupEnabled, forKey: "cleanupEnabled")
-            if cleanupEnabled { cleanup.prewarm() }
+            savePreference(transcriptCleanupOn, "cleanupEnabled")
+            if transcriptCleanupOn { cleanup.prewarm() }
         }
     }
-
-    var mainPage: MainPage = .settings
+    var recordingCuesOn: Bool {
+        didSet {
+            savePreference(recordingCuesOn, "soundsEnabled")
+            if !recordingCuesOn { recordingSounds.silence() }
+        }
+    }
 
     /// Settings → Troubleshooting log, off until turned on. Off deletes what was kept.
     var troubleshootingLog: Bool {
         didSet {
             UserDefaults.standard.set(troubleshootingLog, forKey: TroubleshootingLog.defaultsKey)
             TroubleshootingLog.settingChanged()
-            guard !troubleshootingLog else { return }
-            TroubleshootingLog.clear()
-            // pFlow Dictation reads the setting every few seconds: a line it wrote meanwhile goes too.
-            DispatchQueue.main.asyncAfter(deadline: .now() + TroubleshootingLog.refreshSeconds + 1) { [weak self] in
-                if self?.troubleshootingLog == false { TroubleshootingLog.clear() }
-            }
+            if !troubleshootingLog { TroubleshootingLog.clear() }
         }
+    }
+
+    /// Whether `pFlow Dictation` is enabled in Keyboard settings (refreshed on launch and activation).
+    private(set) var inputMethodEnabled = InputMethodInstall.enabled
+
+    var textModelAvailability: TextModelAvailability {
+        TextModelAvailability.current()
     }
 
     /// Hold it to dictate (Settings → Shortcut). Takes effect at once.
     var activationKey: ActivationKey {
         didSet {
             activationKey.save()
-            activationKeys.key = activationKey
+            holdKeyEvents.key = activationKey
+            InputMethodLink.shared.setActivationKey(activationKey)
         }
     }
 
     /// Settings → Shortcut → Press a key, while it listens.
     let keyLearning = KeyLearning()
 
-    var showInDock: Bool {
+    nonisolated static let systemLanguage = "system"
+    private(set) var availableLocales: [Locale] = []
+    var effectiveDictationLocale: Locale { Self.locale(for: preferredSpeechLanguage) }
+    var preferredSpeechLanguage: String {
         didSet {
-            UserDefaults.standard.set(showInDock, forKey: "showInDock")
-            applyDockVisibility()
-        }
-    }
-
-    /// With this and `showInDock` both off, PFlow runs on the shortcut alone and puts
-    /// nothing on screen. Opening it again from Spotlight or Finder is the way back:
-    /// `applicationShouldHandleReopen` surfaces a window without launching a second copy.
-    var showInMenuBar: Bool {
-        didSet { UserDefaults.standard.set(showInMenuBar, forKey: "showInMenuBar") }
-    }
-
-    /// "system" follows the OS locale; otherwise a BCP-47 identifier.
-    var dictationLanguage: String {
-        didSet {
-            UserDefaults.standard.set(dictationLanguage, forKey: "dictationLanguage")
+            savePreference(preferredSpeechLanguage, "dictationLanguage")
             applyDictationLocale()
         }
     }
 
-    private(set) var availableLocales: [Locale] = []
-
-    var effectiveDictationLocale: Locale {
-        dictationLanguage == Self.systemLanguage ? .current : Locale(identifier: dictationLanguage)
+    var menuIconOn: Bool {
+        didSet { savePreference(menuIconOn, "showInMenuBar") }
     }
-
-    static let systemLanguage = "system"
+    var dockIconOn: Bool {
+        didSet {
+            savePreference(dockIconOn, "showInDock")
+            applyDockVisibility()
+        }
+    }
 
     private(set) var coordinator: RecordingCoordinator!
 
-    private let hotkeys = HotkeyManager()
-    private let activationKeys = ActivationKeyMonitor()
-    private let escapeMonitor = EscapeMonitor()
-    private let injector = TextInjector()
-    private let hud = HUDController()
-    /// The setup page is opened by itself once per launch for a missing Accessibility grant.
-    private var accessibilityWarned = false
-    private let sounds = SystemSoundPlayer()
+    // A take owns capture, cleanup, delivery and its saved record.
+    private let speechSession: DictationSession
     let cleanup = TranscriptCleanupService()
-    private let deviceObserver = DefaultInputObserver()
-    private var history: HistoryStore!
-    private var windowCloseObserver: NSObjectProtocol?
-    private let dictation: DictationSession
+    private let textDelivery = TextInjector()
+    private var savedTakes: HistoryStore!
+
+    // Recording feedback has the same lifetime as the app.
+    private let recordingCard = HUDController()
+    func centerCapsule() { recordingCard.centerCapsule() }
+    let recordingSounds = SystemSoundPlayer()
+    private let inputDeviceEvents = DefaultInputObserver()
+
+    // Input subscriptions stay alive between takes.
+    private let holdKeyEvents = ActivationKeyMonitor()
+    private let shortcutEvents = HotkeyManager()
+    private var closedWindowSubscription: NSObjectProtocol?
+    private var didOfferAccessSetup = false
+
+    var recordingSoundsEnabled: Bool { recordingSounds.enabled() }
+    var deliveryKeysHeldForTesting: Bool { textDelivery.keysHeld() }
+    var activationMonitorForTesting: ActivationKeyMonitor { holdKeyEvents }
 
     private init() {
-        // A History file that cannot be opened never stops pFlow: it is left exactly as it is, and
-        // this launch runs with History kept in memory only (the History page says so).
+        let saved = AppStartupSettings(defaults: .standard)
         (modelContainer, historyUnavailable) = HistoryContainer.make()
-
-        soundsEnabled = (UserDefaults.standard.object(forKey: "soundsEnabled") as? Bool) ?? true
-        let savedEngine = TranscriptionEngine.saved()
-        transcriptionEngine = savedEngine
-        if savedEngine == .parakeet { ParakeetModelStore.shared.download() }
-        liveTextMode = LiveTextMode.saved()
-        showInDock = (UserDefaults.standard.object(forKey: "showInDock") as? Bool) ?? false
-        showInMenuBar = (UserDefaults.standard.object(forKey: "showInMenuBar") as? Bool) ?? true
-        cleanupEnabled = (UserDefaults.standard.object(forKey: "cleanupEnabled") as? Bool) ?? true
+        recordingCuesOn = saved.sounds
+        dockIconOn = saved.dock
+        menuIconOn = saved.menuBar
+        transcriptCleanupOn = saved.cleanup
+        preferredSpeechLanguage = saved.language
+        troubleshootingLog = saved.log
+        transcriptionEngine = TranscriptionEngine.saved()
         activationKey = ActivationKey.saved()
-        let keepLog = UserDefaults.standard.bool(forKey: TroubleshootingLog.defaultsKey)
-        troubleshootingLog = keepLog
-        if !keepLog { TroubleshootingLog.clear() }
+        liveTextMode = LiveTextMode.saved()
         currentInputName = AudioDevices.defaultInputName()
+        let locale = Self.locale(for: saved.language)
+        #if DEBUG
+        if let replayPath = ProcessInfo.processInfo.environment["PFLOW_REPLAY_NEXT_AUDIO"], !replayPath.isEmpty {
+            DictationSession.assumeSupported(locale)
+            speechSession = DictationSession(
+                locale: locale,
+                capture: QueuedFileCapture(next: URL(fileURLWithPath: replayPath)),
+                appleEngine: { ReplayTranscriber.forCurrentFile() },
+                appleLiveEngine: nil
+            )
+        } else {
+            speechSession = DictationSession(locale: locale)
+        }
+        #else
+        speechSession = DictationSession(locale: locale)
+        #endif
+        savedTakes = HistoryStore(context: modelContainer.mainContext)
+        refreshTemplateAvailability()
+        connectRecording()
+        if !saved.log { TroubleshootingLog.clear() }
+        if transcriptionEngine == .parakeet { ParakeetModelStore.shared.download() }
+    }
 
-        let language = UserDefaults.standard.string(forKey: "dictationLanguage") ?? Self.systemLanguage
-        let dictation = DictationSession(
-            locale: language == Self.systemLanguage ? .current : Locale(identifier: language)
-        )
-        self.dictation = dictation
-        dictationLanguage = language
+    private static func locale(for identifier: String) -> Locale {
+        if identifier == systemLanguage { return Locale.current }
+        return Locale(identifier: identifier)
+    }
 
-        let history = HistoryStore(context: modelContainer.mainContext)
-        self.history = history
-        hud.model.historySaved = !historyUnavailable
+    private func savePreference(_ value: Any, _ key: String) {
+        UserDefaults.standard.set(value, forKey: key)
+    }
 
-        sounds.enabled = { [weak self] in self?.soundsEnabled ?? true }
-        injector.copyToClipboard = { [weak self] in self?.clipboardSettings.copyDictation ?? false }
-
-        templateFormatter.cleanupFullDictation = { [weak self] in self?.cleanupEnabled ?? false }
-        templateFormatter.aboutYou = { [weak self] in self?.aboutYou.profile ?? AboutYou() }
+    private func connectRecording() {
+        recordingCard.model.historySaved = !historyUnavailable
+        recordingSounds.enabled = { [weak self] in self?.recordingCuesOn ?? true }
+        textDelivery.copyToClipboard = { [weak self] in self?.clipboardSettings.copyDictation == true }
+        textDelivery.keysHeld = { [weak self] in
+            PersonInput.blockingKeysHeld(
+                triggerKey: self?.activationKey,
+                triggerDown: self?.holdKeyEvents.isTriggerKeyHeld == true
+            )
+        }
+        let formatter = templateFormatter
+        formatter.cleanupFullDictation = { [weak self] in self?.transcriptCleanupOn == true }
+        formatter.aboutYou = { [weak self] in self?.aboutYou.profile ?? AboutYou() }
+        formatter.today = { [weak self] in self?.coordinator?.takeStartedAt ?? Date() }
         coordinator = RecordingCoordinator(
-            session: dictation,
-            injector: injector,
-            history: history,
-            hud: hud,
-            sounds: sounds,
-            cleaner: cleanup,
-            cleanupEnabled: { [weak self] in self?.cleanupEnabled ?? false },
+            session: speechSession, injector: textDelivery, history: savedTakes, hud: recordingCard,
+            sounds: recordingSounds, cleaner: cleanup,
+            cleanupEnabled: { [weak self] in self?.transcriptCleanupOn == true },
             vocabulary: { [weak self] in self?.vocabulary.preservationTerms ?? [] },
             deviceName: { [weak self] in self?.currentInputName },
             replacements: { [weak self] in self?.vocabulary.replacements ?? [] },
-            formatter: templateFormatter,
+            spellingLanguage: { [weak self] in self?.effectiveDictationLocale.identifier(.bcp47) ?? "" },
+            spellingProtected: { [weak self] in self?.speechSession.contextualStrings() ?? [] },
+            formatter: formatter,
             activeTemplate: { [weak self] in self?.templates.active },
             availableTemplates: { [weak self] in self?.templates.templates ?? [] },
-            selectTemplate: { [weak self] in self?.templates.activeID = $0.id },
-            liveTextMode: { [weak self] in self?.liveTextMode ?? .off }
+            selectTemplate: { [weak self] template in self?.templates.activeID = template.id },
+            liveTextMode: { [weak self] in self?.liveTextMode ?? .off },
+            liveCursor: InputMethodLink.shared
         )
-
-        // About you's names and words are for the recognizer only, never the dictionary's fixes.
-        // Today's date in a report is the day the take began, not the moment the report was done.
-        templateFormatter.today = { [weak self] in self?.coordinator?.takeStartedAt ?? Date() }
-        dictation.contextualStrings = { [weak self] in
-            guard let self else { return [] }
-            return AboutYou.listenFor(dictionary: self.vocabulary.recognitionTerms, aboutYou: self.aboutYou.profile)
+        speechSession.contextualStrings = { [weak self] in
+            guard let owner = self else { return [] }
+            return AboutYou.listenFor(dictionary: owner.vocabulary.recognitionTerms, aboutYou: owner.aboutYou.profile)
         }
-        dictation.selectedEngine = { [weak self] in self?.transcriptionEngine ?? .apple }
+        speechSession.selectedEngine = { [weak self] in self?.transcriptionEngine ?? .apple }
         permissions.requiresSpeechRecognition = transcriptionEngine != .whisper
     }
 
@@ -189,110 +211,236 @@ final class AppState {
     }
 
     func bootstrap() {
-        ParakeetModelStore.shared.didBecomeReady = { [weak self] in
-            if TranscriptionEngine.completeSwitch() { self?.transcriptionEngine = .parakeet }
+        configureLaunch()
+        configureControls()
+        prepareListeners()
+        #if DEBUG
+        startVMReplayMonitorIfRequested()
+        #endif
+    }
+
+    #if DEBUG
+    private var vmMonitorTask: Task<Void, Never>?
+
+    private func startVMReplayMonitorIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        guard let statusPath = env["PFLOW_VM_STATUS_FILE"], !statusPath.isEmpty else { return }
+        let liveFile = env["PFLOW_VM_LIVE_MODE_FILE"]
+        let copyFile = env["PFLOW_VM_COPY_MODE_FILE"]
+        let cancelFile = env["PFLOW_VM_CANCEL_FILE"]
+        var previewOrigins: [[Double]] = []
+        var recordingPreviewSamples = 0
+        var lastRecordedState = ""
+        vmMonitorTask?.cancel()
+        vmMonitorTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if let liveFile, let raw = try? String(contentsOfFile: liveFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                   let mode = LiveTextMode(rawValue: raw), self.liveTextMode != mode {
+                    self.liveTextMode = mode
+                }
+                if let copyFile, let raw = try? String(contentsOfFile: copyFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) {
+                    let on = (raw == "1" || raw == "true")
+                    if self.clipboardSettings.copyDictation != on { self.clipboardSettings.copyDictation = on }
+                }
+                if let cancelFile, FileManager.default.fileExists(atPath: cancelFile) {
+                    try? FileManager.default.removeItem(atPath: cancelFile)
+                    await self.coordinator.cancel()
+                }
+                let stateStr = "\(self.coordinator.state)"
+                if stateStr == "recording" && lastRecordedState == "idle" {
+                    previewOrigins.removeAll()
+                    recordingPreviewSamples = 0
+                }
+                if let panel = self.recordingCard.panelForTesting, panel.isVisible, self.recordingCard.model.livePreview {
+                    previewOrigins.append([Double(panel.frame.origin.x), Double(panel.frame.origin.y)])
+                    if stateStr == "recording" { recordingPreviewSamples += 1 }
+                }
+                lastRecordedState = stateStr
+                let historyCount = (try? self.modelContainer.mainContext.fetchCount(FetchDescriptor<Transcript>())) ?? -1
+                let spacingLine = ReasonLog.recent.last(where: { $0.hasPrefix("spacing:") }) ?? ""
+                let outcomeStr: String
+                if let o = self.coordinator.lastOutcome {
+                    outcomeStr = o.logName
+                } else if self.coordinator.state == .idle && self.recordingCard.model.phase == .passwordField {
+                    outcomeStr = "startRefused.password"
+                } else {
+                    outcomeStr = "none"
+                }
+                let cardVisible = (self.recordingCard.panelForTesting?.isVisible == true && self.recordingCard.model.copyOffer != nil)
+                let moved = previewOrigins.count > 1 && previewOrigins.dropFirst().contains { $0 != previewOrigins[0] }
+                let im = InputMethodLink.shared.metrics
+                let payload: [String: Any] = [
+                    "state": stateStr,
+                    "outcome": outcomeStr,
+                    "historyCount": historyCount,
+                    "cardVisible": cardVisible,
+                    "previewSamples": previewOrigins.count,
+                    "recordingPreviewSamples": recordingPreviewSamples,
+                    "previewMoved": moved,
+                    "putBackReport": self.textDelivery.clipboardHold.putBackReport,
+                    "clipboardHoldPending": self.textDelivery.clipboardHold.hasPending,
+                    "spacingLog": spacingLine,
+                    "liveTextMode": self.liveTextMode.rawValue,
+                    "copyDictation": self.clipboardSettings.copyDictation,
+                    "imEnabled": InputMethodLink.shared.isInputMethodEnabled,
+                    "imConnected": InputMethodLink.shared.connected,
+                    "imPhase": im.phase.rawValue,
+                    "imAttached": im.attached,
+                    "imUpdateCount": im.updateCount,
+                    "imAckCount": im.ackCount,
+                    "imMaxMarkedLength": im.maxMarkedLength,
+                    "imClearConfirmed": im.clearConfirmed as Any,
+                    "imKeyboardRestoredMs": im.keyboardRestoredMs as Any,
+                    "imInterruptedReason": im.interruptedReason ?? "",
+                    "imLeftoverCount": im.leftoverCount,
+                    "imAttachBounces": im.attachBounces,
+                    "tapLatency": {
+                        let t = PersonInput.shared.tapLatencySummaryUs()
+                        return [
+                            "idleCount": t.idleCount, "idleMedianUs": round(t.idleMedianUs * 10) / 10, "idleMaxUs": round(t.idleMaxUs * 10) / 10,
+                            "clickMaxUs": round(t.clickMaxUs * 10) / 10,
+                            "liveCount": t.liveCount, "liveMedianUs": round(t.liveMedianUs * 10) / 10, "liveMaxUs": round(t.liveMaxUs * 10) / 10,
+                        ]
+                    }(),
+                    "currentInputSource": InputMethodInstall.currentSourceID() ?? "",
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: payload) {
+                    try? data.write(to: URL(fileURLWithPath: statusPath), options: .atomic)
+                }
+                try? await Task.sleep(for: .milliseconds(40))
+            }
         }
-        if UserDefaults.standard.bool(forKey: TranscriptionEngine.pendingSwitchKey) {
-            ParakeetModelStore.shared.download()
+    }
+    #endif
+
+    private func configureLaunch() {
+        let models = ParakeetModelStore.shared
+        models.didBecomeReady = { [weak self] in
+            guard TranscriptionEngine.completeSwitch() else { return }
+            self?.transcriptionEngine = .parakeet
         }
+        if UserDefaults.standard.bool(forKey: TranscriptionEngine.pendingSwitchKey) { models.download() }
         applyDockVisibility()
         observeWindowClosesForDockVisibility()
         permissions.refresh()
         launchAtLogin.refresh()
-        if UserDefaults.standard.object(forKey: "pflow.loginAttempted") == nil {
-            UserDefaults.standard.set(true, forKey: "pflow.loginAttempted")
+        let defaults = UserDefaults.standard
+        let attempted = "pflow.loginAttempted"
+        if defaults.object(forKey: attempted) == nil {
+            defaults.set(true, forKey: attempted)
             launchAtLogin.set(true)
         }
-
-        // Accessibility takes effect live — no restart needed. Observing simply
-        // keeps the UI honest the moment the user grants it.
         permissions.startObserving()
+        setupInputMethod()
+    }
 
-        // A test build is signed per build, so a grant made for the previous
-        // one does not cover this one. The card carries the one-press Grant,
-        // and the setup page opens by itself the first time a take finds
-        // Accessibility off.
-        hud.setGrantAccessibility { [weak self] in
-            Task { await self?.permissions.grantAccessibility() }
+    func setupInputMethod() {
+        InputMethodLink.shared.setActivationKey(activationKey)
+        PersonInput.shared.isLiveWordsShowing = {
+            InputMethodLink.shared.isShowingMarkedForTap
         }
-        coordinator.accessibilityMissing = { [weak self] in
-            guard let self, !accessibilityWarned else { return }
-            accessibilityWarned = true
-            openOnboarding()
+        PersonInput.shared.beforeUserInput = { kind, keyCode in
+            InputMethodLink.shared.clearBeforeUserInputSync(kind: kind, keyCode: keyCode)
         }
-
-        // pFlow Dictation: installed or updated from this app, then the private channel.
-        InputMethodInstall.ensure()
+        PersonInput.shared.onUserInput = { [weak self] kind, keyCode in
+            Task { @MainActor in
+                guard let self else { return }
+                InputMethodLink.shared.userInputObserved(kind: kind, keyCode: keyCode, activationKey: self.activationKey)
+            }
+        }
         InputMethodLink.shared.start()
-
-        hotkeys.disable()
-        activationKeys.recordingIsBusy = { [weak self] in self?.coordinator.state != .idle }
-        coordinator.onIdle = { [weak self] quiet in self?.activationKeys.lastTakeDone(startHeld: quiet) }
-        activationKeys.onActivation = { [weak self] effect in
+        InputMethodInstall.ensure()
+        refreshInputMethodStatus()
+        Task { @MainActor [weak self] in
             guard let self else { return }
-            if effect == .start {
-                NSLog("pFlow: recording requested; microphone=\(self.permissions.microphone), speech=\(self.permissions.speech), accessibility=\(self.permissions.accessibility)")
-            }
-            self.coordinator.handle(effect)
+            _ = await InputMethodCleanup.restoreIfSelectedAtLaunch(duringTake: { self.coordinator.state != .idle })
+            #if !DEBUG
+            _ = await InputMethodCleanup.run(duringTake: { self.coordinator.state != .idle })
+            #endif
+            self.refreshInputMethodStatus()
         }
-        activationKeys.key = activationKey
-        activationKeys.start()
+    }
 
-        escapeMonitor.onEscape = { [weak self] in
-            self?.coordinator.handleEscape()
+    func refreshInputMethodStatus() {
+        inputMethodEnabled = InputMethodInstall.enabled
+        if inputMethodEnabled { InputMethodInstall.launch() }
+    }
+
+    func refreshTemplateAvailability() {
+        _ = TemplateAvailability.clearUnavailableSaved(store: templates, model: textModelAvailability)
+    }
+
+    func flushPendingClipboardRestore() {
+        textDelivery.flushPendingClipboardRestore()
+    }
+
+    private func configureControls() {
+        recordingCard.setGrantAccessibility { [weak self] in Task { await self?.permissions.grantAccessibility() } }
+        coordinator.accessibilityMissing = { [weak self] in self?.showMissingAccessibilityOnce() }
+        shortcutEvents.disable()
+        let keys = holdKeyEvents
+        keys.key = activationKey
+        keys.recordingIsBusy = { [weak self] in self?.coordinator.state != .idle }
+        keys.onActivation = { [weak self] in self?.activate($0) }
+        keys.start()
+    }
+
+    private func showMissingAccessibilityOnce() {
+        if didOfferAccessSetup { return }
+        didOfferAccessSetup = true
+        openOnboarding()
+    }
+
+    private func activate(_ effect: RightCommandActivation.Effect) {
+        if effect == .start {
+            NSLog("pFlow: recording requested; microphone=\(permissions.microphone), speech=\(permissions.speech), accessibility=\(permissions.accessibility)")
         }
-        escapeMonitor.start()
+        coordinator.handle(effect)
+    }
 
-        // Build the HUD window and resolve the speech model up front, so the
-        // first press of the shortcut is immediate rather than paying setup cost.
-        hud.prepare()
-        let locale = effectiveDictationLocale
-        if transcriptionEngine != .whisper {
-            Task.detached(priority: .utility) {
-                await DictationSession.prewarm(locale: locale)
-            }
-        }
-
+    private func prepareListeners() {
+        recordingCard.prepare()
+        prewarmSelectedListener()
         Task { [weak self] in
-            let locales = await TranscriptionService.availableLocales()
-            self?.availableLocales = locales.sorted {
-                Self.languageName(for: $0).localizedCaseInsensitiveCompare(Self.languageName(for: $1)) == .orderedAscending
+            let supported = await TranscriptionService.availableLocales()
+            self?.availableLocales = supported.sorted { lhs, rhs in
+                Self.languageName(for: lhs).localizedCaseInsensitiveCompare(Self.languageName(for: rhs)) == .orderedAscending
             }
         }
-        if cleanupEnabled { cleanup.prewarm() }
+        if transcriptCleanupOn { cleanup.prewarm() }
+        inputDeviceEvents.start { [weak self] in self?.currentInputName = $0 }
+    }
 
-        // Delivered on the main queue by the observer, so assign directly.
-        deviceObserver.start { [weak self] name in
-            self?.currentInputName = name
-        }
+    private func prewarmSelectedListener() {
+        #if DEBUG
+        if let replay = ProcessInfo.processInfo.environment["PFLOW_REPLAY_NEXT_AUDIO"], !replay.isEmpty { return }
+        #endif
+        if transcriptionEngine == .whisper { return }
+        let requested = effectiveDictationLocale
+        Task.detached(priority: .utility) { await DictationSession.prewarm(locale: requested) }
+    }
+
+    static func dockPolicy(_ visible: Bool) -> NSApplication.ActivationPolicy {
+        visible ? .regular : .accessory
     }
 
     private func applyDockVisibility() {
-        NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
+        NSApp.setActivationPolicy(Self.dockPolicy(dockIconOn))
     }
 
-    /// Flipping the policy to `.accessory` does not drop the Dock icon while a
-    /// window is still on screen, so turning off "Show in Dock" from Settings
-    /// leaves the icon until the window closes. Re-assert the policy once a window
-    /// closes so closing Settings actually hides it.
     private func observeWindowClosesForDockVisibility() {
-        windowCloseObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification, object: nil, queue: .main
-        ) { [weak self] _ in
+        let notifications = NotificationCenter.default
+        closedWindowSubscription = notifications.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.showInDock else { return }
-                self.applyDockVisibility()
+                if self?.dockIconOn == false { self?.applyDockVisibility() }
             }
         }
     }
 
     private func applyDictationLocale() {
-        let locale = effectiveDictationLocale
-        dictation.setLocale(locale)
-        guard transcriptionEngine != .whisper else { return }
-        Task.detached(priority: .utility) {
-            await DictationSession.prewarm(locale: locale)
-        }
+        speechSession.setLocale(effectiveDictationLocale)
+        prewarmSelectedListener()
     }
 
     static func languageName(for locale: Locale) -> String {
@@ -304,9 +452,9 @@ final class AppState {
     /// until the new one is pressed, or listening stops.
     func learnActivationKey() {
         guard coordinator.state == .idle else { return }
-        activationKeys.paused = true
+        holdKeyEvents.paused = true
         keyLearning.start(onLearned: { [weak self] key in self?.activationKey = key },
-                          onEnd: { [weak self] in self?.activationKeys.paused = false })
+                          onEnd: { [weak self] in self?.holdKeyEvents.paused = false })
     }
 
     /// Settings → Troubleshooting log → Save log…: every kept line in one file,
@@ -341,53 +489,58 @@ final class AppState {
         Task { await coordinator.toggle() }
     }
 
-    /// Manual restart escape hatch. Never runs mid-dictation — that would throw
-    /// away audio the user already spoke.
     func restartApp() {
-        guard coordinator.state == .idle else { return }
-        hud.show(device: nil)
-        hud.setPhase(.restarting)
+        if coordinator.state != .idle { return }
+        recordingCard.show(device: nil)
+        recordingCard.setPhase(.restarting)
         Task {
-            try? await Task.sleep(nanoseconds: 900_000_000)
-            AppRelauncher.relaunch()
+            try? await Task.sleep(for: .milliseconds(900))
+            await AppRelauncher.relaunch { [weak self] in self?.recordingCard.hide(after: 0) }
         }
     }
 
-    /// Surfaces a window when the user opens PFlow from Finder/Dock. Without this,
-    /// launching an already-running agent app appears to do nothing at all.
     func presentMainWindow() {
-        if permissions.allGranted {
-            openMain(page: mainPage)
-        } else {
-            openOnboarding()
-        }
+        guard permissions.allGranted else { openOnboarding(); return }
+        openMain(page: mainPage)
     }
 
-    /// Settings and History are pages within one window, not separate windows,
-    /// so transcripts are always a click away.
     func openMain(page: MainPage = .settings) {
         mainPage = page
-        WindowManager.shared.show(
-            id: "main", title: "pFlow · by Pesh",
-            size: MainWindowView.defaultSize, minSize: MainWindowView.minimumSize
-        ) {
-            MainWindowView()
-                .environment(self)
-                .modelContainer(self.modelContainer)
+        let windows = WindowManager.shared
+        windows.show(id: "main", title: "pFlow · by Pesh", size: MainWindowView.defaultSize,
+                     minSize: MainWindowView.minimumSize) {
+            MainWindowView().environment(self).modelContainer(self.modelContainer)
         }
     }
 
     func openAbout() {
-        WindowManager.shared.show(
-            id: "about", title: "About pFlow",
-            size: NSSize(width: 360, height: 440), resizable: false
-        ) { AboutView() }
+        WindowManager.shared.show(id: "about", title: "About pFlow", size: NSSize(width: 360, height: 440), resizable: false,
+                                  content: { AboutView() })
     }
 
     func openOnboarding() {
-        WindowManager.shared.show(
-            id: "onboarding", title: "Welcome to pFlow",
-            size: NSSize(width: 460, height: 650), resizable: false
-        ) { OnboardingView().environment(self) }
+        WindowManager.shared.show(id: "onboarding", title: "Welcome to pFlow", size: NSSize(width: 460, height: 650), resizable: false,
+                                  content: { OnboardingView().environment(self) })
+    }
+}
+
+// Read all startup defaults in one place. Explicit false values always win over
+// first-launch defaults; changing a setting later uses the same persisted keys.
+struct AppStartupSettings {
+    let sounds: Bool
+    let dock: Bool
+    let menuBar: Bool
+    let cleanup: Bool
+    let log: Bool
+    let language: String
+
+    init(defaults: UserDefaults) {
+        func flag(_ key: String, initial: Bool) -> Bool { defaults.object(forKey: key) as? Bool ?? initial }
+        sounds = flag("soundsEnabled", initial: true)
+        dock = flag("showInDock", initial: false)
+        menuBar = flag("showInMenuBar", initial: true)
+        cleanup = flag("cleanupEnabled", initial: true)
+        log = flag(TroubleshootingLog.defaultsKey, initial: false)
+        language = defaults.string(forKey: "dictationLanguage") ?? AppState.systemLanguage
     }
 }

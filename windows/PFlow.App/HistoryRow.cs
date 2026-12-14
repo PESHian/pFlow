@@ -27,6 +27,6 @@ internal static class HistoryRow
     /// One word for the insertion status: the words went in, went out unchecked, or stayed in History.
     public static string Status(string status) =>
         status.StartsWith("Inserted", StringComparison.Ordinal) ? Inserted
-        : InsertionTarget.WentInUnchecked(status) || status.StartsWith(InsertionTarget.Unconfirmed, StringComparison.Ordinal) ? CheckTheField
+        : status.StartsWith("Typed into the app", StringComparison.Ordinal) || status.StartsWith("Pasted into the app", StringComparison.Ordinal) || status.StartsWith("Insertion could not be confirmed", StringComparison.Ordinal) ? CheckTheField
         : Kept;
 }

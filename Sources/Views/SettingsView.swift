@@ -13,7 +13,12 @@ struct SettingsView: View {
         ScrollView {
             SettingsContent(model: model)
         }
-        .onAppear { app.permissions.refresh(); app.launchAtLogin.refresh() }
+        .onAppear {
+            app.permissions.refresh()
+            app.launchAtLogin.refresh()
+            app.refreshTemplateAvailability()
+            app.refreshInputMethodStatus()
+        }
         // A take started while a key was being learned: stop listening, the key stays.
         .onChange(of: app.coordinator.state == .idle) { _, idle in
             if !idle { app.keyLearning.stop() }
@@ -24,6 +29,24 @@ struct SettingsView: View {
     /// itself (`SettingsContent`) never touches `AppState`, so the layout check
     /// can draw it with fictional values.
     private var model: SettingsPageModel {
+        Self.makeModel(
+            app: app,
+            intelligence: intelligence,
+            onOpenHistory: onOpenHistory,
+            onOpenDictionary: onOpenDictionary,
+            onOpenStatistics: onOpenStatistics,
+            onOpenTemplates: onOpenTemplates
+        )
+    }
+
+    static func makeModel(
+        app: AppState,
+        intelligence: IntelligenceSettings = .shared,
+        onOpenHistory: (() -> Void)? = nil,
+        onOpenDictionary: (() -> Void)? = nil,
+        onOpenStatistics: (() -> Void)? = nil,
+        onOpenTemplates: (() -> Void)? = nil
+    ) -> SettingsPageModel {
         @Bindable var app = app
         @Bindable var clipboard = app.clipboardSettings
         @Bindable var intelligence = intelligence
@@ -49,18 +72,23 @@ struct SettingsView: View {
             cancelWhisperDownload: { whisper.cancelDownload() },
             intelligenceMode: $intelligence.mode,
             cloudUnavailableReason: intelligence.cloudUnavailableReason,
-            language: $app.dictationLanguage,
+            language: $app.preferredSpeechLanguage,
             locales: app.availableLocales,
             launchAtLogin: Binding(get: { app.launchAtLogin.isEnabled }, set: { app.launchAtLogin.set($0) }),
-            showInDock: $app.showInDock,
-            showInMenuBar: $app.showInMenuBar,
-            sounds: $app.soundsEnabled,
+            showInDock: $app.dockIconOn,
+            showInMenuBar: $app.menuIconOn,
+            sounds: $app.recordingCuesOn,
+            soundChoice: Binding(get: { app.recordingSounds.selection }, set: { id in
+                if app.coordinator.state == .idle { app.recordingSounds.choose(id) }
+            }),
             copyDictation: $clipboard.copyDictation,
-            cleanup: $app.cleanupEnabled,
+            cleanup: $app.transcriptCleanupOn,
             cleanupAvailable: app.cleanup.isAvailable,
             inputName: app.currentInputName,
             permissionsMissing: !app.permissions.allGranted,
             reviewPermissions: { app.openOnboarding() },
+            inputMethodEnabled: app.inputMethodEnabled,
+            openKeyboardSettings: { NSWorkspace.shared.open(InputMethodInstall.keyboardSettings) },
             troubleshootingLog: $app.troubleshootingLog,
             saveLog: { app.saveTroubleshootingLog() },
             checkForUpdates: { MacUpdates.shared.show() }
@@ -101,12 +129,15 @@ struct SettingsPageModel {
     var showInDock: Binding<Bool>
     var showInMenuBar: Binding<Bool>
     var sounds: Binding<Bool>
+    var soundChoice: Binding<String> = .constant("classic")
     var copyDictation: Binding<Bool>
     var cleanup: Binding<Bool>
     var cleanupAvailable = true
     var inputName: String?
     var permissionsMissing = false
     var reviewPermissions: () -> Void = {}
+    var inputMethodEnabled = true
+    var openKeyboardSettings: () -> Void = {}
     var troubleshootingLog: Binding<Bool> = .constant(false)
     var saveLog: () -> Void = {}
     var checkForUpdates: () -> Void = {}
@@ -164,10 +195,10 @@ struct SettingsContent: View {
     let model: SettingsPageModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.s5) {
+        VStack(alignment: .leading, spacing: Theme.pageInset) {
             ForEach(Array(sections.enumerated()), id: \.offset) { $0.element.view }
         }
-        .padding(Theme.s5)
+        .padding(Theme.pageInset)
     }
 
     /// Every section the page draws, by name, in page order. The layout check
@@ -178,7 +209,7 @@ struct SettingsContent: View {
             ("Make it yours", AnyView(AppearanceView())),
             ("Templates", AnyView(SettingsLinkRow(
                 icon: "doc.text", title: "Templates",
-                subtitle: model.activeTemplate.map { "Active: " + $0 } ?? "Plain dictation · choose a report format",
+                subtitle: "In use: " + (model.activeTemplate ?? "Plain dictation"),
                 action: model.openTemplates))),
             ("Usage statistics", AnyView(SettingsLinkRow(
                 icon: "chart.bar.fill", title: "Usage statistics",
@@ -186,14 +217,14 @@ struct SettingsContent: View {
                 action: model.openStatistics))),
             ("View history", AnyView(SettingsLinkRow(
                 icon: "clock.arrow.circlepath", title: "View history",
-                subtitle: "Browse and copy past transcripts.",
+                subtitle: "Find a past dictation and copy it.",
                 action: model.openHistory))),
             ("Dictionary", AnyView(SettingsLinkRow(
                 icon: "character.book.closed", title: "Dictionary",
-                subtitle: "Teach pFlow names and words it often gets wrong.",
+                subtitle: "Help pFlow learn words and names it misses.",
                 action: model.openDictionary))),
             ("Shortcut", AnyView(shortcutSection)),
-            ("Live text", AnyView(liveTextSection)),
+            ("Live words", AnyView(liveTextSection)),
             ("Speech recognition", AnyView(transcriptionSection)),
             ("Apple Intelligence", AnyView(intelligenceSection)),
             ("Language", AnyView(languageSection)),
@@ -216,149 +247,118 @@ struct SettingsContent: View {
     }
 
     private var shortcutSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
-            SectionLabel("Shortcut")
-            Card(padding: Theme.s2) {
-                VStack(spacing: 0) {
-                    HStack(spacing: Theme.s3) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Activation key").peshText(13, .medium)
-                            Text("Hold \(model.activationKey.wrappedValue.name) to dictate. Release to insert. Double-tap it for continuous recording; tap again to finish.")
-                                .peshText(12).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: Theme.s3)
-                        Picker("", selection: model.activationKey) {
-                            ForEach(keyChoices) { key in Text(key.name).tag(key) }
-                        }
-                        .labelsHidden()
-                        .frame(width: 168)
-                        .disabled(!model.idle || model.learningKey)
-                    }
-                    .padding(.horizontal, Theme.s3)
-                    .padding(.vertical, Theme.s2 + 2)
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                    HStack(spacing: Theme.s3) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(model.learningKey ? "Press the key you want to use" : "Use another key").peshText(13, .medium)
-                            Text(model.learningKey
-                                 ? model.learningNote ?? "Press it and let go. On a laptop, hold fn for an F key. Escape cancels."
-                                 : "Press a key that doesn't type, like an F key, and pFlow learns it.")
-                                .peshText(12).foregroundStyle(model.learningNote == nil ? .secondary : .primary)
-                        }
-                        Spacer(minLength: Theme.s3)
-                        if model.learningKey {
-                            Button("Cancel", action: model.cancelLearning)
-                        } else {
-                            Button("Press a key…", action: model.learnKey)
-                                .disabled(!model.idle)
-                        }
-                    }
-                    .padding(.horizontal, Theme.s3)
-                    .padding(.vertical, Theme.s2 + 2)
+        SettingsGroup(title: "Shortcut", padding: Theme.rowGap) {
+            VStack(spacing: 0, content: {
+                SettingsDetailRow(title: "Activation key",
+                    detail: "Hold \(model.activationKey.wrappedValue.name) to dictate. Release to insert. Double-tap it for continuous recording; tap again to finish.") {
+                    Picker("", selection: model.activationKey, content: {
+                        ForEach(keyChoices) { key in Text(key.name).tag(key) }
+                    }).labelsHidden().frame(width: 168).disabled(!model.idle || model.learningKey)
                 }
-            }
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsDetailRow(title: model.learningKey ? "Press the key you want to use" : "Use another key",
+                    detail: model.learningKey
+                        ? model.learningNote ?? "Press it and let go. On a laptop, hold fn for an F key. Escape cancels."
+                        : "Press a key that doesn't type, like an F key, and pFlow learns it.",
+                    emphasizeDetail: model.learningNote != nil) {
+                    if model.learningKey {
+                        Button("Cancel", action: model.cancelLearning)
+                    } else {
+                        Button("Press a key…", action: model.learnKey).disabled(!model.idle)
+                    }
+                }
+            })
         }
     }
 
     private var liveTextSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
-            SectionLabel("Live text")
+        VStack(alignment: .leading, spacing: Theme.rowInset) {
+            SectionLabel("Live words")
             Card {
-                LiveTextPicker(mode: model.liveTextMode, engine: model.engine.wrappedValue)
-            }
-            if model.liveTextMode.wrappedValue == .typeInApp {
-                InputMethodSetupRow()
+                VStack(alignment: .leading, spacing: Theme.rowInset) {
+                    LiveTextSwitch(mode: model.liveTextMode, engine: model.engine.wrappedValue)
+                    if !model.inputMethodEnabled {
+                        Divider().overlay(Theme.cardOutline)
+                        VStack(alignment: .leading, spacing: Theme.rowGap) {
+                            Text("Enable pFlow Dictation in Keyboard settings to show words at the cursor. Until then, pFlow uses its preview.")
+                                .peshText(12).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Open Keyboard Settings", action: model.openKeyboardSettings)
+                                .controlSize(.small)
+                        }
+                    }
+                }
             }
         }
     }
 
     private var languageSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
-            SectionLabel("Language")
-            Card(padding: Theme.s2) {
-                HStack(spacing: Theme.s3) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Dictation language").peshText(13, .medium)
-                        Text("Dictate in a language other than your system's.")
-                            .peshText(12).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: Theme.s3)
-                    Picker("", selection: model.language) {
-                        Text("System default").tag(AppState.systemLanguage)
-                        if !model.locales.isEmpty {
-                            Divider()
-                            ForEach(model.locales, id: \.identifier) { locale in
-                                Text(AppState.languageName(for: locale))
-                                    .tag(locale.identifier(.bcp47))
-                            }
+        SettingsGroup(title: "Language", padding: Theme.rowGap) {
+            SettingsDetailRow(title: "Dictation language", detail: "Choose a different language for dictation.") {
+                Picker("", selection: model.language, content: {
+                    Text("System default").tag(AppState.systemLanguage)
+                    if !model.locales.isEmpty {
+                        Divider()
+                        ForEach(model.locales, id: \.identifier) { locale in
+                            Text(AppState.languageName(for: locale)).tag(locale.identifier(.bcp47))
                         }
                     }
-                    .labelsHidden()
-                    .frame(width: 168)
-                }
-                .padding(.horizontal, Theme.s3)
-                .padding(.vertical, Theme.s2 + 2)
+                }).frame(width: 168).labelsHidden()
             }
         }
     }
 
     private var generalSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
-            SectionLabel("General")
-            Card(padding: Theme.s2) {
-                VStack(spacing: 0) {
-                    SettingsToggleRow(
-                        title: "Launch at login",
-                        subtitle: "Start pFlow automatically when you log in.",
-                        isOn: model.launchAtLogin
-                    )
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                    SettingsToggleRow(
-                        title: "Show in Dock",
-                        subtitle: model.showInMenuBar.wrappedValue
-                            ? "Turn off to run from the menu bar only."
-                            : "The menu bar icon is off too, so open pFlow from Spotlight to get back here.",
-                        isOn: model.showInDock
-                    )
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                    SettingsToggleRow(
-                        title: "Show in menu bar",
-                        subtitle: model.showInDock.wrappedValue
-                            ? "Turn off to run from the Dock only."
-                            : "The Dock icon is off too, so open pFlow from Spotlight to get back here.",
-                        isOn: model.showInMenuBar
-                    )
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                    SettingsToggleRow(
-                        title: "Sound feedback",
-                        subtitle: "Play a cue when recording starts and stops.",
-                        isOn: model.sounds
-                    )
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                    SettingsToggleRow(
-                        title: "Copy dictation to clipboard",
-                        subtitle: "Off keeps copied screenshots and text. Your words still go into the current app.",
-                        isOn: model.copyDictation
-                    )
-                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                    SettingsToggleRow(
-                        title: "Clean up transcripts",
-                        subtitle: model.cleanupAvailable
-                            ? "Fix punctuation, format lists, and apply spoken corrections with your selected Apple Intelligence option."
-                            : "Requires Apple Intelligence, enabled in System Settings.",
-                        isOn: model.cleanup
-                    )
+        SettingsGroup(title: "General", padding: Theme.rowGap) {
+            VStack(spacing: 0) {
+                SettingsToggleRow(setting: .login, isOn: model.launchAtLogin)
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsToggleRow(setting: .dock, isOn: model.showInDock)
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsToggleRow(setting: .menuBar, isOn: model.showInMenuBar)
+                if !model.showInDock.wrappedValue || !model.showInMenuBar.wrappedValue {
+                    Text("If both icons are hidden, use Spotlight to reopen pFlow.")
+                        .peshText(12).foregroundStyle(.secondary).padding(.horizontal, Theme.rowInset)
+                        .padding(.bottom, Theme.rowGap)
+                }
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsToggleRow(setting: .sounds, isOn: model.sounds)
+                if model.sounds.wrappedValue {
+                    HStack {
+                        Text("Choose the sound").peshText(13, .medium)
+                        Spacer()
+                        Picker("Choose the sound", selection: model.soundChoice) {
+                            ForEach(SoundChoice.all) { choice in
+                                Text(choice.name).tag(choice.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                    }
+                    .disabled(!model.idle)
+                    .padding(.horizontal, Theme.rowInset)
+                    .padding(.bottom, Theme.rowGap)
+                }
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsToggleRow(setting: .clipboard, isOn: model.copyDictation)
+                Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                SettingsToggleRow(setting: .cleanup, isOn: model.cleanup)
                     .disabled(!model.cleanupAvailable)
+                if !model.cleanupAvailable {
+                    Text("Turn on Apple Intelligence in System Settings to use this.")
+                        .peshText(12).foregroundStyle(.secondary).padding(.horizontal, Theme.rowInset)
+                        .padding(.bottom, Theme.rowGap)
                 }
             }
         }
     }
 
     private var intelligenceSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
+        VStack(alignment: .leading, spacing: Theme.rowInset) {
             SectionLabel("Apple Intelligence")
             Card {
-                VStack(alignment: .leading, spacing: Theme.s3) {
+                VStack(alignment: .leading, spacing: Theme.rowInset) {
                     Picker("Cleanup and templates", selection: model.intelligenceMode) {
                         Text(IntelligenceMode.onDevice.title).tag(IntelligenceMode.onDevice)
                         Text(IntelligenceMode.privateCloud.title).tag(IntelligenceMode.privateCloud)
@@ -373,16 +373,16 @@ struct SettingsContent: View {
                         Link("Apple cloud access requirements", destination: URL(string: "https://developer.apple.com/private-cloud-compute/")!)
                             .peshText(12)
                     }
-                }.padding(Theme.s3)
+                }.padding(Theme.rowInset)
             }
         }
     }
 
     private var transcriptionSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
+        VStack(alignment: .leading, spacing: Theme.rowInset) {
             SectionLabel("Speech recognition")
             Card {
-                VStack(alignment: .leading, spacing: Theme.s3) {
+                VStack(alignment: .leading, spacing: Theme.rowInset) {
                     Picker("Transcription engine", selection: model.engine) {
                         ForEach(TranscriptionEngine.allCases) { engine in Text(engine.title).tag(engine) }
                     }
@@ -440,85 +440,56 @@ struct SettingsContent: View {
     }
 
     private var inputSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
-            SectionLabel("Microphone")
-            Card {
-                HStack(spacing: Theme.s3) {
-                    Image(systemName: "waveform")
-                        .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.inputName ?? "Default microphone")
-                            .peshText(13, .medium)
-                        Text("pFlow uses your system default input automatically.")
-                            .peshText(12).foregroundStyle(.secondary)
-                    }
-                    Spacer()
+        SettingsGroup(title: "Microphone") {
+            HStack(spacing: Theme.rowInset, content: {
+                Image(systemName: "waveform").foregroundStyle(.secondary)
+                SettingsDetailRow(title: model.inputName ?? "Default microphone",
+                                  detail: "Your Mac's selected input is used for each recording.", inset: false) {
+                    EmptyView()
                 }
-            }
+            })
         }
     }
 
     private var troubleshootingSection: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
+        VStack(alignment: .leading, spacing: Theme.rowInset) {
             SectionLabel("Troubleshooting")
-            Card(padding: Theme.s2) {
+            Card(padding: Theme.rowGap) {
                 VStack(spacing: 0) {
-                    SettingsToggleRow(
-                        title: "Troubleshooting log",
-                        subtitle: model.troubleshootingLog.wrappedValue
-                            ? "pFlow notes each step it takes, never your words. Turning it off deletes the log."
-                            : "Off. If pFlow misbehaves, turn it on: it notes each step it takes, never your words.",
-                        isOn: model.troubleshootingLog
-                    )
+                    SettingsToggleRow(setting: .log, isOn: model.troubleshootingLog)
                     if model.troubleshootingLog.wrappedValue {
-                        Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                        HStack(spacing: Theme.s3) {
+                        Divider().overlay(Theme.cardOutline).padding(.horizontal, Theme.rowInset)
+                        HStack(spacing: Theme.rowInset) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Save the log").peshText(13, .medium)
                                 Text("Saves it as a file you can send to whoever is helping you.")
                                     .peshText(12).foregroundStyle(.secondary)
                             }
-                            Spacer(minLength: Theme.s3)
+                            Spacer(minLength: Theme.rowInset)
                             Button("Save log…", action: model.saveLog)
                         }
-                        .padding(.horizontal, Theme.s3)
-                        .padding(.vertical, Theme.s2 + 2)
+                        .padding(.horizontal, Theme.rowInset)
+                        .padding(.vertical, Theme.rowGap + 2)
                     }
                 }
             }
         }
     }
 
-    // Shown only when something is missing. Tapping it reopens onboarding, which
-    // is where permissions are actually granted, so Settings stays uncluttered
-    // once everything is in place.
     private var permissionsBanner: some View {
         Button(action: model.reviewPermissions) {
-            HStack(spacing: Theme.s3) {
+            HStack(alignment: .top, spacing: Theme.rowInset) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .peshText(15)
-                    .foregroundStyle(Self.warning)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Some permissions are missing")
-                        .peshText(13, .medium)
-                    Text("pFlow needs them to hear you and paste into other apps. Review permissions.")
-                        .peshText(12).foregroundStyle(.secondary)
+                    .peshText(15).foregroundStyle(Self.warning)
+                SettingsDetailRow(title: "Allow access to use pFlow",
+                    detail: "Check access so pFlow can record your voice and insert text in other apps.") {
+                    Image(systemName: "chevron.right").peshText(12).foregroundStyle(.tertiary)
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .peshText(11, .semibold)
-                    .foregroundStyle(.tertiary)
             }
-            .padding(Theme.s4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Self.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                    .strokeBorder(Self.warning.opacity(0.35), lineWidth: 1)
-            )
+            .padding(Theme.cardInset)
+            .modifier(PeshSurface(fill: Self.warning.opacity(0.08), border: Self.warning.opacity(0.35)))
             .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        }.buttonStyle(.plain)
     }
 
     private static let warning = Color(red: 0.95, green: 0.64, blue: 0.16)
@@ -544,7 +515,7 @@ struct SettingsLinkRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Theme.s3) {
+            HStack(spacing: Theme.rowInset) {
                 Image(systemName: icon)
                     .peshText(15)
                     .foregroundStyle(Theme.gradient)
@@ -558,77 +529,79 @@ struct SettingsLinkRow: View {
                     .peshText(11, .semibold)
                     .foregroundStyle(.tertiary)
             }
-            .padding(Theme.s4)
+            .padding(Theme.cardInset)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
-            )
+            .modifier(PeshSurface())
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 }
 
-/// Label on the left, switch hard-right. Using `Toggle`'s own label would let
-/// each row's text width push its switch to a different x, leaving the column ragged.
 struct SettingsToggleRow: View {
-    let title: String
-    let subtitle: String
+    let setting: SwitchText
     @Binding var isOn: Bool
 
     var body: some View {
-        HStack(alignment: .center, spacing: Theme.s3) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).peshText(13, .medium)
-                Text(subtitle).peshText(12).foregroundStyle(.secondary)
+        SettingsDetailRow(title: setting.title, detail: setting.line) {
+            HStack(spacing: Theme.rowGap) {
+                Text(setting.state(isOn)).peshText(13, .medium).fixedSize().accessibilityHidden(true)
+                Toggle(setting.title, isOn: $isOn)
+                    .labelsHidden()
+                    .toggleStyle(PeshSwitchStyle(title: setting.title))
+                    .accessibilityLabel(setting.title)
+                    .accessibilityHint(setting.line)
             }
-            Spacer(minLength: Theme.s3)
-            Toggle(title, isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(.peshSwitch)
         }
-        .padding(.horizontal, Theme.s3)
-        .padding(.vertical, Theme.s2 + 2)
     }
 }
 
-/// The Live text choice, all three options in view as tiles, and a plain note
-/// on what the selected one does. Settings shows it once, in its own section.
-/// A segmented control cannot shrink below its labels and made the whole page
-/// wider than the window; tiles wrap their titles.
-struct LiveTextPicker: View {
+struct LiveTextSwitch: View {
     @Binding var mode: LiveTextMode
     let engine: TranscriptionEngine
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.s3) {
-            // Wraps to more rows when the text size makes the tiles too wide.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110 * Theme.textScale(typeSize)), spacing: 10)], spacing: 10) {
-                ForEach(LiveTextMode.allCases) { choice in
-                    ChoiceTile(title: choice.title, selected: mode == choice) { mode = choice }
-                        .accessibilityLabel("Live text: \(choice.title)")
-                }
-            }
-            Text(note)
+        SettingsToggleRow(setting: .live, isOn: Binding(
+            get: { mode.showsPreview }, set: { mode = $0 ? .showWords : .off }))
+        if mode == .showWords && engine == .whisper {
+            Text(LiveTextMode.whisperNote)
                 .peshText(12).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
+}
 
-    private var note: String {
-        var note: String
-        switch mode {
-        case .off:
-            return "Words appear in your app after you stop talking."
-        case .typeInApp:
-            note = "Types your words into the app as you talk, a little behind, and puts in the finished text when you stop. If you move the cursor, type, or switch apps, typing stops and the finished text is saved in History. If the words cannot go in, a card with Copy shows them when you stop. Template styles such as bold arrive as plain text."
-        }
-        if engine == .whisper {
-            note += " With Whisper, words show about a second behind, and the finished text can differ a little from the words typed as you talk."
-        }
-        return note
+/// The same title, explanation and right-side control geometry on every settings row.
+private struct SettingsDetailRow<Accessory: View>: View {
+    var title: String
+    var detail: String
+    var emphasizeDetail = false
+    var inset = true
+    @ViewBuilder var accessory: Accessory
+
+    var body: some View {
+        HStack(spacing: Theme.rowInset, content: {
+            VStack(alignment: .leading, spacing: 2, content: {
+                Text(title).peshText(13, .medium)
+                Text(detail).peshText(12).foregroundStyle(emphasizeDetail ? .primary : .secondary)
+            })
+            Spacer(minLength: Theme.rowInset)
+            accessory
+        })
+        .padding(.horizontal, inset ? Theme.rowInset : 0)
+        .padding(.vertical, inset ? Theme.rowGap + 2 : 0)
+    }
+}
+
+private struct SettingsGroup<Contents: View>: View {
+    var title: String
+    var padding: CGFloat = Theme.cardInset
+    @ViewBuilder var contents: Contents
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.rowInset, content: {
+            SectionLabel(title)
+            Card(padding: padding, content: { contents })
+        })
     }
 }

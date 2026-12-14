@@ -26,15 +26,14 @@
 	<string>Pesh</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
-	<!-- Regular app so it gets a Dock icon. Users can hide it in Settings,
-	     which switches the activation policy to .accessory at runtime. -->
+
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>MIT Licensed. Open source.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>pFlow uses your microphone to transcribe your speech on-device.</string>
+	<string>pFlow listens through your microphone and turns your words into text on this Mac.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>pFlow transcribes your speech to text entirely on-device. Speech recognition stays on this Mac. Optional Apple cloud processing sends text only when selected.</string>
+	<string>pFlow uses Apple speech recognition on this Mac. Your audio stays here. If you choose Apple cloud processing, only the text is sent.</string>
 </dict>
 </plist>

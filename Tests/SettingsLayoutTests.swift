@@ -23,7 +23,7 @@ struct SettingsLayoutTests {
     }()
 
     /// Fictional values only; the page never reads the app.
-    static func fixture(mode: LiveTextMode = .typeInApp, engine: TranscriptionEngine = .apple) -> SettingsPageModel {
+    static func fixture(mode: LiveTextMode = .showWords, engine: TranscriptionEngine = .apple) -> SettingsPageModel {
         SettingsPageModel(
             activeTemplate: "Fictional radiology report",
             liveTextMode: .constant(mode),
@@ -96,16 +96,16 @@ struct SettingsLayoutTests {
     }
 
     @Test func everySettingsSectionFitsTheWindow() throws {
-        for (mode, engine) in [(LiveTextMode.off, TranscriptionEngine.apple), (.typeInApp, .apple), (.typeInApp, .whisper)] {
+        for (mode, engine) in [(LiveTextMode.off, TranscriptionEngine.apple), (.showWords, .apple), (.showWords, .whisper)] {
             let sections = SettingsContent(model: Self.fixture(mode: mode, engine: engine)).sections
             #expect(sections.count >= 15)
             for section in sections {
                 for width in Self.widths {
                     for (look, name) in Self.looks {
                         for (size, text) in Self.textSizes {
-                            let shot = (look == "light" || look == "dark") && size == "normal" && mode == .typeInApp
+                            let shot = (look == "light" || look == "dark") && size == "normal" && mode == .showWords
                                 ? "section-\(section.name.lowercased().replacingOccurrences(of: " ", with: "-"))-\(Int(width))-\(look)" : nil
-                            let fit = try fit(ScrollView { section.view.padding(Theme.s5) }, width: width, look: name, text: text, shot: shot)
+                            let fit = try fit(ScrollView { section.view.padding(Theme.pageInset) }, width: width, look: name, text: text, shot: shot)
                             #expect(!fit.clipped, "\(section.name) (\(mode.rawValue)) at \(Int(width)) \(look) \(size): \(fit.detail)")
                         }
                     }
@@ -131,11 +131,29 @@ struct SettingsLayoutTests {
                 for (look, name) in Self.looks {
                     for (size, text) in Self.textSizes {
                         let shot = size == "normal" ? "shortcut-\(state)-\(Int(width))-\(look)" : nil
-                        let fit = try fit(ScrollView { section.view.padding(Theme.s5) }, width: width, look: name, text: text, shot: shot)
+                        let fit = try fit(ScrollView { section.view.padding(Theme.pageInset) }, width: width, look: name, text: text, shot: shot)
                         #expect(!fit.clipped, "Shortcut (\(state)) at \(Int(width)) \(look) \(size): \(fit.detail)")
                     }
                 }
             }
+        }
+    }
+
+    @Test func soundChoiceFitsWhenShownAndCollapsesWhenOff() throws {
+        for (look, name) in Self.looks {
+            var heights = [CGFloat]()
+            for on in [false, true] {
+                var model = Self.fixture()
+                model.sounds = .constant(on)
+                model.soundChoice = .constant("soft-chime")
+                let section = try #require(SettingsContent(model: model).sections.first { $0.name == "General" })
+                let result = try fit(ScrollView { section.view.padding(Theme.pageInset) },
+                                     width: MainWindowView.minimumSize.width, look: name, text: .large,
+                                     shot: "sounds-\(on ? "on" : "off")-\(look)")
+                #expect(!result.clipped)
+                heights.append(result.contentHeight)
+            }
+            #expect(heights[1] > heights[0])
         }
     }
 
@@ -148,7 +166,7 @@ struct SettingsLayoutTests {
                 for (look, name) in Self.looks {
                     for (size, text) in Self.textSizes {
                         let shot = size == "normal" ? "troubleshooting-\(state)-\(Int(width))-\(look)" : nil
-                        let fit = try fit(ScrollView { section.view.padding(Theme.s5) }, width: width, look: name, text: text, shot: shot)
+                        let fit = try fit(ScrollView { section.view.padding(Theme.pageInset) }, width: width, look: name, text: text, shot: shot)
                         #expect(!fit.clipped, "Troubleshooting (\(state)) at \(Int(width)) \(look) \(size): \(fit.detail)")
                     }
                 }
@@ -157,11 +175,11 @@ struct SettingsLayoutTests {
     }
 
     @Test func theWholeSettingsPageFitsTheWindow() throws {
-        for (mode, engine) in [(LiveTextMode.typeInApp, TranscriptionEngine.apple), (.typeInApp, .whisper)] {
+        for (mode, engine) in [(LiveTextMode.showWords, TranscriptionEngine.apple), (.showWords, .whisper)] {
             for width in Self.widths {
                 for (look, name) in Self.looks {
                     for (size, text) in Self.textSizes {
-                        let shot = mode == .typeInApp ? "settings-\(Int(width))-\(look)-\(size)" : nil
+                        let shot = mode == .showWords ? "settings-\(Int(width))-\(look)-\(size)" : nil
                         let fit = try fit(ScrollView { SettingsContent(model: Self.fixture(mode: mode, engine: engine)) },
                                           width: width, look: name, text: text, shot: shot)
                         #expect(!fit.clipped, "Settings (\(mode.rawValue)) at \(Int(width)) \(look) \(size): \(fit.detail)")

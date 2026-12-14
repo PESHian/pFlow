@@ -28,6 +28,7 @@ internal sealed class KeyboardHook : IDisposable
         var action = router.SetEnabled(value); if (!(unseen && action == TriggerAction.Cancel)) Post(action);
     } } }
     public string ActivationKey { get { lock (sync) return router.Selected.Id; } }
+    public bool IsActivationKeyDown { get { lock (sync) return held(router.Selected.VirtualKey); } }
     public bool Capturing { get { lock (sync) return capture != null && !capture.Drained; } }
     public bool CanRebind { get { lock (sync) return router.CanRebind && (capture == null || capture.Drained); } }
     public void SelectActivationKey(string id) { lock (sync) { if (!CanRebind) throw new InvalidOperationException("Release the keys and finish key selection first."); router.Select(id); } }

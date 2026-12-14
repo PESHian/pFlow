@@ -1,111 +1,86 @@
+import Carbon
+import CryptoKit
 import Foundation
 import Security
 
-/// The private channel between pFlow and its input method (pFlow Dictation),
-/// shared by both programs. A Unix socket in pFlow's own support folder
-/// (mode 0700, the socket 0600): pFlow listens, the input method connects,
-/// and each side checks the other's code signature from the kernel's audit
-/// token before a single message is read. No distributed notifications, no
-/// pasteboard, no files with words in them. Words are never logged.
+/// Shared wire protocol, Debug/Release isolation constants, peer code-signature checks,
+/// and pure helper core for pFlow Dictation. Zero field read-back, zero commit of live words,
+/// zero words logged.
 enum InputMethodWire {
+    static let releaseSourceID = "com.pesh.inputmethod.pFlow"
+    static let releaseBundleName = "pFlow Dictation.app"
+    static let releaseAppIdentifier = "com.pesh.pflow"
+    static let releaseSocketFolderName = "Input"
+    static let debugSourceID = "com.pesh.inputmethod.pFlow.debug"
+    static let debugBundleName = "pFlow Dictation Debug.app"
+    static let debugAppIdentifier = "com.pesh.pflow.debug"
+    static let debugSocketFolderName = "Input Debug"
+    static let restoreKey = "inputMethodRestoreSource"
+
     #if DEBUG
-    /// Debug builds are their own input source and app, so a build or test run on a Mac
-    /// where pFlow is installed never touches the real pFlow Dictation or pFlow.
-    static let sourceID = "com.pesh.inputmethod.pFlow.debug"
+    static let isReleaseBuild = false
+    static let sourceID = debugSourceID
+    static let bundleName = debugBundleName
+    static let appIdentifier = debugAppIdentifier
+    static let socketFolderName = debugSocketFolderName
     #else
-    static let sourceID = "com.pesh.inputmethod.pFlow"
+    static let isReleaseBuild = true
+    static let sourceID = releaseSourceID
+    static let bundleName = releaseBundleName
+    static let appIdentifier = releaseAppIdentifier
+    static let socketFolderName = releaseSocketFolderName
     #endif
-    #if DEBUG
-    static let bundleName = "pFlow Dictation Debug.app"
-    #else
-    static let bundleName = "pFlow Dictation.app"
-    #endif
-    #if DEBUG
-    static let appIdentifier = "com.pesh.pflow.debug"
-    #else
-    static let appIdentifier = "com.pesh.pflow"
-    #endif
-    /// Longest message, in bytes; a take's words are far shorter.
+
+    static let allOwnSourceIDs: Set<String> = [releaseSourceID, debugSourceID]
     static let maxMessage = 1 << 20
 
-    /// Where the socket lives. A Debug build has its own, so it never replaces the real pFlow's.
     static var folder: URL {
-        #if DEBUG
-        let name = "Input Debug"
-        #else
-        let name = "Input"
-        #endif
-        return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/pFlow", isDirectory: true)
-            .appendingPathComponent(name, isDirectory: true)
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/pFlow", isDirectory: true)
+            .appendingPathComponent(socketFolderName, isDirectory: true)
     }
 
     static var socketPath: String { folder.appendingPathComponent("link.sock").path }
 
-    /// One message either way.
     struct Message: Codable, Equatable {
         enum Kind: String, Codable {
-            /// input method → pFlow: the client it serves now (bundle ID and the client's own ID), sent on every activation.
-            case client
-            /// pFlow → input method: a take starts; `bundle` is the app it must be in, `source` the person's input source.
             case begin
-            /// pFlow → input method: the whole current transcript as replaceable marked text.
-            case mark
-            /// input method → pFlow: how a mark went (`ok`, `markedLength`).
-            case marked
-            /// pFlow → input method: the finished text, committed once over the marked text.
-            case commit
-            /// input method → pFlow: how the commit went, and whether the client shows it before the caret (`seen`).
-            case committed
-            /// pFlow → input method: take the marked text back out with an empty mark; answered by `cleared`.
-            case cancel
-            /// input method → pFlow: the marked text is out (`ok`: the client reports nothing marked).
-            case cleared
-            /// pFlow → input method: no activation came; put the client active in the take's app on
-            /// probation (`frame`: the target window), answered by `client` with `provisional`.
-            case probe
-            /// pFlow → input method: the take's marked words show in the target field; the client may commit.
-            case confirm
-            /// pFlow → input method: live words stop here; commit the marked text exactly as it is.
-            case keep
-            /// pFlow → input method: the take is over.
-            case end
-            /// input method → pFlow: the take can no longer be written (`reason`: key, click, appCommit, clientChanged).
-            case interrupted
-            /// pFlow → input method: pFlow selected the source again at `at`; only an activation from then on counts.
             case rebind
+            case attached
+            case mark
+            case marked
+            case clear
+            case cleared
+            case interrupted
+            case end
         }
         var kind: Kind
         var take: String?
         var text: String?
         var seq: Int?
         var bundle: String?
-        var uid: String?
-        var ok: Bool?
         var source: String?
         var reason: String?
+        var ok: Bool?
         var markedLength: Int?
-        var seen: Bool?
-        /// System uptime when pFlow selected its source for the take (begin, rebind).
         var at: Double?
-        /// The client is on probation (client).
-        var provisional: Bool?
-        /// The target window, x y width height in Cocoa screen coordinates (probe).
-        var frame: [Double]?
-        /// Debug builds only: the input method acts as if macOS sent no activation for this take.
-        var simulateNoActivation: Bool?
-        /// Debug builds only: the app of a client on probation commits the first marked words itself.
-        var simulateAppCommit: Bool?
 
-        init(_ kind: Kind, take: String? = nil, text: String? = nil, seq: Int? = nil, bundle: String? = nil, uid: String? = nil,
-             ok: Bool? = nil, source: String? = nil, reason: String? = nil, markedLength: Int? = nil, seen: Bool? = nil,
-             at: Double? = nil, provisional: Bool? = nil, frame: [Double]? = nil) {
-            self.kind = kind; self.take = take; self.text = text; self.seq = seq; self.bundle = bundle; self.uid = uid
-            self.ok = ok; self.source = source; self.reason = reason; self.markedLength = markedLength; self.seen = seen
-            self.at = at; self.provisional = provisional; self.frame = frame
+        init(_ kind: Kind, take: String? = nil, text: String? = nil, seq: Int? = nil,
+             bundle: String? = nil, source: String? = nil, reason: String? = nil,
+             ok: Bool? = nil, markedLength: Int? = nil, at: Double? = nil) {
+            self.kind = kind
+            self.take = take
+            self.text = text
+            self.seq = seq
+            self.bundle = bundle
+            self.source = source
+            self.reason = reason
+            self.ok = ok
+            self.markedLength = markedLength
+            self.at = at
         }
     }
 
-    /// Length-prefixed JSON: four bytes big-endian, then the message.
     static func frame(_ message: Message) -> Data? {
         guard let body = try? JSONEncoder().encode(message), body.count <= maxMessage else { return nil }
         var length = UInt32(body.count).bigEndian
@@ -114,7 +89,6 @@ enum InputMethodWire {
         return data
     }
 
-    /// Takes whole messages off the front of `buffer`; a malformed or oversized one ends the stream (nil).
     static func unframe(_ buffer: inout Data) -> [Message]? {
         var out: [Message] = []
         while buffer.count >= 4 {
@@ -154,9 +128,8 @@ enum InputMethodWire {
         return addr
     }
 
-    // MARK: Peer checks
+    // MARK: Kernel audit-token peer code-signature checks
 
-    /// The connected peer's running code, from the kernel's audit token (not a pid, which can be reused).
     static func peerCode(_ fd: Int32) -> SecCode? {
         var token = audit_token_t()
         var length = socklen_t(MemoryLayout<audit_token_t>.size)
@@ -167,7 +140,6 @@ enum InputMethodWire {
         return code
     }
 
-    /// The designated requirement of the code bundle at `url`.
     static func requirement(ofBundle url: URL) -> SecRequirement? {
         var staticCode: SecStaticCode?
         guard SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
@@ -189,136 +161,400 @@ enum InputMethodWire {
         return dict[kSecCodeInfoIdentifier as String] as? String
     }
 
-    static func path(_ code: SecCode) -> URL? {
+    static func selfLeafCertificateSHA1() -> String? {
+        var me: SecCode?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me else { return nil }
         var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
-        var url: CFURL?
-        guard SecCodeCopyPath(staticCode, [], &url) == errSecSuccess else { return nil }
-        return url as URL?
+        guard SecCodeCopyStaticCode(me, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let dict = info as? [String: Any],
+              let certs = dict[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = certs.first else { return nil }
+        let der = SecCertificateCopyData(leaf) as Data
+        return Insecure.SHA1.hash(data: der).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The input method shipped inside a pFlow app bundle.
+    /// Builds the fixed `SecRequirement` string held by the helper to authenticate pFlow.
+    /// Never reads anything from the connecting peer's bundle.
+    static func serverRequirementString(
+        isRelease: Bool = InputMethodWire.isReleaseBuild,
+        appIdentifier: String = InputMethodWire.appIdentifier,
+        developerTeam: String? = Bundle.main.object(forInfoDictionaryKey: "PFLOWUpdateTeamID") as? String,
+        selfLeafCertSHA1: String? = InputMethodWire.selfLeafCertificateSHA1()
+    ) -> String? {
+        let team = developerTeam?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let validTeam = team.count == 10 && team.allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber) }
+        let leaf = selfLeafCertSHA1?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let validLeaf = leaf.count == 40 && leaf.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+
+        if isRelease {
+            if validTeam {
+                return "identifier \"\(appIdentifier)\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"\(team)\""
+            }
+            if validLeaf {
+                return "identifier \"\(appIdentifier)\" and certificate leaf = H\"\(leaf)\""
+            }
+            // Release builds must never accept an unsigned or ad-hoc peer.
+            return nil
+        }
+
+        if validLeaf {
+            return "identifier \"\(appIdentifier)\" and certificate leaf = H\"\(leaf)\""
+        }
+        return "identifier \"\(appIdentifier)\""
+    }
+
+    static func pinnedServerRequirement(
+        isRelease: Bool = InputMethodWire.isReleaseBuild,
+        appIdentifier: String = InputMethodWire.appIdentifier,
+        developerTeam: String? = Bundle.main.object(forInfoDictionaryKey: "PFLOWUpdateTeamID") as? String,
+        selfLeafCertSHA1: String? = InputMethodWire.selfLeafCertificateSHA1()
+    ) -> SecRequirement? {
+        guard let text = serverRequirementString(
+            isRelease: isRelease,
+            appIdentifier: appIdentifier,
+            developerTeam: developerTeam,
+            selfLeafCertSHA1: selfLeafCertSHA1
+        ) else { return nil }
+        var req: SecRequirement?
+        guard SecRequirementCreateWithString(text as CFString, [], &req) == errSecSuccess else { return nil }
+        return req
+    }
+
     static func embedded(in app: URL) -> URL {
         app.appendingPathComponent("Contents/Library/Input Methods").appendingPathComponent(bundleName)
     }
 }
 
-/// Which text client a take writes to, as the input method decides it
-/// (shared, so pFlow's tests cover it). A take binds only to a client
-/// activated for this take: at or after the moment pFlow selected its source
-/// for it (or selected it again), in the take's app. Never a leftover
-/// activation from an earlier take, even one IMK never deactivated.
-struct InputMethodBinding {
-    struct Activation: Equatable {
+/// Single keyboard-restore rule shared by every layer (active take exit, post-take watchdog,
+/// helper disconnect/orphan watchdog, and launch-time restore/cleanup).
+/// Order: preferred -> saved `inputMethodRestoreSource` -> underlying keyboard layout ->
+/// enabled ASCII-capable sources -> enable + select ABC. Always excludes `allOwnSourceIDs`.
+enum KeyboardRestore {
+    static let abcSourceID = "com.apple.keylayout.ABC"
+
+    struct Environment {
+        var currentSourceID: () -> String?
+        var readSaved: () -> String?
+        var clearSaved: () -> Void
+        var underlyingLayoutID: () -> String?
+        var enabledASCIISourceIDs: () -> [String]
+        var isEnabled: (String) -> Bool
+        var enableSource: (String) -> Bool
+        var selectSource: (String) -> Bool
+
+        static func live(appID: String = InputMethodWire.appIdentifier) -> Environment {
+            let cfApp = appID as CFString
+            let cfKey = InputMethodWire.restoreKey as CFString
+            return Environment(
+                currentSourceID: { KeyboardRestore.currentSourceID() },
+                readSaved: {
+                    CFPreferencesAppSynchronize(cfApp)
+                    return CFPreferencesCopyAppValue(cfKey, cfApp) as? String
+                },
+                clearSaved: {
+                    CFPreferencesSetAppValue(cfKey, nil, cfApp)
+                    CFPreferencesAppSynchronize(cfApp)
+                },
+                underlyingLayoutID: { KeyboardRestore.underlyingLayoutID() },
+                enabledASCIISourceIDs: { KeyboardRestore.enabledASCIISourceIDs() },
+                isEnabled: { KeyboardRestore.source(id: $0, enabledOnly: true) != nil },
+                enableSource: { id in
+                    guard let src = KeyboardRestore.source(id: id, enabledOnly: false) else { return false }
+                    return TISEnableInputSource(src) == noErr
+                },
+                selectSource: { KeyboardRestore.select($0) }
+            )
+        }
+    }
+
+    static func candidates(
+        preferred: String?,
+        saved: String?,
+        underlying: String?,
+        asciiSources: [String]
+    ) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for id in [preferred, saved, underlying].compactMap({ $0 }) + asciiSources {
+            guard !id.isEmpty, !InputMethodWire.allOwnSourceIDs.contains(id), seen.insert(id).inserted else { continue }
+            out.append(id)
+        }
+        return out
+    }
+
+    @discardableResult
+    static func restore(preferred: String? = nil, environment: Environment = .live()) -> String? {
+        let list = candidates(
+            preferred: preferred,
+            saved: environment.readSaved(),
+            underlying: environment.underlyingLayoutID(),
+            asciiSources: environment.enabledASCIISourceIDs()
+        )
+        for id in list {
+            if environment.selectSource(id) {
+                environment.clearSaved()
+                return id
+            }
+        }
+        if !environment.isEnabled(abcSourceID) {
+            _ = environment.enableSource(abcSourceID)
+        }
+        if environment.selectSource(abcSourceID) {
+            environment.clearSaved()
+            return abcSourceID
+        }
+        return nil
+    }
+
+    static func currentSourceID() -> String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+        return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+    }
+
+    static func sources(id: String, enabledOnly: Bool) -> [TISInputSource] {
+        (TISCreateInputSourceList([kTISPropertyInputSourceID: id] as CFDictionary, !enabledOnly)?.takeRetainedValue() as? [TISInputSource]) ?? []
+    }
+
+    static func source(id: String, enabledOnly: Bool) -> TISInputSource? {
+        sources(id: id, enabledOnly: enabledOnly).first
+    }
+
+    @discardableResult
+    static func select(_ id: String) -> Bool {
+        guard let src = source(id: id, enabledOnly: true) else { return false }
+        return TISSelectInputSource(src) == noErr
+    }
+
+    static func underlyingLayoutID() -> String? {
+        guard let layout = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(layout, kTISPropertyInputSourceID) else { return nil }
+        let id = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+        return InputMethodWire.allOwnSourceIDs.contains(id) ? nil : id
+    }
+
+    static func enabledASCIISourceIDs() -> [String] {
+        let list = (TISCreateASCIICapableInputSourceList()?.takeRetainedValue() as? [TISInputSource]) ?? []
+        var out: [String] = []
+        for source in list {
+            guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { continue }
+            let id = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+            if !InputMethodWire.allOwnSourceIDs.contains(id) { out.append(id) }
+        }
+        return out
+    }
+}
+
+/// Minimal text client interface for `pFlow Dictation` and its unit tests.
+/// Intentionally exposes NO `insertText` and NO field text read-back (L1, L8).
+protocol LiveMarkedClient: AnyObject {
+    var bundle: String? { get }
+    func setMarked(_ text: String)
+    var markedLength: Int { get }
+}
+
+/// Pure helper-side take logic, shared by `pFlowInput` and `PFlowTests`.
+/// Enforces L1 (marked text only, commitComposition clears), L5 (key/click clears first),
+/// and single-bind without probation/bounce.
+final class InputMethodHelperCore {
+    enum Event: Equatable {
+        case none
+        case attached(takeID: String, bundle: String?, at: TimeInterval)
+        case interrupted(takeID: String, reason: String)
+    }
+
+    private struct Activation {
         let controller: ObjectIdentifier
-        let bundle: String?
+        let client: LiveMarkedClient
         let at: TimeInterval
     }
-    enum Event: Equatable { case none, bound, rebound, changed }
 
-    private(set) var bundle: String?
-    private(set) var after: TimeInterval = .infinity
-    private(set) var bound: ObjectIdentifier?
-    /// A client still active from before this take (macOS sent no new activation), on probation:
-    /// it may show marked text, which pFlow then looks for in the target field. Never committed through.
-    private(set) var provisional: ObjectIdentifier?
-    /// pFlow saw this take's marked words in the target field (or, where the target cannot be read,
-    /// the client was activated for this take): only then may the take commit.
-    private(set) var confirmed = false
-    private(set) var last: Activation?
-    /// Words were marked in the bound client: it can no longer be swapped for another.
-    var marked = false
+    private var takeID: String?
+    private var targetBundle: String?
+    private var after: TimeInterval = .infinity
+    private var boundController: ObjectIdentifier?
+    private var boundClient: LiveMarkedClient?
+    private var lastActivation: Activation?
+    // A target can report zero even after setMarked. Still clear anything
+    // sent to it, but do not treat that as proof of a working binding.
+    private(set) var hasMarked = false
+    private var confirmed = false
+    private var interrupted = false
+    private var cleared = false
+    private var lastMarkSeq = 0
 
-    mutating func begin(bundle: String, after: TimeInterval) -> Event {
-        self.bundle = bundle
+    var hasActiveTake: Bool { takeID != nil }
+
+    func begin(takeID: String, bundle: String, after: TimeInterval) -> Event {
+        clearCurrentIfMarked()
+        self.takeID = takeID
+        self.targetBundle = bundle
         self.after = after
-        bound = nil
-        provisional = nil
+        boundController = nil
+        boundClient = nil
+        hasMarked = false
         confirmed = false
-        marked = false
-        return bindLast()
+        interrupted = false
+        cleared = false
+        lastMarkSeq = 0
+        if let last = lastActivation, last.at >= after, last.client.bundle == bundle {
+            boundController = last.controller
+            boundClient = last.client
+            return .attached(takeID: takeID, bundle: last.client.bundle, at: last.at)
+        }
+        return .none
     }
 
-    /// pFlow selected the source again: only an activation from `after` on counts.
-    mutating func rebind(after: TimeInterval) -> Event {
-        guard bundle != nil, !marked, provisional == nil else { return .none }
+    /// Updates the activation freshness threshold when pFlow performs a re-select bounce.
+    func rebind(takeID: String, after: TimeInterval) -> Event {
+        guard self.takeID == takeID, !interrupted, !cleared, !confirmed, let targetBundle else { return .none }
+        if boundController != nil {
+            // An attach bounce can race a first activation. Only replace a
+            // client we actually tried to mark without confirmation.
+            guard hasMarked else { return .none }
+            clearCurrentIfMarked()
+            boundController = nil
+            boundClient = nil
+            lastActivation = nil
+        }
         self.after = after
-        bound = nil
-        return bindLast()
+        if let last = lastActivation, last.at >= after, last.client.bundle == targetBundle {
+            boundController = last.controller
+            boundClient = last.client
+            return .attached(takeID: takeID, bundle: last.client.bundle, at: last.at)
+        }
+        return .none
     }
 
-    mutating func activated(_ activation: Activation) -> Event {
-        last = activation
-        guard let bundle else { return .none }
-        let fresh = activation.at >= after && activation.bundle == bundle
-        if let provisional {
-            if activation.controller == provisional { return .none }
-            // A fresh activation before any words replaces the leftover; after words, nothing moves.
-            guard !marked else { return .changed }
+    func activated(controller: ObjectIdentifier, client: LiveMarkedClient, at time: TimeInterval) -> Event {
+        if client.bundle == InputMethodWire.appIdentifier { return .none }
+        lastActivation = Activation(controller: controller, client: client, at: time)
+        guard let takeID, let targetBundle, !interrupted else { return .none }
+        let fresh = time >= after && client.bundle == targetBundle
+        if boundController == nil {
             guard fresh else { return .none }
-            self.provisional = nil
-            bound = activation.controller
-            return .bound
+            boundController = controller
+            boundClient = client
+            return .attached(takeID: takeID, bundle: client.bundle, at: time)
         }
-        guard let bound else {
-            guard fresh else { return .none }
-            self.bound = activation.controller
-            return .bound
+        if boundController == controller {
+            boundClient = client
+            return .none
         }
-        if activation.controller == bound { return .none }
-        if fresh, !marked {
-            self.bound = activation.controller
-            confirmed = false
-            return .rebound
+        if !hasMarked {
+            if fresh {
+                boundController = controller
+                boundClient = client
+            }
+            return .none
         }
-        return .changed
+        clearCurrentIfMarked()
+        interrupted = true
+        return .interrupted(takeID: takeID, reason: "clientChanged")
     }
 
-    /// No activation came for this take: the client still active in the take's app goes on probation.
-    mutating func probe(_ controller: ObjectIdentifier, bundle clientBundle: String?) -> Bool {
-        guard let bundle, clientBundle == bundle, bound == nil, provisional == nil, !marked else { return false }
-        provisional = controller
-        return true
-    }
-
-    /// pFlow saw the take's words in the target field: the client is the take's, and may commit.
-    mutating func confirm() {
-        if let provisional {
-            bound = provisional
-            self.provisional = nil
+    func deactivated(controller: ObjectIdentifier) -> Event {
+        if lastActivation?.controller == controller { lastActivation = nil }
+        guard let takeID, !interrupted, boundController == controller else { return .none }
+        // Writer can deactivate immediately and still accept and report
+        // marked text. Until the first confirmation, trust the mark replies.
+        guard confirmed else { return .none }
+        guard hasMarked else {
+            clearCurrentIfMarked()
+            boundController = nil
+            boundClient = nil
+            return cleared ? .none : .interrupted(takeID: takeID, reason: "bindingLost")
         }
-        if bound != nil { confirmed = true }
+        clearCurrentIfMarked()
+        interrupted = true
+        return .interrupted(takeID: takeID, reason: "deactivated")
     }
 
-    /// Marked text may go only to the bound client or the one on probation.
-    func mayMark(_ controller: ObjectIdentifier?) -> Bool {
-        controller != nil && (controller == bound || controller == provisional)
+    func mark(takeID: String, text: String, seq: Int = 0) -> (ok: Bool, markedLength: Int) {
+        guard self.takeID == takeID, !interrupted, !cleared, let client = boundClient else {
+            return (false, 0)
+        }
+        if seq > 0 && seq <= lastMarkSeq { return (false, client.markedLength) }
+        if seq > 0 { lastMarkSeq = seq }
+        client.setMarked(text)
+        hasMarked = !text.isEmpty
+        let length = client.markedLength
+        if hasMarked && length > 0 { confirmed = true }
+        return (true, length)
     }
 
-    /// The finished text goes in only through a bound client that passed pFlow's check this take.
-    func mayCommit(_ controller: ObjectIdentifier?) -> Bool {
-        controller != nil && controller == bound && confirmed
+    func clear(takeID: String) -> (ok: Bool, markedLength: Int) {
+        guard self.takeID == takeID else { return (false, 0) }
+        cleared = true
+        guard let client = boundClient else {
+            let wasMarked = hasMarked
+            hasMarked = false
+            return (!wasMarked, 0)
+        }
+        client.setMarked("")
+        hasMarked = false
+        let len = client.markedLength
+        return (len == 0, len)
     }
 
-    mutating func end() {
-        bundle = nil
+    /// L5: User key-down or mouse click clears marked text FIRST, then notifies pFlow.
+    func personInput(kind: String, controller: ObjectIdentifier) -> Event {
+        guard let takeID, !interrupted, boundController == controller else { return .none }
+        clearCurrentIfMarked()
+        interrupted = true
+        return .interrupted(takeID: takeID, reason: kind)
+    }
+
+    /// L1: App requested `commitComposition`: ALWAYS clear, NEVER commit live words.
+    /// Ignore no-op `commitComposition` calls when nothing is marked yet.
+    func appCommit(controller: ObjectIdentifier) -> Event {
+        guard hasMarked else { return .none }
+        if let takeID, !interrupted, boundController == controller {
+            clearCurrentIfMarked()
+            interrupted = true
+            return .interrupted(takeID: takeID, reason: "appCommit")
+        }
+        clearCurrentIfMarked()
+        return .none
+    }
+
+    func end(takeID: String?) {
+        if let takeID, self.takeID != takeID { return }
+        clearCurrentIfMarked()
+        resetTake()
+    }
+
+    @discardableResult
+    func lostServer() -> Bool {
+        let active = takeID != nil
+        clearCurrentIfMarked()
+        resetTake()
+        return active
+    }
+
+    private func clearCurrentIfMarked() {
+        if hasMarked {
+            boundClient?.setMarked("")
+            hasMarked = false
+        }
+    }
+
+    private func resetTake() {
+        takeID = nil
+        targetBundle = nil
         after = .infinity
-        bound = nil
-        provisional = nil
+        boundController = nil
+        boundClient = nil
+        hasMarked = false
         confirmed = false
-        marked = false
+        interrupted = false
+        cleared = false
+        lastMarkSeq = 0
     }
 
-    private mutating func bindLast() -> Event {
-        guard let last, let bundle, last.at >= after, last.bundle == bundle else { return .none }
-        bound = last.controller
-        return .bound
-    }
-
-    /// The input method selected with no take puts the person's source back after this long: pFlow
-    /// went away, a take let go without it, or the person landed on it (Control-Space or the Globe key
-    /// go through every keyboard source). Between takes it is never left on.
-    static let orphanDelay: TimeInterval = 3
+    static let orphanDelay: TimeInterval = 3.0
 
     static func orphanRestoreDue(hasTake: Bool, selectedIsOurs: Bool, sinceActivation: TimeInterval) -> Bool {
         !hasTake && selectedIsOurs && sinceActivation >= orphanDelay

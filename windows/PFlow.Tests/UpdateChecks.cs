@@ -60,6 +60,9 @@ internal static class UpdateChecks
         }
         foreach (string version in new[] { "0.1", "-1.2.3", "1.02.3", "1.2.3-preview", "1.2.3.4", "2147483648.0.0" }) Refuses("invalid version " + version, () => ReleaseUpdates.VersionOf(version));
         Check("versions compare numerically", ReleaseUpdates.VersionOf("0.1.12") > ReleaseUpdates.VersionOf("0.1.9"));
+        Check("2026.1.47 is newer than 0.1.45 and 0.1.46", ReleaseUpdates.VersionOf("2026.1.47") > ReleaseUpdates.VersionOf("0.1.45")
+            && ReleaseUpdates.VersionOf("2026.1.47") > ReleaseUpdates.VersionOf("0.1.46")
+            && ReleaseUpdates.VersionOf("2026.1.47") < ReleaseUpdates.VersionOf("2026.1.48"));
         Check("redirect to release CDN allowed", ReleaseUpdates.DownloadHost(new Uri("https://release-assets.githubusercontent.com/example")));
         Check("redirect to untrusted host refused", !ReleaseUpdates.DownloadHost(new Uri("https://github.com.attacker.example/file")) && !ReleaseUpdates.DownloadHost(new Uri("http://github.com/file")));
         string root = Path.Combine(Path.GetTempPath(), "pflow-update-fictional-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);

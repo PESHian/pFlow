@@ -68,6 +68,8 @@ public sealed class Preferences
     public string? MovedActivationKey { get; set; }
     public bool CopyDictationToClipboard { get; set; }
     public bool Sounds { get; set; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecordingSound { get; set; }
     public bool Paragraphs { get; set; } = true;
     public bool UseLocalAI { get; set; } = true;
     /// Rule-based cleanup (fillers, capitals, spacing). The AI cleanup switch that was here until
@@ -86,7 +88,9 @@ public sealed class Preferences
     // speechModel (0.1.25's speech model choice) is gone. A saved file
     // that still has it is read without it and loses it at the next save (SpeechModels.RetiredFiles).
     /// Live text choice, read once when a take starts. Same saved values as the Mac app.
-    public string LiveTextMode { get; set; } = LiveTextModes.Off;
+    public string LiveTextMode { get; set; } = LiveTextModes.Show;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WindowsLiveWordsMigrated { get; set; }
     /// W5: Settings > Troubleshooting log, off until the person turns it on. A settings file saved before 0.1.29
     /// has no such field and reads as off (TroubleshootingLog).
     public bool TroubleshootingLog { get; set; }
@@ -131,6 +135,7 @@ public sealed class Preferences
             if (!Templates.Any(template => string.Equals(template?.Name, "General notes", StringComparison.OrdinalIgnoreCase))) Templates.Add(DictationTemplate.GeneralNotes());
             TemplateCatalogVersion = 2;
         }
+        if (ActiveTemplateId.HasValue && !Templates.Any(t => t.Id == ActiveTemplateId)) ActiveTemplateId = null;
         LiveTextMode = LiveTextModes.Resolve(LiveTextMode);
         Language = string.IsNullOrWhiteSpace(Language) || Language.Equals("auto", StringComparison.OrdinalIgnoreCase) ? "en" : Language.Trim().ToLowerInvariant();
     }
@@ -156,11 +161,14 @@ public sealed class StateStore
     public string DirectoryPath { get; }
     public Preferences Preferences { get; private set; }
     public List<Transcript> History { get; private set; }
+    // Preserve the distinction between saved Off and an invalid value that validation turns off.
+    public bool LoadedLiveTextOff { get; }
     public StateStore(string directory)
     {
         DirectoryPath = directory; Directory.CreateDirectory(directory);
         bool updating = File.Exists(Path.Combine(directory, "settings.json"));
         Preferences = Read<Preferences>("settings.json") ?? new();
+        LoadedLiveTextOff = Preferences.LiveTextMode == LiveTextModes.Off;
         if (updating) {
             using var saved = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "settings.json")));
             if (!saved.RootElement.TryGetProperty("speechListener", out _)) Preferences.SpeechListener = SpeechListeners.Whisper;
@@ -209,4 +217,16 @@ public sealed class StateStore
     public void SavePreferences() { Preferences.Validate(); Write("settings.json", Preferences); }
     public void Add(Transcript transcript) { History.Insert(0, transcript); Write("history.json", History); }
     public void Delete(Guid id) { History.RemoveAll(x => x.Id == id); Write("history.json", History); }
+}
+
+public static class SoundPreference
+{
+    public const string Label = "Play a sound when recording starts and ends";
+    public static void Apply(Preferences preferences, bool ticked) => preferences.Sounds = ticked;
+    public static bool ShouldPlay(Preferences preferences) => preferences.Sounds;
+}
+
+public static class TakeControls
+{
+    public static bool CanCancel(Phase phase) => phase is Phase.Recording or Phase.Continuous or Phase.Processing or Phase.Inserting;
 }

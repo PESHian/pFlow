@@ -42,10 +42,42 @@ struct SettingsLooksTests {
         return count
     }
 
+    @Test func everySwitchShowsItsStateAndBothOutcomes() throws {
+        let root = TestSources.root.appending(path: "Sources")
+        let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        #expect(SwitchText.sounds.title == "Play a sound when recording starts and ends")
+        #expect(SwitchText.sounds.line == "On: you hear a short sound each time. Off: no sound.")
+        for setting in SwitchText.allCases {
+            #expect(setting.state(true) == "On" && setting.state(false) == "Off")
+            let parts = setting.line.components(separatedBy: ". Off: ")
+            #expect(parts.count == 2 && setting.line.hasPrefix("On: ") && setting.line.hasSuffix("."))
+            #expect(!setting.line.contains("\n"))
+        }
+        var toggles = [String]()
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for line in text.split(separator: "\n") where line.contains("Toggle(") && line.contains("isOn:") {
+                toggles.append(file.lastPathComponent)
+            }
+        }
+        // No bare switches outside the shared row, its accessibility representation and the menu.
+        #expect(toggles.sorted() == ["PFlowApp.swift", "SettingsView.swift", "Theme.swift"])
+        let settings = try String(contentsOf: root.appending(path: "Views/SettingsView.swift"), encoding: .utf8)
+        let editor = try String(contentsOf: root.appending(path: "Views/TemplatesView.swift"), encoding: .utf8)
+        for setting in SwitchText.allCases {
+            #expect((settings + editor).contains("SettingsToggleRow(setting: .\(setting),"))
+        }
+        #expect(settings.contains("Text(setting.state(isOn))"))
+        #expect(settings.contains("detail: setting.line"))
+        let menu = try String(contentsOf: root.appending(path: "PFlowApp.swift"), encoding: .utf8)
+        #expect(menu.contains("SwitchText.login.state(app.launchAtLogin.isEnabled)"))
+        #expect(menu.contains("Text(SwitchText.login.line)"))
+    }
+
     @Test func switchesShowOnAndOffApartInAWindowThatIsNotInFront() throws {
         for (look, name) in Self.looks {
             func row(_ on: Bool) -> some View {
-                SettingsToggleRow(title: "Sound feedback", subtitle: "Play a cue.", isOn: .constant(on))
+                SettingsToggleRow(setting: .sounds, isOn: .constant(on))
             }
             let on = greenPixels(try render(row(true), width: 420, look: name))
             let off = greenPixels(try render(row(false), width: 420, look: name))
@@ -54,33 +86,14 @@ struct SettingsLooksTests {
         }
     }
 
-    /// All three choices are drawn side by side, no menu to open: selecting
-    /// each one in turn changes pixels in its own third of the control, and
-    /// the control fits the Settings column.
-    @Test func liveTextShowsAllThreeChoicesWithoutOpeningAMenu() throws {
-        let width = MainWindowView.minimumSize.width - 2 * Theme.s5 - 2 * Theme.s4
-        func controls(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + controls($0) } }
-        var reps: [NSBitmapImageRep] = []
-        for mode in LiveTextMode.allCases {
-            let picker = LiveTextPicker(mode: .constant(mode), engine: .apple)
-            let view = NSHostingView(rootView: picker.frame(width: width))
-            view.frame = NSRect(origin: .zero, size: view.fittingSize)
-            view.layoutSubtreeIfNeeded()
-            #expect(controls(view).filter { $0 is NSPopUpButton }.isEmpty, "Live text must not hide its choices in a menu")
-            #expect(view.fittingSize.width <= width, "Live text control is \(view.fittingSize.width) wide in a \(width) column")
-            reps.append(try render(picker, width: width, look: .aqua))
+    @Test func liveWordsUseTheSameVisibleSwitch() throws {
+        #expect(SwitchText.live.title == "Show my words in the app while I talk")
+        #expect(SwitchText.live.line == "On: your words show at the cursor as you speak. If an app cannot show them, a small preview does. Off: your words go in after you stop talking.")
+        let counts = try LiveTextMode.allCases.map { mode in
+            let row = LiveTextSwitch(mode: .constant(mode), engine: .apple)
+            return greenPixels(try render(row, width: 380, look: .aqua))
         }
-        let columns = reps[0].pixelsWide / 3
-        for (index, mode) in LiveTextMode.allCases.enumerated() {
-            let other = reps[(index + 1) % reps.count]
-            var changed = 0
-            for y in 0..<min(reps[index].pixelsHigh, other.pixelsHigh) {
-                for x in (index * columns)..<((index + 1) * columns) where reps[index].colorAt(x: x, y: y) != other.colorAt(x: x, y: y) {
-                    changed += 1
-                }
-            }
-            #expect(changed > 50, "\(mode.rawValue): selecting it should change its own third of the control, \(changed) pixels changed")
-        }
+        #expect(counts[1] > counts[0] + 200)
     }
 
     private func sectionHeights(_ state: SettingsPageModel.WhisperState, received: Int64 = 0) -> [String: CGFloat] {
@@ -90,7 +103,7 @@ struct SettingsLooksTests {
         model.whisperError = nil
         var heights: [String: CGFloat] = [:]
         for section in SettingsContent(model: model).sections {
-            let view = NSHostingView(rootView: section.view.frame(width: MainWindowView.minimumSize.width - 2 * Theme.s5))
+            let view = NSHostingView(rootView: section.view.frame(width: MainWindowView.minimumSize.width - 2 * Theme.pageInset))
             heights[section.name] = view.fittingSize.height
         }
         return heights
@@ -134,7 +147,7 @@ struct SettingsLooksTests {
                 let section = SettingsContent(model: model).sections.first { $0.name == "Speech recognition" }!
                 for (look, appearance) in Self.looks where !look.contains("contrast") {
                     for width in [MainWindowView.minimumSize.width, 760] {
-                        let rep = try render(section.view.padding(Theme.s5).background(PeshBackdrop()), width: width, look: appearance)
+                        let rep = try render(section.view.padding(Theme.pageInset).background(PeshBackdrop()), width: width, look: appearance)
                         try rep.representation(using: .png, properties: [:])?
                             .write(to: folder.appending(path: "download-\(name)-\(Int(width))-\(look).png"))
                     }
@@ -151,13 +164,51 @@ struct SettingsLooksTests {
         let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         for case let file as URL in files where file.pathExtension == "swift" {
             let text = try String(contentsOf: file, encoding: .utf8)
-            uses += Array(repeating: file.lastPathComponent, count: text.components(separatedBy: "LiveTextPicker(").count - 1)
+            uses += Array(repeating: file.lastPathComponent, count: text.components(separatedBy: "LiveTextSwitch(").count - 1)
         }
         #expect(uses == ["SettingsView.swift"])
         let names = SettingsContent(model: SettingsLayoutTests.fixture()).sections.map(\.name)
-        #expect(names.filter { $0 == "Live text" }.count == 1)
+        #expect(names.filter { $0 == "Live words" }.count == 1)
         let shortcut = try #require(names.firstIndex(of: "Shortcut"))
-        #expect(names.firstIndex(of: "Live text") == shortcut + 1)
+        #expect(names.firstIndex(of: "Live words") == shortcut + 1)
+    }
+
+    @Test(arguments: [false, true]) func savedDockChoiceControlsActivationPolicy(_ on: Bool) {
+        let scratch = ScratchDefaults("icons")
+        scratch.defaults.set(on, forKey: "showInDock")
+        let saved = AppStartupSettings(defaults: scratch.defaults)
+        #expect(AppState.dockPolicy(saved.dock) == (on ? .regular : .accessory))
+    }
+
+    @Test(arguments: [false, true]) func savedMenuChoiceControlsMenuBarExtra(_ on: Bool) throws {
+        let scratch = ScratchDefaults("menu")
+        scratch.defaults.set(on, forKey: "showInMenuBar")
+        #expect(AppStartupSettings(defaults: scratch.defaults).menuBar == on)
+        let app = try String(contentsOf: TestSources.root.appending(path: "Sources/PFlowApp.swift"), encoding: .utf8)
+        #expect(app.contains("MenuBarExtra(isInserted: $app.menuIconOn)"))
+    }
+
+    @Test func loginWritesTheSystemChoice() throws {
+        var registered = false
+        try LaunchAtLoginService.apply(true, status: .notRegistered,
+                                       register: { registered = true }, unregister: { registered = false })
+        #expect(registered)
+        try LaunchAtLoginService.apply(false, status: .enabled,
+                                       register: { registered = true }, unregister: { registered = false })
+        #expect(!registered)
+    }
+
+    @Test(arguments: [false, true]) func savedCleanupChoiceControlsTheCleaner(_ on: Bool) async {
+        let scratch = ScratchDefaults("cleanup")
+        scratch.defaults.set(on, forKey: "cleanupEnabled")
+        let cleaner = FakeCleaner()
+        let session = FakeSession()
+        session.textToReturn = "The harbor lights glow softly."
+        let coordinator = makeCoordinator(session: session, cleaner: cleaner,
+                                          cleanupEnabled: AppStartupSettings(defaults: scratch.defaults).cleanup)
+        await coordinator.toggle()
+        await coordinator.finish()
+        #expect(cleaner.cleaned.count == (on ? 1 : 0))
     }
 
     @Test(.enabled(if: shots != nil)) func renderSettingsLooks() throws {
@@ -166,25 +217,8 @@ struct SettingsLooksTests {
         for (look, name) in Self.looks {
             for width in [CGFloat(420), 760] {
                 for mode in LiveTextMode.allCases {
-                    let content = VStack(alignment: .leading, spacing: Theme.s5) {
-                        VStack(alignment: .leading, spacing: Theme.s3) {
-                            SectionLabel("Live text")
-                            Card { LiveTextPicker(mode: .constant(mode), engine: mode == .typeInApp ? .whisper : .apple) }
-                        }
-                        VStack(alignment: .leading, spacing: Theme.s3) {
-                            SectionLabel("General")
-                            Card(padding: Theme.s2) {
-                                VStack(spacing: 0) {
-                                    SettingsToggleRow(title: "Launch at login", subtitle: "Start pFlow automatically when you log in.", isOn: .constant(true))
-                                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                                    SettingsToggleRow(title: "Show in Dock", subtitle: "Turn off to run from the menu bar only.", isOn: .constant(false))
-                                    Divider().overlay(Theme.hairline).padding(.horizontal, Theme.s3)
-                                    SettingsToggleRow(title: "Clean up transcripts", subtitle: "Requires Apple Intelligence, enabled in System Settings.", isOn: .constant(true))
-                                        .disabled(true)
-                                }
-                            }
-                        }
-                    }.padding(Theme.s5).background(PeshBackdrop())
+                    let model = SettingsLayoutTests.fixture(mode: mode, engine: mode == .showWords ? .whisper : .apple)
+                    let content = SettingsContent(model: model).padding(Theme.pageInset).background(PeshBackdrop())
                     let rep = try render(content, width: width, look: name)
                     try rep.representation(using: .png, properties: [:])?
                         .write(to: folder.appending(path: "settings-\(Int(width))-\(mode.rawValue)-\(look).png"))

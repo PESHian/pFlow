@@ -79,6 +79,23 @@ def pe(path):
     return struct.unpack_from('<H', data, start + 4)[0], imports
 
 
+def dependent_load_flags(path):
+    data = path.read_bytes()
+    start = struct.unpack_from('<I', data, 60)[0]
+    optional = start + 24
+    is64 = struct.unpack_from('<H', data, optional)[0] == 0x20b
+    directories = optional + (112 if is64 else 96)
+    rva, _ = struct.unpack_from('<II', data, directories + 10 * 8)
+    if not rva:
+        return 0
+    table = optional + struct.unpack_from('<H', data, start + 20)[0]
+    for i in range(struct.unpack_from('<H', data, start + 6)[0]):
+        _, address, size, pointer = struct.unpack_from('<IIII', data, table + 40 * i + 8)
+        if address <= rva < address + size:
+            return struct.unpack_from('<H', data, pointer + (rva - address) + (0x4e if is64 else 0x36))[0]
+    return 0
+
+
 # W6: only the release is ever packaged, checked before anything is written. pFlow Dev (any build without
 # build-windows.ps1 -Release) runs beside the installed pFlow under its own names and would install a copy that
 # never registers or updates itself.
@@ -102,6 +119,22 @@ for architecture, machine in machines.items():
     for name in ('install-windows.ps1', 'WindowsArchitecture.ps1'):
         shutil.copyfile(scripts / name, dest / name)
     assert len(list((dest / 'Licenses').glob('*'))) >= 9
+    # Keep the completion entry point, its import closure and dynamically loaded CPU backends.
+    text_engine = dest / 'text-engine'
+    if text_engine.exists():
+        files = {p.name.lower(): p for p in text_engine.iterdir() if p.suffix.lower() in ('.dll', '.exe')}
+        needed = {'llama-completion.exe'} | {n for n in files if n == 'ggml-cpu.dll' or n.startswith('ggml-cpu-')}
+        pending = list(needed)
+        while pending:
+            name = pending.pop()
+            for dependency in pe(files[name])[1]:
+                if dependency in files and dependency not in needed:
+                    needed.add(dependency)
+                    pending.append(dependency)
+        for name, path in files.items():
+            if name not in needed:
+                path.unlink()
+        assert 'ggml-rpc.dll' not in needed and 'llama-server-impl.dll' not in needed
     # Microsoft's ARM64 CRT folder also carries an unused ARM64EC/x64 companion.
     # Never relax native architecture validation to include that companion.
     companion = dest / 'text-engine/vcruntime140_1.dll'
@@ -136,8 +169,26 @@ for architecture, machine in machines.items():
         assert (dest / 'parakeet-engine/sherpa-onnx-c-api.dll').is_file()
     for name in ('pFlow.dll', 'PFlow.Core.dll'):
         assert sha(dest / name) == sha(source / name), 'Do not change tested application assemblies'
+    assert not (dest / 'text-service').exists(), 'text-service helper belongs in shared/, not in per-user payloads'
 
 shutil.copytree(args.artifacts / 'shared', stage / 'shared')
+for architecture, machine in machines.items():
+    ts_src = args.artifacts / 'shared' / 'text-service' / ('win-' + architecture)
+    if not ts_src.exists():
+        ts_src = scripts.parent / 'text-service' / ('win-' + architecture)
+    ts_dst = stage / 'shared' / 'text-service' / ('win-' + architecture)
+    if not ts_dst.exists():
+        shutil.copytree(ts_src, ts_dst)
+    stub_exe = ts_dst / 'pFlowTextServiceSetup.exe'
+    sha_txt = ts_dst / 'sha256.txt'
+    assert stub_exe.is_file() and sha_txt.is_file(), f'missing text-service setup stub ({architecture})'
+    assert not (ts_dst / 'pFlowTextServiceHelper.exe').exists(), 'uninstall helper belongs inside setup stub resources'
+    assert re.fullmatch(r'[a-f0-9]{64}', sha_txt.read_text().strip()), f'invalid text-service sha256.txt ({architecture})'
+    actual, imports = pe(stub_exe)
+    assert actual == machine, stub_exe.name
+    assert dependent_load_flags(stub_exe) == 0x800, f'missing LOAD_LIBRARY_SEARCH_SYSTEM32 on {stub_exe.name}'
+    for dependency in imports:
+        assert dependency in system_dlls or dependency.startswith(('api-ms-win-', 'ext-ms-win-')), (stub_exe.name, dependency)
 model = stage / 'shared/models/ggml-small.bin'
 assert model.stat().st_size == 487601967
 assert sha(model) == '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
@@ -159,12 +210,26 @@ for name in ('Install.cmd', 'install-universal.ps1', 'WindowsArchitecture.ps1'):
     shutil.copyfile(scripts / name, stage / name)
 shutil.copyfile(scripts.parent / 'INSTALLATION.txt', stage / 'INSTALLATION.txt')
 
+# Only the catalogued cues may be shipped. Recordings and test audio remain forbidden.
+sounds = scripts.parents[1] / 'shared/sounds'
+catalog = sounds / 'sounds.json'
+cues = {entry[side] for entry in json.loads(catalog.read_text()) for side in ('start', 'end')}
+assert len(cues) == 10 and all(re.fullmatch(r'[a-z-]+\.wav', cue) for cue in cues)
+allowed_audio = set()
+for arch in machines:
+    folder = stage / 'payloads' / ('win-' + arch) / 'sounds'
+    assert (folder / catalog.name).read_bytes() == catalog.read_bytes()
+    for cue in cues:
+        assert (folder / cue).read_bytes() == (sounds / cue).read_bytes(), cue
+        allowed_audio.add(folder / cue)
+
 entries = []
 for path in sorted(stage.rglob('*')):
     if not path.is_file():
         continue
     name = path.relative_to(stage).as_posix()
-    assert not path.suffix.lower() in ('.pdb', '.wav', '.gguf', '.cs', '.cpp', '.sqlite', '.jsonl'), name
+    assert path.suffix.lower() != '.wav' or path in allowed_audio, name
+    assert not path.suffix.lower() in ('.pdb', '.gguf', '.cs', '.cpp', '.sqlite', '.jsonl'), name
     assert path.name.lower() not in ('settings.json', 'history.json', 'last-processing-times.json'), name
     if path not in (model, live_model):
         data = path.read_bytes()
@@ -189,12 +254,31 @@ result = {'file': archive.name, 'bytes': archive.stat().st_size, 'sha256': diges
           'architectures': list(machines), 'entries': len(entries) + 1,
           'unchanged_tested_assemblies': True, 'native_dependency_check': True,
           'full_crc_and_manifest': True, 'owner_paths_absent': True}
+# The 0.1.15 updater accepts at most 512 MiB ZIP / 256 MiB entry. Models remain
+# in the existing installation; Parakeet downloads separately after the update.
+for architecture in machines:
+    payload = stage / 'payloads' / ('win-' + architecture)
+    update_files = {p.relative_to(payload).as_posix(): p for p in payload.rglob('*') if p.is_file() and 'models' not in p.relative_to(payload).parts}
+    for name in ('install-windows.ps1', 'update-install.ps1', 'WindowsArchitecture.ps1'):
+        update_files[name] = scripts / name
+    manifest = [{'path': name, 'sha256': sha(path)} for name, path in sorted(update_files.items())]
+    update = args.output / f'pFlow-Windows-{architecture}-{version}-update.zip'
+    with zipfile.ZipFile(update, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for name, path in sorted(update_files.items()):
+            assert path.stat().st_size <= 268435456, name
+            z.write(path, name)
+        z.writestr('package-hashes.json', json.dumps(manifest, indent=2) + '\n')
+    assert update.stat().st_size <= 536870912
+    assert sum(i.file_size for i in zipfile.ZipFile(update).infolist()) <= 1073741824
+    update.with_suffix('.zip.sha256').write_text(sha(update) + '  ' + update.name + '\n')
+
 if args.setup_stub:
     # pFlow Setup.exe = the x86 setup program, the ZIP above unchanged, then the 16-byte trailer
     # (PFlow.Core SetupPackage.Trailer: "PFLOWSET" + little-endian offset of the ZIP).
     stub = args.setup_stub.read_bytes()
     machine, _ = pe(args.setup_stub)
     assert machine == 0x14c, 'the setup program must be x86 so it runs on every Windows'
+    assert dependent_load_flags(args.setup_stub) == 0x800, 'setup stub must enforce LOAD_LIBRARY_SEARCH_SYSTEM32'
     assert stub[:2] == b'MZ' and len(stub) < 200 * 1024 * 1024
     setup = args.output / f'pFlow-Setup-{version}-testing.exe'
     with open(setup, 'xb') as out:

@@ -51,6 +51,38 @@ private let summaryText = "A blue van was missing from the lot."
 @MainActor
 @Suite(.serialized)
 struct TemplateReportMissTests {
+    private func reloaded(bold: Bool = false, bullets: Bool = false, summary: Bool = false) throws -> DictationTemplate {
+        let scratch = ScratchDefaults("report.switches")
+        var section = officer
+        section.bullets = bullets
+        section.summarize = summary
+        var draft = eventTemplate([section])
+        draft.boldHeadings = bold
+        TemplateStore(defaults: scratch.defaults).save(draft)
+        let templates = TemplateStore(defaults: scratch.defaults).templates
+        return try #require(templates.first { $0.id == draft.id })
+    }
+
+    @Test(arguments: [false, true]) func savedBoldChoiceStylesHeadings(_ on: Bool) throws {
+        let styled = try reloaded(bold: on).renderStyled([officerText])
+        let bold = styled.attribute(TemplateTextStyle.heading, at: 0, effectiveRange: nil)
+        #expect((bold != nil) == on)
+    }
+
+    @Test(arguments: [false, true]) func savedBulletChoiceFormatsItems(_ on: Bool) async throws {
+        let saved = try reloaded(bullets: on)
+        let fake = FakeDrafting()
+        fake.onAll = { _, _, _ in [officerText] }
+        let result = try #require(await formatter(fake).format(report, using: saved, vocabulary: []))
+        #expect(result.contains("• " + officerText) == on)
+    }
+
+    @Test(arguments: [false, true]) func savedSummaryChoiceChangesInstructions(_ on: Bool) throws {
+        let saved = try reloaded(summary: on)
+        let prompt = AppleIntelligenceDrafting.allPrompt(report, sections: saved.sections, instructions: "", vocabulary: [])
+        #expect(prompt.contains(on ? "Summarize in one or two short sentences." : "Retain all relevant details."))
+    }
+
     private func formatter(_ fake: FakeDrafting) -> TemplateFormatter {
         // The log lines a test looks for are its own, not ones an earlier test wrote.
         ReasonLog.note("test: a report starts")

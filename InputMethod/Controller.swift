@@ -1,8 +1,8 @@
 import Cocoa
 import InputMethodKit
 
-/// One per text client. All the decisions are in `Link`; the controller only
-/// reports activations and the person's own input, and never consumes a key.
+/// Thin IMK controller. Reports activations/deactivations and clears marked text before
+/// any user key, click, or app-ended composition can act. Never commits live words.
 @objc(PFlowInputController)
 final class PFlowInputController: IMKInputController {
     override func activateServer(_ sender: Any!) {
@@ -19,19 +19,24 @@ final class PFlowInputController: IMKInputController {
         Int(NSEvent.EventTypeMask([.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]).rawValue)
     }
 
-    /// The person's own input. A key or a click while live words are shown:
-    /// the words are committed exactly as they are (they never vanish), then
-    /// the event goes on to the app untouched. Modifier changes (the held
-    /// Right Command of push-to-talk) are not the person's input here.
+    /// L5: Clear marked text BEFORE the user's key or click acts untouched.
+    /// Modifier changes (held Right Command) are ignored.
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event, event.type != .flagsChanged else { return false }
         Link.shared.personInput(event.type == .keyDown ? "key" : "click", controller: self)
         return false
     }
 
-    /// The app ends the composition itself (a click elsewhere, focus moving):
-    /// the live words stay as they are.
+    /// L5: Clicks directly on marked text clear it before the click acts untouched.
+    override func mouseDown(onCharacterIndex index: Int, coordinate point: NSPoint, withModifier flags: Int,
+                            continueTracking keepTracking: UnsafeMutablePointer<ObjCBool>!, client sender: Any!) -> Bool {
+        Link.shared.personInput("click", controller: self)
+        keepTracking?.pointee = false
+        return false
+    }
+
+    /// L1: Never commit live words. If the app asks to commit the composition, clear instead.
     override func commitComposition(_ sender: Any!) {
-        Link.shared.appCommits(self)
+        Link.shared.appCommit(self)
     }
 }

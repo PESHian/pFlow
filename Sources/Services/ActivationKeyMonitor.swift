@@ -2,33 +2,27 @@ import AppKit
 import Carbon.HIToolbox
 
 /// Watches the activation key: hold it to dictate, double-tap for continuous
-/// recording, tap again to finish (`RightCommandActivation`, named for the
-/// first key). A modifier is watched through flagsChanged, which says which
-/// side moved. Any other key is watched by an event tap (`KeyTap`) that exists
-/// only while such a key is chosen: on its own the key is taken, so the app
-/// never sees it or its repeats; with a modifier already held it passes through.
+/// recording, tap again to finish (`RightCommandActivation`).
+/// A modifier is watched through flagsChanged; any other key through a dedicated `KeyTap`.
 @MainActor
 final class ActivationKeyMonitor {
     var key: ActivationKey = .rightCommand {
         didSet {
             guard key != oldValue else { return }
-            tapTask?.cancel()
+            stopWaitTask?.cancel()
             releaseTask?.cancel()
             activation.reset()
             keyTap.choose(key)
             syncTap()
         }
     }
-    /// While a new key is being learned, the activation key starts nothing.
     var paused = false {
         didSet { keyTap.pause(paused) }
     }
     var onActivation: ((RightCommandActivation.Effect) -> Void)?
     var recordingIsBusy: () -> Bool = { false }
-    /// The key went down while the last take was being finished and has not come up.
-    private(set) var heldWhileBusy = false
     private var activation = RightCommandActivation()
-    private var tapTask: Task<Void, Never>?
+    private var stopWaitTask: Task<Void, Never>?
     private var releaseTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var monitors: [Any] = []
@@ -39,21 +33,22 @@ final class ActivationKeyMonitor {
 
     private func emit(_ effects: [RightCommandActivation.Effect]) {
         for effect in effects {
-            onActivation?(effect)
-            if effect == .pause {
-                tapTask?.cancel()
-                tapTask = Task { [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(310)) } catch { return }
+            if effect == .waitToStop {
+                stopWaitTask?.cancel()
+                let delayMs = Int((RightCommandActivation.stopWait * 1000).rounded())
+                stopWaitTask = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { return }
                     guard let self else { return }
-                    self.emit(self.activation.expireTap(at: ProcessInfo.processInfo.systemUptime))
+                    self.emit(self.activation.expireStopWait(at: ProcessInfo.processInfo.systemUptime))
                 }
-            } else { tapTask?.cancel() }
+            } else {
+                stopWaitTask?.cancel()
+            }
+            onActivation?(effect)
         }
     }
 
     #if DEBUG
-    /// The Debug harness reads what the monitor saw (key codes and states only,
-    /// other keys only while the activation key is down), the last 200 lines.
     static var trace: [String] = []
     static func traceNote(_ line: String) {
         trace.append(line)
@@ -61,36 +56,31 @@ final class ActivationKeyMonitor {
     }
     #endif
 
+    var isTriggerKeyHeld: Bool { activation.isDown || keyTap.isOwned }
+
     private func combination(_ event: NSEvent) {
+        // Esc and mouse clicks never cancel a held dictation (matches Windows).
+        guard event.type == .keyDown, event.keyCode != UInt16(kVK_Escape) else { return }
         #if DEBUG
-        if activation.isDown { Self.traceNote("other \(event.type == .keyDown ? "key \(event.keyCode)" : "click") state \(activation.state)") }
+        if activation.isDown { Self.traceNote("other key \(event.keyCode) state \(activation.state)") }
         #endif
-        // pFlow's own keys (live words, the paste) are not the person's. They
-        // come while a key that is not a modifier is still held: it holds nothing back.
         if let posted = event.cgEvent, Self.isPFlows(posted) { return }
         if activation.isDown {
-            NSLog("pFlow: activation key recording cancelled by a shortcut or click")
-            // Held through a shortcut or a click while the last take finishes: a shortcut, not a dictation.
-            heldWhileBusy = false
+            NSLog("pFlow: activation key recording cancelled by a shortcut")
             emit(activation.interrupt())
         }
     }
 
     #if DEBUG
-    /// Tests: another key or a click while the activation key is down.
     func otherKeyOrClickForTesting(_ event: NSEvent) { combination(event) }
     #endif
 
-    /// A flagsChanged event, while the key is a modifier.
     func modifierChanged(_ event: NSEvent) {
         guard let down = key.transition(keyCode: Int64(event.keyCode), flags: UInt64(event.modifierFlags.rawValue)) else { return }
         NSLog("pFlow: activation key \(key.keyCode) \(down ? "down" : "up"), flags=\(event.modifierFlags.rawValue)")
-        // Starting audio can delay delivery. Classify the physical key times,
-        // not the time the main thread finally handles their events.
         if down { pressed(at: event.timestamp) } else { released(at: event.timestamp) }
     }
 
-    /// What the tap decided, on the main thread, in the order it decided it.
     private func apply(_ effect: ActivationKeyTap.Effect, at time: TimeInterval) {
         switch effect {
         case .press: pressed(at: time)
@@ -105,38 +95,17 @@ final class ActivationKeyMonitor {
         #endif
         guard !paused else { return }
         activation.reconcileIdle(isBusy: recordingIsBusy())
+        // A press while a take is being recognized or delivered is ignored.
         if recordingIsBusy(), [.idle, .processing, .inserting].contains(activation.state) {
-            // The last take is still being finished (review 2026-11-11: this press was dropped without a
-            // sign): held, it starts a take the moment that one is done (`lastTakeDone`).
-            activation.pressWhileBusy(at: now)
-            heldWhileBusy = activation.isDown
-            // A release that goes missing must not leave it held: no take may start after the person let go.
-            watchRelease()
             return
         }
         emit(activation.press(at: now))
-        watchRelease()
+        if activation.isDown { watchRelease() }
     }
 
-    /// The last take is done. A press made while it was finishing and still held starts a take now;
-    /// with `startHeld` false (that take ended on a card the person should read first) it is let go.
-    func lastTakeDone(startHeld: Bool) {
-        guard heldWhileBusy else { return }
-        heldWhileBusy = false
-        guard startHeld, !paused, activation.isDown else { return }
-        emit(activation.startHeld())
-        watchRelease()
-    }
-
-    /// Ends the hold when its release went missing (see below).
     private func watchRelease() {
         releaseTask?.cancel()
         releaseTask = Task { [weak self] in
-            // A key that is not a modifier counts as let go only after its state
-            // was seen down: the tap takes it before the system records it, so
-            // it ends with its own up, or the next press (`.again`). Secure
-            // Input starting during the hold keeps its up from the tap, so the
-            // hold ends then (Secure Input already on before the press does not).
             var seenDown = false
             let secureBefore = SecureInput.isEnabled
             while !Task.isCancelled {
@@ -163,7 +132,6 @@ final class ActivationKeyMonitor {
         Self.traceNote("released state \(activation.state)")
         #endif
         releaseTask?.cancel()
-        heldWhileBusy = false
         emit(activation.release(at: now))
     }
 
@@ -171,7 +139,6 @@ final class ActivationKeyMonitor {
         event.getIntegerValueField(.eventSourceUserData) == SyntheticKeys.marker
     }
 
-    /// A modifier: either side of it, as the person may still hold the other.
     private func keyIsDown() -> Bool {
         if let flag = key.flag { return CGEventSource.flagsState(.combinedSessionState).contains(flag) }
         return CGEventSource.keyState(.hidSystemState, key: CGKeyCode(key.keyCode))
@@ -180,15 +147,9 @@ final class ActivationKeyMonitor {
     func start() {
         stop()
         started = true
-
-        // Global monitors observe other apps; local ones cover pFlow's own windows.
-        addGlobal(matching: .flagsChanged) { [weak self] event in self?.flagsChanged(event) }
-        addGlobal(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
-            self?.combination(event)
-        }
-        addLocal(matching: .flagsChanged) { [weak self] event in self?.flagsChanged(event) }
-        addLocal(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
-            self?.combination(event)
+        for local in [false, true] {
+            observe(.flagsChanged, locally: local) { [weak self] in self?.flagsChanged($0) }
+            observe(.keyDown, locally: local) { [weak self] in self?.combination($0) }
         }
         syncTap()
     }
@@ -196,7 +157,7 @@ final class ActivationKeyMonitor {
     func stop() {
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors.removeAll()
-        tapTask?.cancel()
+        stopWaitTask?.cancel()
         releaseTask?.cancel()
         activation.reset()
         keyTap.choose(key)
@@ -204,33 +165,31 @@ final class ActivationKeyMonitor {
         syncTap()
     }
 
+    /// Resets the activation key state machine (e.g., when a take is cancelled externally).
+    func resetState() {
+        stopWaitTask?.cancel()
+        releaseTask?.cancel()
+        activation.reset()
+    }
+
     private func flagsChanged(_ event: NSEvent) {
         if key.isModifier { modifierChanged(event) }
     }
 
-    private func addGlobal(matching mask: NSEvent.EventTypeMask, handler: @escaping (NSEvent) -> Void) {
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { event in
-            Task { @MainActor in handler(event) }
-        }) {
-            monitors.append(monitor)
+    private func observe(_ events: NSEvent.EventTypeMask, locally: Bool, action: @escaping (NSEvent) -> Void) {
+        let deliver: (NSEvent) -> Void = { event in Task { @MainActor in action(event) } }
+        let subscription: Any?
+        if locally {
+            subscription = NSEvent.addLocalMonitorForEvents(matching: events) { event in
+                deliver(event)
+                return event
+            }
+        } else {
+            subscription = NSEvent.addGlobalMonitorForEvents(matching: events, handler: deliver)
         }
+        if let subscription { monitors.append(subscription) }
     }
 
-    private func addLocal(matching mask: NSEvent.EventTypeMask, handler: @escaping (NSEvent) -> Void) {
-        if let monitor = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { event in
-            Task { @MainActor in handler(event) }
-            return event
-        }) {
-            monitors.append(monitor)
-        }
-    }
-
-    // MARK: A key that is not a modifier
-
-    /// The tap exists only while started with such a key chosen: pFlow is not
-    /// in the key event path otherwise. Every 2 s it is checked: made when it
-    /// could not be (Accessibility granted later works without a restart), made
-    /// again when the system ended it, turned back on when the system turned it off.
     private func syncTap() {
         retryTask?.cancel()
         if started, !key.isModifier {
@@ -239,27 +198,20 @@ final class ActivationKeyMonitor {
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
                     guard let self, self.started, !self.key.isModifier else { return }
-                    let had = self.keyTap.installed
-                    if self.keyTap.ensure() != had {
-                        PersonInput.setIgnoredHeldKey(self.keyTap.installed ? CGKeyCode(self.key.keyCode) : nil)
-                    }
+                    _ = self.keyTap.ensure()
                 }
             }
         } else {
             keyTap.remove()
         }
-        PersonInput.setIgnoredHeldKey(keyTap.installed ? CGKeyCode(key.keyCode) : nil)
     }
 
-    /// One key down or up as the tap sees it; true when it is taken. Tests call it without a tap.
     func keyEvent(_ event: CGEvent, down: Bool) -> Bool {
         keyTap.decide(event, down: down)
     }
 }
 
-/// The event tap for a key that is not a modifier, on its own thread, so a
-/// busy main thread never delays anyone's typing and the system never turns
-/// the tap off for being slow. What it decides is handed to the main thread.
+/// The event tap for a key that is not a modifier, on its own thread.
 final class KeyTap: @unchecked Sendable {
     private let lock = NSLock()
     private var rule = ActivationKeyTap()
@@ -267,20 +219,18 @@ final class KeyTap: @unchecked Sendable {
     private var port: CFMachPort?
     private var runLoop: CFRunLoop?
     private let deliver: @Sendable (ActivationKeyTap.Effect, TimeInterval) -> Void
+    private var loggedFailure = false
 
     init(key: ActivationKey, deliver: @escaping @Sendable (ActivationKeyTap.Effect, TimeInterval) -> Void) {
         self.key = key
         self.deliver = deliver
     }
 
-    /// Whether the tap could not be made was logged (once, not every 2 s).
-    private var loggedFailure = false
-
     var installed: Bool { lock.withLock { port.map(CFMachPortIsValid) ?? false } }
+    var isOwned: Bool { lock.withLock { rule.owned } }
 
     deinit { remove() }
 
-    /// The tap made, valid and on. False when it can't be made (Accessibility not granted).
     @discardableResult
     func ensure() -> Bool {
         if let port = lock.withLock({ self.port }) {
@@ -309,11 +259,10 @@ final class KeyTap: @unchecked Sendable {
             return Unmanaged<KeyTap>.fromOpaque(info).takeUnretainedValue().handle(type, event)
         }
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
-        // At the head of the HID chain: the key is taken before macOS or any app acts on it.
         guard let port = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
                                            eventsOfInterest: mask, callback: callback,
                                            userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
-            if !loggedFailure { NSLog("pFlow: could not create the activation key event tap; is Accessibility granted?") }
+            if !loggedFailure { NSLog("pFlow: key monitoring is unavailable; check Accessibility access") }
             loggedFailure = true
             return false
         }
@@ -349,8 +298,6 @@ final class KeyTap: @unchecked Sendable {
 
     func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            // Turned off by the system: back on at once. A press taken before may
-            // have lost its up meanwhile, so it counts as let go.
             let lost = lock.withLock { () -> Bool in
                 if let port { CGEvent.tapEnable(tap: port, enable: true) }
                 defer { rule.reset() }
@@ -363,7 +310,6 @@ final class KeyTap: @unchecked Sendable {
         return decide(event, down: type == .keyDown) ? nil : Unmanaged.passUnretained(event)
     }
 
-    /// Whether to take this key event; what it starts or stops is delivered after.
     func decide(_ event: CGEvent, down: Bool) -> Bool {
         guard !ActivationKeyMonitor.isPFlows(event) else { return false }
         let (take, effect) = lock.withLock {

@@ -1,26 +1,29 @@
 import AppKit
 import Carbon
 import CryptoKit
+import Foundation
 
-/// pFlow Dictation, the input method that shows live words as replaceable
-/// marked text (the way Apple Dictation does) with no key events. It ships
-/// inside pFlow.app; pFlow copies it to ~/Library/Input Methods at launch
-/// whenever the copy there is missing or differs, so updating pFlow updates
-/// it. macOS lets only the person turn a third-party input source on (in
-/// Keyboard settings, once); until then pFlow uses its other live paths.
+/// Installs/updates the bundled `pFlow Dictation` input method into `~/Library/Input Methods`
+/// when its version or executable SHA-256 changes, registers it with TIS, and handles keyboard
+/// source selection/restoration.
 enum InputMethodInstall {
     static var embedded: URL { InputMethodWire.embedded(in: Bundle.main.bundleURL) }
     static var installed: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Input Methods").appendingPathComponent(InputMethodWire.bundleName)
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Input Methods", isDirectory: true)
+            .appendingPathComponent(InputMethodWire.bundleName, isDirectory: true)
     }
     static let keyboardSettings = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!
+    static let abcSourceID = KeyboardRestore.abcSourceID
 
-    /// Installs or updates the copy in ~/Library/Input Methods and registers it.
+    /// Copies or updates the helper bundle if needed, registers it, and launches it if enabled.
     static func ensure() {
         let fm = FileManager.default
         guard fm.fileExists(atPath: embedded.path) else { return }
         if fingerprint(installed) != fingerprint(embedded) {
-            for app in NSRunningApplication.runningApplications(withBundleIdentifier: InputMethodWire.sourceID) { app.terminate() }
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: InputMethodWire.sourceID) {
+                app.terminate()
+            }
             try? fm.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? fm.removeItem(at: installed)
             do {
@@ -35,16 +38,16 @@ enum InputMethodInstall {
         launch()
     }
 
-    /// Starts pFlow Dictation in the background (once added) so the channel is up before the first take.
     static func launch() {
-        guard enabled, NSRunningApplication.runningApplications(withBundleIdentifier: InputMethodWire.sourceID).isEmpty else { return }
+        guard enabled,
+              NSRunningApplication.runningApplications(withBundleIdentifier: InputMethodWire.sourceID).isEmpty,
+              FileManager.default.fileExists(atPath: installed.path) else { return }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.addsToRecentItems = false
         NSWorkspace.shared.openApplication(at: installed, configuration: configuration) { _, _ in }
     }
 
-    /// Version and executable digest: any change in the shipped copy replaces the installed one.
     static func fingerprint(_ bundle: URL) -> String? {
         guard let info = NSDictionary(contentsOf: bundle.appendingPathComponent("Contents/Info.plist")),
               let name = info["CFBundleExecutable"] as? String,
@@ -53,645 +56,948 @@ enum InputMethodInstall {
         return "\(info["CFBundleVersion"] ?? "")-\(digest)"
     }
 
-    static func source(enabledOnly: Bool) -> TISInputSource? {
-        source(id: InputMethodWire.sourceID, enabledOnly: enabledOnly)
+    static func sources(id: String, enabledOnly: Bool) -> [TISInputSource] {
+        KeyboardRestore.sources(id: id, enabledOnly: enabledOnly)
     }
 
     static func source(id: String, enabledOnly: Bool) -> TISInputSource? {
-        let list = TISCreateInputSourceList([kTISPropertyInputSourceID: id] as CFDictionary, !enabledOnly)?.takeRetainedValue() as? [TISInputSource]
-        return list?.first
+        KeyboardRestore.source(id: id, enabledOnly: enabledOnly)
     }
 
-    /// The person has added pFlow Dictation in Keyboard settings.
-    static var enabled: Bool { source(enabledOnly: true) != nil }
+    static var enabled: Bool { source(id: InputMethodWire.sourceID, enabledOnly: true) != nil }
 
-    static func currentSourceID() -> String? {
-        let source = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
-        guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
-        return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
-    }
+    static func currentSourceID() -> String? { KeyboardRestore.currentSourceID() }
 
     @discardableResult
-    static func select(_ id: String) -> Bool {
-        guard let source = source(id: id, enabledOnly: true) else { return false }
-        return TISSelectInputSource(source) == noErr
-    }
+    static func select(_ id: String) -> Bool { KeyboardRestore.select(id) }
 
-    /// The keyboard layout the current source types with (with pFlow's source
-    /// selected, the person's layout under it), else the first other keyboard.
-    static func keyboardLayoutID() -> String? {
-        let layout = TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue()
-        let list = [layout] + ((TISCreateASCIICapableInputSourceList()?.takeRetainedValue() as? [TISInputSource]) ?? [])
-        for source in list {
-            guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { continue }
-            let id = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
-            if id != InputMethodWire.sourceID { return id }
-        }
-        return nil
+    /// Delegates to the single shared `KeyboardRestore` rule.
+    @discardableResult
+    static func restoreKeyboard(preferred: String?) -> Bool {
+        KeyboardRestore.restore(preferred: preferred) != nil
     }
 }
 
-/// After the input method committed the finished text: whether "Copy
-/// dictation to clipboard" puts it on the clipboard. The same as the paste
-/// path: whenever the text went out, seen or not.
-enum InputMethodFinish {
-    static func copiesToClipboard(_ result: LiveInlineFinal, keepCopy: Bool) -> Bool {
-        guard keepCopy else { return false }
-        return result == .applied || result == .unconfirmed
-    }
-
-    /// The target field shows one of `texts` (this take's newest marked text,
-    /// or a newer one) exactly at the captured caret: the field's text before
-    /// the caret, then the words, then the field's text after the selection.
-    /// An editor's own line breaks at the ends and zero-width characters are
-    /// set aside; a no-break space counts as a space. Words the field held
-    /// before the take, or that show anywhere else, do not count.
-    static func showsAtCaret(read: String?, texts: [String], before prefix: String, after suffix: String) -> Bool {
-        guard let read else { return false }
-        // An app whose caret does not count its text the way its value does: T3 Code leaves out each blank
-        // line once the box holds paragraphs (VM 2026-11-07: caret 373 in a box of 377, the words at the
-        // end). The words are in the field once and the rest is its text from before: they show there.
-        if texts.contains(where: { insertedOnce($0, read: read, original: prefix + suffix, ignoringSpacing: false) }) { return true }
-        let head = clean(prefix)
-        var shown = clean(read)
-        if head.isEmpty { shown = String(shown.drop(while: { $0.isNewline })) }
-        guard shown.hasPrefix(head) else { return false }
-        let rest = String(shown.dropFirst(head.count))
-        let tail = clean(suffix).trimmingCharacters(in: .newlines)
-        return texts.contains { text in
-            let words = clean(text)
-            guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, rest.hasPrefix(words) else { return false }
-            return String(rest.dropFirst(words.count)).trimmingCharacters(in: .newlines) == tail
-        }
-    }
-
-    /// At the end of a take whose target can be read: the finished text goes through the input method
-    /// only when its marks were seen at the caret this take (`confirmed`) and still are. Otherwise the
-    /// marks are taken back out first.
-    /// A finished text with a line break goes in by the checked paste, never by the input method's commit.
-    static func pastesInstead(_ final: String) -> Bool {
-        final.rangeOfCharacter(from: .newlines) != nil
-    }
-
-    static func takesBackFirst(targetReadable: Bool, confirmed: Bool, marksAtCaret: Bool) -> Bool {
-        targetReadable && !(confirmed && marksAtCaret)
-    }
-
-    /// After marks were taken back out: the usual checked paste only once the input method proved
-    /// them gone; otherwise they may be in another window, and the finished text stays on the Copy card.
-    static func afterTakeBack(cleared: Bool) -> LiveInlineFinal {
-        cleared ? .notTyped : .kept(.otherWindow)
-    }
-
-    /// `read` is `original` with `text` put in at one place and nothing else changed. With
-    /// `ignoringSpacing`, spaces and line breaks are set aside (an app that lays out lines its own way).
-    static func insertedOnce(_ text: String, read: String, original: String, ignoringSpacing: Bool) -> Bool {
-        let form: (String) -> String = ignoringSpacing ? { TextInjector.withoutSpacing(clean($0)) } : { clean($0) }
-        let words = form(text)
-        guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        let field = Array(form(read).utf16), before = Array(form(original).utf16), inserted = Array(words.utf16)
-        guard field.count == before.count + inserted.count else { return false }
-        // The words go in at `at`: the field's text before it is the original's, and so is its text after them.
-        var same = 0
-        while same < before.count, field[same] == before[same] { same += 1 }
-        var sameAtEnd = 0
-        while sameAtEnd < before.count, field[field.count - 1 - sameAtEnd] == before[before.count - 1 - sameAtEnd] { sameAtEnd += 1 }
-        let lowest = before.count - sameAtEnd
-        guard lowest <= same else { return false }
-        return (lowest...same).contains { at in field[at..<(at + inserted.count)].elementsEqual(inserted) }
-    }
-
-    static func clean(_ text: String) -> String {
-        EditorPlaceholder.plain(text).filter { !["\u{200B}", "\u{200C}", "\u{200D}", "\u{FEFF}"].contains($0) }
-    }
-
-    /// After the commit. Landed only when the target field itself shows the
-    /// text; only where the target cannot be read, the input method's own
-    /// read-back of the client bound for this take. "Copy dictation to
-    /// clipboard" then keeps the text as the paste path does.
-    static func conclude(committed ok: Bool, seenByInputMethod: Bool, targetReadable: Bool, keepCopy: Bool,
-                         landedInTarget: () async -> Bool, copy: () -> Void) async -> LiveInlineFinal {
-        guard ok else { return .kept(.focus) }
-        let landed = targetReadable ? await landedInTarget() : seenByInputMethod
-        let finished: LiveInlineFinal = landed ? .applied : .unconfirmed
-        if copiesToClipboard(finished, keepCopy: keepCopy) { copy() }
-        return finished
-    }
+/// Word-free metrics for the current or most recent live-cursor take.
+struct LiveCursorMetrics: Equatable {
+    var phase: LiveCursorState.Phase = .off
+    var attached = false
+    var updateCount = 0
+    var ackCount = 0
+    var maxMarkedLength = 0
+    var clearConfirmed: Bool?
+    var keyboardRestoredMs: Double?
+    var interruptedReason: String?
+    var leftoverCount = 0
+    var attachBounces = 0
 }
 
-/// Why the input method did not attach (fixed names: timeout, source changed, other app).
-struct AttachReason: LogReason {
-    let logName: String
-    init(_ reason: String) { logName = ["timeout", "source changed", "other app", "no take"].contains(reason) ? reason : "other" }
-}
-
-/// A count line for the reason log (numbers only).
-struct LogCounts: LogReason {
-    let logName: String
-    init(_ pairs: KeyValuePairs<String, Int>) { logName = pairs.map { "\($0.key)=\($0.value)" }.joined(separator: " ") }
-}
-
-/// pFlow's side of the channel to pFlow Dictation, and the one take that uses it.
+/// Interface used by `RecordingCoordinator` so unit tests can substitute a fake live-cursor driver.
 @MainActor
-final class InputMethodLink {
+protocol LiveCursorProviding: AnyObject {
+    var isInputMethodEnabled: Bool { get }
+    var metrics: LiveCursorMetrics { get }
+    var onFallbackToPreview: ((String) -> Void)? { get set }
+
+    /// Begins a take. Returns `true` if backup preview should show immediately (e.g. L2 disallowed).
+    func beginTake(takeID: String, liveEnabled: Bool, allowed: Bool, targetBundleID: String?) -> Bool
+    /// Feeds the latest live transcript update during recording.
+    func updateText(_ text: String)
+    /// Called on Release once finished text is ready and keys are up (L6).
+    /// Returns `true` if ready to proceed to slice 2a's single paste, `false` to refuse with Refusal 6 (`composing`).
+    func prepareForDelivery() async -> Bool
+    /// Called on Cancel or any early exit (short tap, recognition error, start failure).
+    func endTake(clearMarked: Bool)
+}
+
+/// Default no-op live-cursor provider for unit tests that do not test input-method live cursor;
+/// behaves as "input method not enabled", routing live updates to the backup preview.
+@MainActor
+final class DisabledLiveCursor: LiveCursorProviding {
+    var isInputMethodEnabled: Bool { false }
+    var metrics = LiveCursorMetrics()
+    var onFallbackToPreview: ((String) -> Void)?
+
+    func beginTake(takeID: String, liveEnabled: Bool, allowed: Bool, targetBundleID: String?) -> Bool {
+        liveEnabled
+    }
+    func updateText(_ text: String) { onFallbackToPreview?(text) }
+    func prepareForDelivery() async -> Bool { true }
+    func endTake(clearMarked: Bool) {}
+}
+
+/// pFlow's side of the private Unix socket channel to `pFlow Dictation`, driving `LiveCursorState`.
+@MainActor
+final class InputMethodLink: LiveCursorProviding {
     static let shared = InputMethodLink()
 
-    enum Attach: Equatable { case pending, attached, failed(String) }
+    /// Overridable hooks for deterministic unit tests without live TIS/sockets.
+    struct Hooks {
+        var guardActive: () -> Bool = { PersonInput.shared.guardsLiveWords }
+        var isEnabled: () -> Bool = { InputMethodInstall.enabled }
+        var currentSourceID: () -> String? = { KeyboardRestore.currentSourceID() }
+        var selectOurSource: () -> Bool = { KeyboardRestore.select(InputMethodWire.sourceID) }
+        var selectSource: (String) -> Bool = { KeyboardRestore.select($0) }
+        var restoreKeyboard: (String?) -> Bool = { KeyboardRestore.restore(preferred: $0) != nil }
+        var saveRestoreSource: (String?) -> Void = { id in
+            if let id, !id.isEmpty, !InputMethodWire.allOwnSourceIDs.contains(id) {
+                UserDefaults.standard.set(id, forKey: InputMethodWire.restoreKey)
+            }
+        }
+        var clearRestoreSource: () -> Void = {
+            UserDefaults.standard.removeObject(forKey: InputMethodWire.restoreKey)
+        }
+        var launchHelper: () -> Void = { InputMethodInstall.launch() }
+        var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        var attachTimeout: Duration = .milliseconds(LiveCursorState.attachTimeoutMs)
+        var maxAttachBounces: Int = 3
+        var firstBounceDelay: Duration = .milliseconds(350)
+        var bounceInterval: Duration = .milliseconds(400)
+        var bounceGap: Duration = .milliseconds(50)
+        var ackTimeout: Duration = .milliseconds(LiveCursorState.ackTimeoutMs)
+        var clearTimeout: Duration = .milliseconds(LiveCursorState.clearTimeoutMs)
+        var tapClearTimeoutMs: Int = 150
+        var watchdogDelay: Duration = .seconds(1)
+    }
 
-    /// Why live words through the input method ended early.
-    static func stop(for reason: String) -> LiveInlineOwnership.Stop {
-        switch reason {
-        case "key": return .text
-        case "click", "appCommit": return .caret
-        case "clientChanged": return .focus
-        default: return .uncertain
+    /// Lock-protected state shared between MainActor, `PersonInput`'s event-tap thread,
+    /// and the socket `readLoop` thread so L5 can synchronously clear marked text (<=150 ms)
+    /// before Chromium/Electron sees a click or key-down — without ever blocking MainActor.
+    enum TapClearOutcome: Equatable {
+        case cleared
+        case appKept(markedLength: Int)
+        case noAnswer
+    }
+
+    private struct TapClearState {
+        var peerFD: Int32 = -1
+        var activeTakeID: String?
+        /// Set the moment a clear is requested for a take (by tap, release, cancel, or stop).
+        /// Once set, no further `.mark` messages can ever be sent for this take.
+        var clearedTakeID: String?
+        var showingMarked = false
+        var waitingTakeID: String?
+        var clearResult: TapClearOutcome?
+        var clearSem: DispatchSemaphore?
+        var activationKey: ActivationKey = .rightCommand
+        var tapClearTimeoutMs: Int = LiveCursorState.l5ClearHoldMs
+        var sendSyncOverride: ((InputMethodWire.Message) -> Bool)?
+    }
+
+    private nonisolated let tapLock = NSLock()
+    private nonisolated let sendLock = NSLock()
+    private nonisolated(unsafe) var tapState = TapClearState()
+    private nonisolated(unsafe) var livePeerFD: Int32 = -1
+
+    /// Zero-hop lock read for `PersonInput`'s event tap: true ONLY while live words are showing.
+    nonisolated var isShowingMarkedForTap: Bool {
+        tapLock.withLock { tapState.showingMarked }
+    }
+
+    var hooks = Hooks() {
+        didSet {
+            let ms = hooks.tapClearTimeoutMs
+            tapLock.withLock { tapState.tapClearTimeoutMs = ms }
         }
     }
-
-    struct Take {
-        let id: String
-        let bundle: String
-        let previous: String?
-        let started: TimeInterval
-        var attach: Attach = .pending
-        var seq = 0
-        var acked = 0
-        var updates = 0
-        var heldSkips = 0
-        var marked = false
-        var interrupted: String?
-        var restored = false
-        /// The begin message reached the input method (sent once it is connected).
-        var beginSent = false
-        /// Bounces when no activation came: odd while the person's source is selected, `reselect / 2` done.
-        var reselect = 0
-        /// When the begin reached the input method (the re-selection counts from then).
-        var beganAt: TimeInterval?
-        /// When pFlow last selected its source for this take; only later activations bind.
-        var selectedAt: TimeInterval = 0
-        /// pFlow's source was left on at the start: the person's was put back, and pFlow's is selected at this time.
-        var selectDue: TimeInterval?
-        /// Texts marked, by sequence number, and the newest one the input method confirmed.
-        var sent: [Int: String] = [:]
-        var lastAcked: (seq: Int, at: TimeInterval)?
-        /// pFlow can read the target field: a leftover client may go on probation, and the take
-        /// commits only after its marks showed there. `window`: the target window (Cocoa screen frame).
-        var readable = false
-        var window: [Double]?
-        var probeSent = false
-        /// The client is on probation (still active from before; no activation came for this take).
-        var provisional = false
-        /// The mark pFlow saw in the target field (0 where the target cannot be read and the client is fresh).
-        var confirmedSeq: Int?
-    }
-
-    private(set) var take: Take?
+    var onFallbackToPreview: ((String) -> Void)?
     private(set) var connected = false
-    /// How long the input method has to become active in the app before pFlow uses its other paths.
-    static let attachTimeout: TimeInterval = 1.8
-    static let reselectAfter: TimeInterval = 0.5
-    static let reselectGap: TimeInterval = 0.2
-    /// How many bounces, and how far apart they start: all three end before `attachTimeout`.
-    static let bounces = 3
-    static let bounceEvery: TimeInterval = 0.4
-    /// How long pFlow waits for a fresh activation before it puts the client still active on probation.
-    static let probeAfter: TimeInterval = 0.12
-    static let restoreKey = "inputMethodRestoreSource"
-    /// How long a take-back may take before it counts as not proven.
-    static let clearWait: TimeInterval = 1.6
+    private(set) var metrics = LiveCursorMetrics()
 
-    // The outside world, replaceable in tests.
-    var enabled: () -> Bool = { InputMethodInstall.enabled }
-    var currentSource: () -> String? = { InputMethodInstall.currentSourceID() }
-    var selectSource: (String) -> Bool = { InputMethodInstall.select($0) }
-    var keyboardLayout: () -> String? = { InputMethodInstall.keyboardLayoutID() }
-    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
-    var transmit: (InputMethodWire.Message) -> Bool = { _ in false }
-    var defaults: UserDefaults = .standard
+    /// For tests: override message transport instead of a real socket.
+    var sendOverride: ((InputMethodWire.Message) -> Bool)? {
+        didSet {
+            let fn = sendOverride
+            tapLock.withLock { tapState.sendSyncOverride = fn }
+        }
+    }
 
     private var listener: Int32 = -1
     private var peer: Int32 = -1
-    private var commitWaiter: CheckedContinuation<(ok: Bool, seen: Bool), Never>?
-    private var commitTake: String?
-    private var clearWaiter: CheckedContinuation<Bool, Never>?
-    private var clearTake: String?
-    /// How the last take-back went, by the input method's word ("gone", "removed", "committed", …).
-    private(set) var lastClearReason: String?
 
-    #if DEBUG
-    var connectedForTesting: Bool {
-        get { connected }
-        set { connected = newValue }
-    }
-    func adoptForTesting() { sendBegin() }
-    #endif
+    private var state = LiveCursorState()
+    private var takeID: String?
+    private var targetBundle: String?
+    private var previousSource: String?
+    private var selectTime: TimeInterval = 0
+    private var attachStart: TimeInterval = 0
+    private var attachDeadline: TimeInterval = 0
+    private var latestText = ""
+    private var cut = 0
+    private var seq = 0
+    private var lastReply = 0
+    private var lastEmptyUpdate = 0
+    private var emptyMarks = 0
+    private var sourceSelected = false
+    private var beginSent = false
 
-    /// Live words can go through the input method: the person has added it.
-    /// Selecting it starts it if it is not running; the take waits for it.
-    var usable: Bool {
-        #if DEBUG
-        if UserDefaults.standard.bool(forKey: "pflow.debug.noInputMethod") { return false }
-        #endif
-        return enabled()
-    }
+    private var guardTask: Task<Void, Never>?
+    private var attachTask: Task<Void, Never>?
+    private var ackTask: Task<Void, Never>?
+    private var watchdogTask: Task<Void, Never>?
+    private var clearContinuation: CheckedContinuation<Bool, Never>?
+    private var clearTimeoutTask: Task<Void, Never>?
+    private var focusObserver: NSObjectProtocol?
 
-    // MARK: Take
+    var isInputMethodEnabled: Bool { hooks.isEnabled() }
+    var currentPhaseForTesting: LiveCursorState.Phase { state.phase }
 
-    /// Selects pFlow's input source for a take in `bundle`. False when it cannot be used.
-    func begin(id: String, bundle: String, readable: Bool = false, window: CGRect? = nil) -> Bool {
-        end()
-        guard usable else { return false }
-        var previous = currentSource()
-        var leftOn = false
-        if previous == InputMethodWire.sourceID {
-            // Left selected (pFlow went away mid-take, or the source was chosen between takes): the
-            // person's source first, so this take's selection brings a fresh activation; a take never
-            // binds to a leftover client.
-            ReasonLog.note("input source was left on pFlow's at the take's start")
-            guard let back = selectPersonsSource() else { return false }
-            previous = back
-            leftOn = true
-        }
-        // Remembered durably before the switch: if pFlow dies in between, the
-        // input method (and pFlow's next launch) can still put it back.
-        defaults.set(previous, forKey: Self.restoreKey)
-        defaults.synchronize()
-        take = Take(id: id, bundle: bundle, previous: previous, started: clock())
-        take?.readable = readable
-        take?.window = window.map { [$0.origin.x, $0.origin.y, $0.width, $0.height] }
-        if leftOn {
-            // pFlow's source selected right after the switch back bound the take to a client macOS
-            // deactivated a moment later (VM: 5 of 6 takes lost their words). `attachState` selects
-            // it once that switch has settled; nothing activated before then binds.
-            take?.selectDue = clock() + Self.reselectGap
-            take?.selectedAt = clock() + Self.reselectGap
-            sendBegin()
-            return true
-        }
-        // The input method binds only to a client activated from this moment on.
-        take?.selectedAt = clock()
-        sendBegin()
-        if !selectSource(InputMethodWire.sourceID) {
-            ReasonLog.note("input source could not be selected")
-            take = nil
-            return false
-        }
-        ReasonLog.note("input source switched for the take")
-        return true
-    }
-
-    private func sendBegin() {
-        guard let take, !take.beginSent, connected else { return }
-        var message = InputMethodWire.Message(.begin, take: take.id, bundle: take.bundle, source: take.previous, at: take.selectedAt)
-        #if DEBUG
-        if UserDefaults.standard.bool(forKey: "pflow.debug.simulateNoActivation") { message.simulateNoActivation = true }
-        if UserDefaults.standard.bool(forKey: "pflow.debug.simulateAppCommit") { message.simulateAppCommit = true }
-        #endif
-        guard transmit(message) else { return }
-        self.take?.beginSent = true
-        self.take?.beganAt = clock()
-    }
-
-    /// Whether the input method is active in the take's app yet.
-    func attachState() -> Attach {
-        guard var take else { return .failed("no take") }
-        let waited = clock() - take.started
-        if take.attach == .pending, waited > Self.attachTimeout {
-            take.attach = .failed("timeout")
-            self.take = take
-        } else if take.attach == .pending, let due = take.selectDue {
-            // pFlow's source was left on: the person's is back; pFlow's comes once that switch settled.
-            guard clock() >= due else { return take.attach }
-            guard currentSource() == take.previous else {
-                take.attach = .failed("source changed")
-                self.take = take
-                return take.attach
+    init() {
+        focusObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let bundle = app?.bundleIdentifier
+            MainActor.assumeIsolated {
+                self?.frontmostAppChanged(bundleID: bundle)
             }
-            take.selectDue = nil
-            take.selectedAt = clock()
-            if take.beginSent { take.beganAt = clock() }
-            self.take = take
-            _ = transmit(.init(.rebind, take: take.id, at: take.selectedAt))
-            guard selectSource(InputMethodWire.sourceID) else {
-                ReasonLog.note("input source could not be selected")
-                self.take?.attach = .failed("not selected")
-                return .failed("not selected")
-            }
-            ReasonLog.note("input source switched for the take")
-        } else if take.attach == .pending, let previous = take.previous, let beganAt = take.beganAt {
-            let waited = clock() - beganAt
-            // No fresh activation yet (macOS can leave the last take's client active and send none):
-            // where pFlow can read the target, the client still active goes on probation. Its first
-            // marked words must show in the target field before anything more is written through it.
-            if take.readable, !take.probeSent, take.reselect == 0, waited > Self.probeAfter {
-                take.probeSent = true
-                self.take = take
-                _ = transmit(.init(.probe, take: take.id, frame: take.window))
-                return take.attach
-            }
-            // macOS sometimes leaves this source selected-but-inactive in the app (VM logs: no
-            // activation at all after the select; the app holds it back until the next switch).
-            // A bounce: select the person's source (the held-back activation arrives then, and is
-            // not bound), then pFlow's again, which brings a fresh one. One bounce rescued none
-            // of 6 such takes in the VM; up to three, inside the same 1.8 s wait, rescued 5 of 6.
-            // Odd `reselect`: the person's source is selected; `reselect / 2` bounces are done.
-            let done = take.reselect / 2, start = Self.reselectAfter + Double(done) * Self.bounceEvery
-            if take.reselect.isMultiple(of: 2), done < Self.bounces, waited > start {
-                // Only while the source is still the one pFlow set: a person who changed it (Ctrl-Space) is respected.
-                guard currentSource() == InputMethodWire.sourceID else {
-                    take.attach = .failed("source changed")
-                    self.take = take
-                    return take.attach
+        }
+    }
+
+    // MARK: LiveCursorProviding
+
+    func beginTake(takeID: String, liveEnabled: Bool, allowed: Bool, targetBundleID: String?) -> Bool {
+        cleanupTakeTimers()
+        self.takeID = takeID
+        self.targetBundle = targetBundleID
+        self.latestText = ""
+        cut = 0
+        self.seq = 0
+        lastReply = 0
+        lastEmptyUpdate = 0
+        emptyMarks = 0
+        self.sourceSelected = false
+        self.beginSent = false
+        self.previousSource = nil
+        self.metrics = LiveCursorMetrics()
+        tapLock.withLock {
+            tapState.clearedTakeID = nil
+            tapState.waitingTakeID = nil
+            tapState.clearResult = nil
+            tapState.clearSem = nil
+        }
+
+        let enabled = hooks.isEnabled()
+        let effectiveAllowed = allowed && targetBundleID != nil && enabled && hooks.guardActive()
+        if liveEnabled && effectiveAllowed {
+            guardTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+                    guard let self, self.takeID == takeID, self.checkGuard() else { return }
                 }
-                take.reselect += 1
-                self.take = take
-                _ = selectSource(previous)
-                ReasonLog.note("no activation yet: selecting the source again")
-            } else if !take.reselect.isMultiple(of: 2), waited > start + Self.reselectGap {
-                guard currentSource() == previous else {
-                    take.attach = .failed("source changed")
-                    self.take = take
-                    return take.attach
-                }
-                take.reselect += 1
-                take.selectedAt = clock()
-                self.take = take
-                _ = transmit(.init(.rebind, take: take.id, at: take.selectedAt))
-                _ = selectSource(InputMethodWire.sourceID)
-                ReasonLog.note("no activation yet: pFlow's source selected again")
             }
         }
-        return self.take?.attach ?? .failed("no take")
-    }
-
-
-    var provisional: Bool { take?.provisional == true }
-    var confirmed: Bool { take?.confirmedSeq != nil }
-
-    /// The target field showed mark `seq`: the client is the take's and may commit.
-    func confirm(seq: Int) {
-        guard let take, take.confirmedSeq == nil else { return }
-        self.take?.confirmedSeq = seq
-        self.take?.provisional = false
-        _ = transmit(.init(.confirm, take: take.id, seq: seq))
-    }
-
-    /// The whole current transcript as replaceable marked text.
-    func mark(_ text: String) -> Bool {
-        guard var take, take.attach == .attached, take.interrupted == nil else { return false }
-        // Marked text shows only while pFlow's source is the selected one.
-        guard currentSource() == InputMethodWire.sourceID else { interrupt("notSelected"); return false }
-        take.updates += 1
-        take.seq += 1
-        take.sent[take.seq] = text
-        let sent = transmit(.init(.mark, take: take.id, text: text, seq: take.seq))
-        #if DEBUG
-        LiveLatency.markPost[take.seq] = LiveLatency.postAt
-        #endif
-        if sent { take.marked = true }
-        self.take = take
-        return sent
-    }
-
-    func noteHeldSkip() { take?.heldSkips += 1 }
-
-    /// The marks that must be showing now, by sequence number: before the take is confirmed, the
-    /// newest one the input method marked (or a newer one); after, any from the confirmed one on.
-    /// Nil until a mark was acknowledged at least `settled` ago (the app draws it a moment later).
-    func showingCandidates(settled: TimeInterval = 0.15) -> [(seq: Int, text: String)]? {
-        guard let take, let acked = take.lastAcked, clock() - acked.at >= settled else { return nil }
-        let from = take.confirmedSeq ?? acked.seq
-        return take.sent.filter { $0.key >= from }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
-    }
-
-    var interrupted: String? { take?.interrupted }
-
-    /// Commits the finished text once over the marked text; waits for the input method's answer.
-    func commit(_ text: String) async -> (ok: Bool, seen: Bool) {
-        // Only through a client confirmed this take (its marks seen in the target, or fresh where it cannot be read).
-        guard let take, take.attach == .attached, take.interrupted == nil, take.confirmedSeq != nil else { return (false, false) }
-        guard currentSource() == InputMethodWire.sourceID else { interrupt("notSelected"); return (false, false) }
-        guard transmit(.init(.commit, take: take.id, text: text)) else { return (false, false) }
-        self.take?.marked = true
-        commitTake = take.id
-        let id = take.id
-        let result = await withCheckedContinuation { continuation in
-            commitWaiter = continuation
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                guard self?.commitTake == id else { return }
-                self?.answerCommit(ok: false, seen: false)
-            }
+        if liveEnabled && !effectiveAllowed {
+            if !allowed { metrics.interruptedReason = "excluded" }
+            else if targetBundleID == nil { metrics.interruptedReason = "noTarget" }
+            else { metrics.interruptedReason = enabled ? "guardLost" : "disabled" }
+            ReasonLog.noteLine("live-cursor: disallowed allowed=\(allowed) hasBundle=\(targetBundleID != nil) enabled=\(enabled)")
         }
-        return result
+        let actions = state.handle(.keyDown(liveEnabled: liveEnabled, allowed: effectiveAllowed))
+        metrics.phase = state.phase
+        syncTapState()
+        execute(actions)
+        return actions.contains(.showPreview)
     }
 
-    /// The newest words marked for the take (what the app shows, or committed itself).
-    var newestMarked: String? { take.flatMap { $0.sent[$0.seq] } }
-    /// Every mark of the take one after another: what an app with no marked text holds once it typed
-    /// each of them in where the last one ended.
-    var everyMarkTyped: String? { take.map { $0.sent.sorted { $0.key < $1.key }.map(\.value).joined() } }
-
-    /// The words shown so far stay as they are (typing stopped for the take).
-    func freeze() {
-        guard let take, take.marked, take.interrupted == nil else { return }
-        // The input method commits only to the take's own client.
-        self.take?.interrupted = "stopped"
-        _ = transmit(.init(.keep, take: take.id))
+    func updateText(_ text: String) {
+        guard let activeTake = takeID else { return }
+        if text.isEmpty && seq == 0 { return }
+        latestText = text
+        if state.phase == .showing && !metrics.attached { return }
+        // If the event tap already claimed a clear for this take before MainActor processed
+        // finishTapUserInput, never send another `.mark`; route straight to backup preview.
+        if tapLock.withLock({ tapState.clearedTakeID == activeTake }) {
+            onFallbackToPreview?(latestText)
+            return
+        }
+        seq += 1
+        let actions = state.handle(.update(bytes: text.utf8.count, seq: seq))
+        metrics.phase = state.phase
+        syncTapState()
+        execute(actions)
     }
 
-    /// Takes the marked words back out (a cancelled take).
-    func cancel() {
-        guard let take, take.marked, take.interrupted == nil else { return }
-        _ = transmit(.init(.cancel, take: take.id))
-        self.take?.marked = false
+    func prepareForDelivery() async -> Bool {
+        guard let activeTake = takeID else { return true }
+        let actions = state.handle(.releaseReady)
+        metrics.phase = state.phase
+        if actions.contains(.clearAndWait) {
+            markTakeCleared(activeTake)
+            syncTapState()
+            return await waitForClearConfirmation(takeID: activeTake)
+        }
+        syncTapState()
+        execute(actions)
+        finishTakeSession(activeTake)
+        return !actions.contains(.refuseComposing)
     }
 
-    /// Takes the marked words back out and waits for the input method to report them gone.
-    /// False when it does not (refused, no answer, channel lost): the words may still be showing.
-    func clear() async -> Bool {
-        lastClearReason = nil
-        guard let take else { return true }
-        guard take.marked || take.seq > 0 else { return true }
-        guard transmit(.init(.cancel, take: take.id)) else { return false }
-        self.take?.marked = false
-        clearTake = take.id
-        let id = take.id
-        return await withCheckedContinuation { continuation in
-            clearWaiter = continuation
-            // The input method looks again for up to 0.8 s when an app answers late.
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.clearWait) { [weak self] in
-                guard self?.clearTake == id else { return }
-                self?.answerClear(false)
-            }
+    func endTake(clearMarked: Bool) {
+        guard let activeTake = takeID else {
+            if sourceSelected { restoreKeyboardNow() }
+            return
+        }
+        markTakeCleared(activeTake)
+        let actions = state.handle(.cancel)
+        metrics.phase = state.phase
+        syncTapState()
+        if clearMarked && actions.contains(.clear) {
+            _ = transmit(.init(.clear, take: activeTake))
+        }
+        if actions.contains(.restoreSource) || sourceSelected {
+            restoreKeyboardNow()
+        }
+        resolveClearWait(false)
+        finishTakeSession(activeTake)
+    }
+
+    func setActivationKey(_ key: ActivationKey) {
+        tapLock.withLock { tapState.activationKey = key }
+    }
+
+    private func markTakeCleared(_ take: String) {
+        tapLock.withLock {
+            tapState.clearedTakeID = take
+            tapState.showingMarked = false
         }
     }
 
-    private func answerClear(_ ok: Bool) {
-        guard let waiter = clearWaiter else { return }
-        clearWaiter = nil
-        clearTake = nil
-        waiter.resume(returning: ok)
+    private func syncTapState() {
+        let active = takeID
+        let baseShowing = (state.phase == .showing && state.hasMarked && !state.awaitingReleaseClear)
+        let fd = peer
+        tapLock.withLock {
+            tapState.activeTakeID = active
+            tapState.showingMarked = baseShowing && (tapState.clearedTakeID != active)
+            tapState.peerFD = fd
+        }
     }
 
-    /// Ends the take: the person's input source comes back. Safe to call more than once.
-    func end() {
-        guard let take else { return }
-        _ = transmit(.init(.end, take: take.id))
-        restore(take)
-        ReasonLog.note("input method take:", LogCounts(["updates": take.updates, "marks": take.seq, "acked": take.acked, "heldSkips": take.heldSkips]))
-        self.take = nil
-    }
+    /// L5 synchronous pre-event clear called on `PersonInput`'s event-tap thread BEFORE
+    /// releasing the user's first key-down or mouse-down to the target app.
+    /// Waits at most 150 ms for `.cleared` from the helper (signaled directly by `readLoop`).
+    @discardableResult
+    nonisolated func clearBeforeUserInputSync(kind: String, keyCode: Int64?) -> Bool {
+        let claimed: (take: String, sem: DispatchSemaphore, timeoutMs: Int, sendFn: ((InputMethodWire.Message) -> Bool)?)? = tapLock.withLock {
+            guard tapState.showingMarked, let take = tapState.activeTakeID, tapState.clearedTakeID != take else { return nil }
+            if kind == "key", let keyCode, !tapState.activationKey.isModifier, Int64(tapState.activationKey.keyCode) == keyCode {
+                return nil
+            }
+            // The moment a clear is requested, no further `.mark` may be sent for this take.
+            tapState.clearedTakeID = take
+            tapState.showingMarked = false
+            tapState.waitingTakeID = take
+            tapState.clearResult = nil
+            let sem = DispatchSemaphore(value: 0)
+            tapState.clearSem = sem
+            return (take, sem, tapState.tapClearTimeoutMs, tapState.sendSyncOverride)
+        }
+        guard let claimed else { return false }
 
-    private func restore(_ take: Take) {
-        guard !take.restored else { return }
-        self.take?.restored = true
-        if currentSource() == InputMethodWire.sourceID, let previous = take.previous {
-            let restored = selectSource(previous)
-            ReasonLog.note(restored ? "input source restored" : "input source could not be restored")
-            // Never kept past a successful restore, so no later restore can bring back an old source.
-            if restored { defaults.removeObject(forKey: Self.restoreKey) }
+        let msg = InputMethodWire.Message(.clear, take: claimed.take)
+        let sent: Bool
+        if let sendFn = claimed.sendFn {
+            sent = sendFn(msg)
         } else {
-            ReasonLog.note("input source already the person's")
-            defaults.removeObject(forKey: Self.restoreKey)
+            sent = sendOnLiveFD(msg)
+        }
+
+        if sent {
+            _ = claimed.sem.wait(timeout: .now() + .milliseconds(claimed.timeoutMs))
+        }
+
+        let outcome: TapClearOutcome = tapLock.withLock {
+            let r = tapState.clearResult ?? .noAnswer
+            if tapState.waitingTakeID == claimed.take {
+                tapState.waitingTakeID = nil
+                tapState.clearSem = nil
+            }
+            return r
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            self?.finishTapUserInput(kind: kind, takeID: claimed.take, outcome: outcome)
+        }
+        return outcome == .cleared
+    }
+
+    /// Signals a waiting `clearBeforeUserInputSync` directly from `readLoop` (or tests)
+    /// without going through MainActor.
+    nonisolated func signalTapClearIfWaiting(takeID: String?, outcome: TapClearOutcome) {
+        tapLock.withLock {
+            guard let waiting = tapState.waitingTakeID, takeID == nil || waiting == takeID else { return }
+            tapState.clearResult = outcome
+            tapState.clearSem?.signal()
         }
     }
 
-    /// At launch: a source left on pFlow's (pFlow quit mid-take) goes back to the person's.
-    func restoreLeftover() {
-        guard currentSource() == InputMethodWire.sourceID else { return }
-        let restored = selectPersonsSource() != nil
-        ReasonLog.note(restored ? "input source restored at launch" : "input source could not be restored at launch")
-        if restored { defaults.removeObject(forKey: Self.restoreKey) }
-    }
-
-    /// While pFlow's source is selected outside a take: the one saved before the
-    /// last switch, else the keyboard layout pFlow Dictation types with (nothing
-    /// is saved when something other than a take chose pFlow's source). The
-    /// source put back, or nil when neither could be selected.
-    private func selectPersonsSource() -> String? {
-        for id in [defaults.string(forKey: Self.restoreKey), keyboardLayout()].compactMap({ $0 })
-        where id != InputMethodWire.sourceID && selectSource(id) {
-            return id
+    private func finishTapUserInput(kind: String, takeID clearedTake: String, outcome: TapClearOutcome) {
+        guard self.takeID == clearedTake else { return }
+        guard state.phase == .showing || state.armed else { return }
+        metrics.interruptedReason = kind
+        let event: LiveCursorState.Event
+        switch outcome {
+        case .cleared:
+            event = .userKeyOrClick
+        case let .appKept(markedLen):
+            event = .userKeyOrClickLeftover
+            ReasonLog.noteLine("live-cursor: leftover=1 reason=\(kind) marked=\(markedLen)")
+        case .noAnswer:
+            ReasonLog.note("live-cursor: clear noAnswer=1")
+            event = .userKeyOrClickUnconfirmed
         }
-        return nil
+        let actions = state.handle(event)
+        metrics.phase = state.phase
+        syncTapState()
+        execute(actions, skipClear: true)
     }
 
-    // MARK: Messages from the input method
+    // MARK: Incoming events (socket or tests)
 
     func receive(_ message: InputMethodWire.Message) {
+        guard let activeTake = takeID, message.take == activeTake else { return }
         switch message.kind {
-        case .client:
-            // While re-selecting, the person's source is selected for a moment: an activation then is a
-            // late one from before, not the take's (marks would go to a client that shows nothing).
-            guard var take, message.take == take.id else { return }
-            if take.attach == .attached {
-                // A fresh activation replaced the client on probation before any words.
-                if take.provisional, message.provisional != true { self.take?.provisional = false }
+        case .attached:
+            if let helperAt = message.at, attachDeadline > 0, helperAt > attachDeadline {
                 return
             }
-            guard take.attach == .pending, take.reselect.isMultiple(of: 2) else { return }
-            take.attach = message.bundle == take.bundle ? .attached : .failed("other app")
-            take.provisional = message.provisional == true
-            self.take = take
-            // Where the target cannot be read, a client activated for this take is the only check there is.
-            if take.attach == .attached, !take.readable, !take.provisional { confirm(seq: 0) }
+            let replacing = state.phase == .showing && metrics.ackCount == 0 && !state.awaitingReleaseClear
+            guard state.armed || replacing else { return }
+            attachTask?.cancel()
+            // The deadline is for finding a client. The person may pause
+            // indefinitely before there is a first draft to acknowledge.
+            let actions = state.handle(.attached)
+            metrics.phase = state.phase
+            metrics.attached = true
+            ReasonLog.noteLine("live-cursor: attached ms=\(Int((hooks.uptime() - attachStart) * 1000))")
+            syncTapState()
+            execute(actions)
+            if replacing && !latestText.isEmpty { updateText(latestText) }
+
         case .marked:
-            guard message.take == take?.id else { return }
-            // Refused: the client changed, or the app took the words as typed text (reason given).
-            guard message.ok == true else { interrupt(message.reason ?? "clientChanged"); return }
-            take?.acked += 1
-            if let seq = message.seq, seq > (take?.lastAcked?.seq ?? 0) { take?.lastAcked = (seq, clock()) }
-            #if DEBUG
-            if let seq = message.seq, let posted = LiveLatency.markPost[seq], posted > 0 {
-                LiveLatency.samples.append((ProcessInfo.processInfo.systemUptime - posted) * 1000)
+            guard state.phase == .showing, !state.awaitingReleaseClear,
+                  let s = message.seq, s > lastReply, s <= seq else { return }
+            lastReply = s
+            // A failed attempt with no bound client is not a successful
+            // mark. Two empty replies still warrant the backup.
+            if message.ok == true { _ = state.handle(.ack(seq: s)) }
+            if state.pendingAckSeq == nil {
+                ackTask?.cancel()
+                ackTask = nil
             }
-            #endif
-        case .interrupted:
-            guard message.take == take?.id else { return }
-            interrupt(message.reason ?? "uncertain")
-        case .committed:
-            guard message.take == commitTake else { return }
-            answerCommit(ok: message.ok == true, seen: message.seen == true)
+            guard s > lastEmptyUpdate else { return }
+            if let len = message.markedLength, len > 0 {
+                guard message.ok == true else { return }
+                if metrics.ackCount == 0 {
+                    attachTask?.cancel()
+                    ReasonLog.noteLine("live-cursor: seen in target length=\(len)")
+                }
+                emptyMarks = 0
+                metrics.ackCount += 1
+                metrics.maxMarkedLength = max(metrics.maxMarkedLength, len)
+            } else {
+                emptyMarks += 1
+                if emptyMarks == 1 && metrics.ackCount == 0 && s == seq {
+                    // A single-word take may produce no further drafts. Ask
+                    // once more unless a newer update gets there first.
+                    let delay = hooks.ackTimeout
+                    attachTask = Task { [weak self] in
+                        do { try await Task.sleep(for: delay) } catch { return }
+                        guard let self, self.takeID == activeTake, self.seq == s,
+                              self.state.phase == .showing, !self.state.awaitingReleaseClear else { return }
+                        self.updateText(self.latestText)
+                    }
+                } else if emptyMarks >= 2 {
+                    if metrics.ackCount == 0 {
+                        retryUnconfirmed(message.ok == true ? "emptyMark" : "noClient")
+                    } else {
+                        stopUnconfirmed("emptyMark")
+                    }
+                }
+            }
+
         case .cleared:
-            guard message.take == clearTake else { return }
-            lastClearReason = message.reason
-            answerClear(message.ok == true)
+            let ok = message.ok == true
+            ReasonLog.noteLine("live-cursor: clear ok=\(ok) length=\(message.markedLength ?? -1)")
+            metrics.clearConfirmed = ok
+            if ok {
+                let actions = state.handle(.clearConfirmed)
+                metrics.phase = state.phase
+                syncTapState()
+                if actions.contains(.restoreSource) { restoreKeyboardNow() }
+                if actions.contains(.deliver) { resolveClearWait(true) }
+            } else {
+                let actions = state.handle(.clearLeftover)
+                metrics.phase = state.phase
+                syncTapState()
+                if actions.contains(.recordLeftover) {
+                    metrics.leftoverCount += 1
+                    ReasonLog.noteLine("live-cursor: leftover=1 reason=release marked=\(message.markedLength ?? -1)")
+                }
+                if actions.contains(.restoreSource) { restoreKeyboardNow() }
+                if actions.contains(.deliver) {
+                    resolveClearWait(true)
+                } else if actions.contains(.refuseComposing) {
+                    resolveClearWait(false)
+                }
+            }
+
+        case .interrupted:
+            let reason = message.reason ?? "other"
+            metrics.interruptedReason = reason
+            let event: LiveCursorState.Event
+            switch reason {
+            case "key", "click": event = .userKeyOrClick
+            case "clientChanged": event = .focusChanged
+            default: event = .appEndedComposition
+            }
+            let actions = state.handle(event)
+            metrics.phase = state.phase
+            syncTapState()
+            // Helper already cleared synchronously on key/click/appCommit/deactivate; avoid redundant clear.
+            execute(actions, skipClear: true)
+
         default:
             break
         }
     }
 
-    private func answerCommit(ok: Bool, seen: Bool) {
-        guard let waiter = commitWaiter else { return }
-        commitWaiter = nil
-        commitTake = nil
-        waiter.resume(returning: (ok, seen))
+    private func retryUnconfirmed(_ reason: String) {
+        guard let takeID, state.phase == .showing, !state.awaitingReleaseClear else { return }
+        ReasonLog.noteLine("live-cursor: retry reason=\(reason) ms=\(Int((hooks.uptime() - attachStart) * 1000))")
+        guard hooks.uptime() < attachDeadline else {
+            stopUnconfirmed(reason)
+            return
+        }
+        metrics.attached = false
+        lastReply = seq
+        emptyMarks = 0
+        ackTask?.cancel()
+        ackTask = nil
+        startAttachLoop(takeID: takeID)
     }
 
-    /// The first reason the take can no longer be written is kept.
-    private func interrupt(_ reason: String) {
-        guard var take, take.interrupted == nil else { return }
-        take.interrupted = reason
-        self.take = take
+    private func stopUnconfirmed(_ reason: String) {
+        guard state.phase == .showing, !state.awaitingReleaseClear else { return }
+        metrics.interruptedReason = reason
+        // With a mark in flight, keep the existing release-time clear check.
+        let actions = state.handle(state.pendingAckSeq == nil ? .appEndedComposition : .ackTimeout)
+        metrics.phase = state.phase
+        syncTapState()
+        execute(actions)
     }
 
-    /// The channel went away mid-take: nothing more is written, the source comes back.
-    func lost() {
+    func frontmostAppChanged(bundleID: String?) {
+        guard takeID != nil, let targetBundle, let bundleID, bundleID != targetBundle else { return }
+        guard state.phase == .showing || state.armed else { return }
+        metrics.interruptedReason = "focusChanged"
+        let actions = state.handle(.focusChanged)
+        metrics.phase = state.phase
+        syncTapState()
+        execute(actions)
+    }
+
+    /// Fallback L5 hook from `PersonInput` for apps/events where `clearBeforeUserInputSync`
+    /// did not already stop the take (e.g., while armed before any mark).
+    func userInputObserved(kind: String, keyCode: Int64?, activationKey: ActivationKey) {
+        guard let active = takeID, state.phase == .showing || state.armed else { return }
+        if tapLock.withLock({ tapState.clearedTakeID == active }) { return }
+        if let keyCode, !activationKey.isModifier, Int64(activationKey.keyCode) == keyCode { return }
+        markTakeCleared(active)
+        metrics.interruptedReason = kind
+        let actions = state.handle(.userKeyOrClick)
+        metrics.phase = state.phase
+        syncTapState()
+        execute(actions)
+    }
+
+    func helperDisconnected() {
         connected = false
-        interrupt("linkLost")
-        answerCommit(ok: false, seen: false)
-        answerClear(false)
+        signalTapClearIfWaiting(takeID: nil, outcome: .noAnswer)
+        guard takeID != nil else {
+            syncTapState()
+            return
+        }
+        metrics.interruptedReason = "helperDied"
+        let actions = state.handle(.helperDied)
+        metrics.phase = state.phase
+        syncTapState()
+        if actions.contains(.restoreSource) || sourceSelected {
+            restoreKeyboardNow()
+        }
+        if actions.contains(.refuseComposing) {
+            ReasonLog.note("live-cursor: clear disconnected=1")
+            resolveClearWait(false)
+            return
+        }
+        if actions.contains(.showPreview) {
+            showBackup()
+        }
     }
 
-    // MARK: Socket
+    private func showBackup() {
+        // Never interpolate an arbitrary string supplied by the helper.
+        let reason = metrics.interruptedReason ?? "other"
+        switch reason {
+        case "key", "click", "guardLost", "focusChanged", "helperDied", "appCommit", "deactivated",
+             "clientChanged", "attachTimeout", "ackTimeout", "selectFailed", "excluded", "noTarget", "disabled",
+             "unconfirmedMark", "emptyMark", "bindingLost", "noClient":
+            ReasonLog.noteLine("live-cursor: preview reason=\(reason)")
+        default: ReasonLog.note("live-cursor: preview reason=other")
+        }
+        onFallbackToPreview?(latestText)
+    }
 
-    /// Listens for pFlow Dictation. Only a peer whose code satisfies the
-    /// designated requirement of the copy shipped inside this app is kept.
+    // MARK: Action execution
+
+    private func execute(_ actions: [LiveCursorState.Action], skipClear: Bool = false) {
+        for action in actions {
+            switch action {
+            case .selectSource:
+                selectSourceForTake()
+            case .mark:
+                sendMark()
+            case .clear:
+                if let activeTake = takeID {
+                    markTakeCleared(activeTake)
+                    if !skipClear {
+                        _ = transmit(.init(.clear, take: activeTake))
+                    }
+                }
+            case .recordLeftover:
+                metrics.leftoverCount += 1
+            case .restoreSource:
+                restoreKeyboardNow()
+            case .showPreview:
+                showBackup()
+            case .updatePreview:
+                onFallbackToPreview?(latestText)
+            case .clearAndWait, .deliver, .refuseComposing, .cancelTake:
+                break
+            }
+        }
+    }
+
+    private func selectSourceForTake() {
+        guard let activeTake = takeID, let bundle = targetBundle else { return }
+        let current = hooks.currentSourceID()
+        if let current, !InputMethodWire.allOwnSourceIDs.contains(current) {
+            previousSource = current
+        } else {
+            previousSource = UserDefaults.standard.string(forKey: InputMethodWire.restoreKey) ?? KeyboardRestore.underlyingLayoutID()
+        }
+        hooks.saveRestoreSource(previousSource)
+        hooks.launchHelper()
+        selectTime = hooks.uptime()
+        let timeoutSec = Double(hooks.attachTimeout.components.seconds) + Double(hooks.attachTimeout.components.attoseconds) / 1e18
+        attachStart = selectTime
+        attachDeadline = selectTime + timeoutSec
+        sendBeginIfConnected()
+        if hooks.selectOurSource() {
+            sourceSelected = true
+            ReasonLog.note("live-cursor: selected input method")
+            startAttachLoop(takeID: activeTake)
+        } else {
+            ReasonLog.note("live-cursor: select input method failed")
+            metrics.interruptedReason = "selectFailed"
+            let fallbackActions = state.handle(.attachTimeout)
+            metrics.phase = state.phase
+            syncTapState()
+            execute(fallbackActions)
+        }
+    }
+
+    private func sendBeginIfConnected() {
+        guard !beginSent, let activeTake = takeID, let bundle = targetBundle else { return }
+        if transmit(.init(.begin, take: activeTake, bundle: bundle, source: previousSource, at: selectTime)) {
+            beginSent = true
+        }
+    }
+
+    private func checkGuard() -> Bool {
+        guard hooks.guardActive() else {
+            userInputObserved(kind: "guardLost", keyCode: nil, activationKey: .rightCommand)
+            return false
+        }
+        return true
+    }
+
+    private func sendMark() {
+        guard checkGuard() else { return }
+        guard let activeTake = takeID else { return }
+        // Atomic check against tap clear claim: once clear is requested, never send another mark.
+        guard tapLock.withLock({ tapState.clearedTakeID != activeTake }) else {
+            onFallbackToPreview?(latestText)
+            return
+        }
+        let currentSeq = seq
+        if latestText.isEmpty {
+            lastEmptyUpdate = currentSeq
+            emptyMarks = 0
+        }
+        metrics.updateCount += 1
+        let draft = LiveCursorState.shown(latestText, prevCut: cut)
+        cut = draft.cut
+        let sent = transmit(.init(.mark, take: activeTake, text: draft.text, seq: currentSeq))
+        if !sent {
+            helperDisconnected()
+            return
+        }
+        startAckTimer(takeID: activeTake)
+    }
+
+    private var waitingForClient: Bool {
+        state.armed || (state.phase == .showing && !metrics.attached && !state.awaitingReleaseClear)
+    }
+
+    /// Waits up to 1.8 s (`hooks.attachTimeout`) for the target app to activate `pFlow Dictation`,
+    /// performing up to 3 re-select bounces when macOS holds back `activateServer` after a restore.
+    /// The backup preview stays hidden until this wait ends.
+    private func startAttachLoop(takeID: String) {
+        attachTask?.cancel()
+        let remaining = max(0, attachDeadline - hooks.uptime())
+        let maxBounces = hooks.maxAttachBounces
+        let firstBounce = state.armed ? hooks.firstBounceDelay : .zero
+        let interval = hooks.bounceInterval
+        let gap = hooks.bounceGap
+        let deadline = ContinuousClock.now + .seconds(remaining)
+        let used = metrics.attachBounces
+        attachTask = Task { @MainActor [weak self] in
+            var bouncesDone = used
+            var nextBounceAt = ContinuousClock.now + firstBounce
+            while !Task.isCancelled {
+                guard let self, self.takeID == takeID, self.waitingForClient else { return }
+                let now = ContinuousClock.now
+                if now >= deadline { break }
+                if bouncesDone < maxBounces && now < nextBounceAt {
+                    let target = min(nextBounceAt, deadline)
+                    try? await Task.sleep(until: target, clock: .continuous)
+                    continue
+                }
+                if bouncesDone < maxBounces && ContinuousClock.now + gap < deadline {
+                    // Never fight a manual keyboard switch by the user.
+                    guard self.hooks.currentSourceID() == InputMethodWire.sourceID else {
+                        let rem = deadline - ContinuousClock.now
+                        if rem > .zero { try? await Task.sleep(for: rem) }
+                        break
+                    }
+                    bouncesDone += 1
+                    self.metrics.attachBounces = bouncesDone
+                    // Pause binding during the brief deselect gap so any flushed stale activateServer
+                    // triggered by leaving our source is ignored until we re-select our source.
+                    _ = self.transmit(.init(.rebind, take: takeID, at: 1e15))
+                    if let prev = self.previousSource, !InputMethodWire.allOwnSourceIDs.contains(prev) {
+                        _ = self.hooks.selectSource(prev)
+                    } else {
+                        _ = self.hooks.restoreKeyboard(self.previousSource)
+                    }
+                    try? await Task.sleep(for: gap)
+                    guard !Task.isCancelled, self.takeID == takeID, self.waitingForClient else { return }
+                    self.selectTime = self.hooks.uptime()
+                    _ = self.transmit(.init(.rebind, take: takeID, at: self.selectTime))
+                    if self.hooks.selectOurSource() {
+                        self.sourceSelected = true
+                        ReasonLog.noteLine("live-cursor: attach re-select bounce \(bouncesDone)/\(maxBounces)")
+                    }
+                    nextBounceAt = ContinuousClock.now + interval
+                    continue
+                }
+                let rem = deadline - ContinuousClock.now
+                if rem > .zero { try? await Task.sleep(for: rem) }
+                break
+            }
+            guard !Task.isCancelled, let self, self.takeID == takeID, self.waitingForClient else { return }
+            if self.state.phase == .showing {
+                self.stopUnconfirmed("unconfirmedMark")
+                return
+            }
+            ReasonLog.noteLine("live-cursor: attach timeout after \(bouncesDone) bounces")
+            self.metrics.interruptedReason = "attachTimeout"
+            let actions = self.state.handle(.attachTimeout)
+            self.metrics.phase = self.state.phase
+            self.syncTapState()
+            self.execute(actions)
+        }
+    }
+
+    private func startAckTimer(takeID: String) {
+        // More drafts must not indefinitely postpone the first reply.
+        guard state.pendingAckSeq != nil, metrics.ackCount > 0 || ackTask == nil else { return }
+        ackTask?.cancel()
+        let timeout = hooks.ackTimeout
+        ackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled, let self, self.takeID == takeID else { return }
+            if self.metrics.ackCount == 0 {
+                self.retryUnconfirmed("ackTimeout")
+                return
+            }
+            self.metrics.interruptedReason = "ackTimeout"
+            let actions = self.state.handle(.ackTimeout)
+            self.metrics.phase = self.state.phase
+            self.execute(actions)
+        }
+    }
+
+    private func waitForClearConfirmation(takeID: String) async -> Bool {
+        let timeout = hooks.clearTimeout
+        let confirmed: Bool = await withCheckedContinuation { continuation in
+            self.clearContinuation = continuation
+            let sent = self.transmit(.init(.clear, take: takeID))
+            if !sent {
+                let actions = self.state.handle(.helperDied)
+                self.metrics.phase = self.state.phase
+                if actions.contains(.restoreSource) { self.restoreKeyboardNow() }
+                ReasonLog.note("live-cursor: clear sendFailed=1")
+                self.resolveClearWait(false)
+                return
+            }
+            self.clearTimeoutTask?.cancel()
+            self.clearTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: timeout)
+                guard !Task.isCancelled, let self, self.takeID == takeID else { return }
+                let actions = self.state.handle(.clearTimeout)
+                self.metrics.phase = self.state.phase
+                if actions.contains(.restoreSource) { self.restoreKeyboardNow() }
+                ReasonLog.note("live-cursor: clear timeout=1")
+                self.metrics.clearConfirmed = false
+                self.resolveClearWait(false)
+            }
+        }
+        finishTakeSession(takeID)
+        return confirmed
+    }
+
+    private func resolveClearWait(_ confirmed: Bool) {
+        clearTimeoutTask?.cancel()
+        clearTimeoutTask = nil
+        if let cont = clearContinuation {
+            clearContinuation = nil
+            cont.resume(returning: confirmed)
+        }
+    }
+
+    private func restoreKeyboardNow() {
+        let start = hooks.uptime()
+        if sourceSelected || hooks.currentSourceID() == InputMethodWire.sourceID {
+            _ = hooks.restoreKeyboard(previousSource)
+            metrics.keyboardRestoredMs = (hooks.uptime() - start) * 1000.0
+        }
+        sourceSelected = false
+        hooks.clearRestoreSource()
+    }
+
+    private func finishTakeSession(_ activeTake: String) {
+        cleanupTakeTimers()
+        _ = transmit(.init(.end, take: activeTake))
+        if sourceSelected || hooks.currentSourceID() == InputMethodWire.sourceID {
+            restoreKeyboardNow()
+        }
+        let savedPrev = previousSource
+        takeID = nil
+        targetBundle = nil
+        beginSent = false
+        attachDeadline = 0
+        syncTapState()
+        schedulePostTakeWatchdog(preferredSource: savedPrev)
+    }
+
+    /// Layer 2 restore: 1 s after a take ends, verify our input source is not left selected.
+    private func schedulePostTakeWatchdog(preferredSource: String?) {
+        watchdogTask?.cancel()
+        let delay = hooks.watchdogDelay
+        watchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.takeID == nil else { return }
+            if self.hooks.currentSourceID() == InputMethodWire.sourceID {
+                _ = self.hooks.restoreKeyboard(preferredSource)
+                ReasonLog.note("post-take watchdog restored keyboard")
+            }
+        }
+    }
+
+    private func cleanupTakeTimers() {
+        guardTask?.cancel()
+        attachTask?.cancel()
+        attachTask = nil
+        ackTask?.cancel()
+        ackTask = nil
+        clearTimeoutTask?.cancel()
+        clearTimeoutTask = nil
+    }
+
+    // MARK: Unix socket server
+
     func start() {
         guard listener < 0 else { return }
-        restoreLeftover()
         let fm = FileManager.default
         try? fm.createDirectory(at: InputMethodWire.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        chmod(InputMethodWire.folder.path, 0o700)
         unlink(InputMethodWire.socketPath)
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0, var addr = InputMethodWire.address(InputMethodWire.socketPath) else { return }
-        let bound = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } } == 0
-        guard bound, listen(fd, 2) == 0 else { close(fd); ReasonLog.note("input method channel could not open"); return }
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0, var addr = InputMethodWire.address(InputMethodWire.socketPath) else {
+            if fd >= 0 { close(fd) }
+            return
+        }
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        } == 0
+        guard bound, Darwin.listen(fd, 2) == 0 else {
+            close(fd)
+            ReasonLog.note("input method channel could not open")
+            return
+        }
         chmod(InputMethodWire.socketPath, 0o600)
         listener = fd
-        transmit = { [weak self] message in
-            guard let self, self.peer >= 0 else { return false }
-            return InputMethodWire.send(message, on: self.peer)
-        }
         let requirement = InputMethodWire.requirement(ofBundle: InputMethodInstall.embedded)
         let thread = Thread { [weak self] in
             while true {
-                let client = accept(fd, nil, nil)
+                let client = Darwin.accept(fd, nil, nil)
                 if client < 0 { continue }
-                guard let requirement, let code = InputMethodWire.peerCode(client),
+                guard let requirement,
+                      let code = InputMethodWire.peerCode(client),
                       InputMethodWire.satisfies(code, requirement) else {
                     close(client)
-                    DispatchQueue.main.async { ReasonLog.note("input method channel refused a peer that is not pFlow Dictation") }
+                    DispatchQueue.main.async { ReasonLog.note("input method channel refused unverified peer") }
                     continue
                 }
                 var on: Int32 = 1
                 setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
                 DispatchQueue.main.async { self?.adopt(client) }
-                // Each connection reads on its own thread, so the next one is always answered (or refused).
                 Thread.detachNewThread { self?.readLoop(client) }
             }
         }
         thread.start()
     }
 
+    private nonisolated func sendOnLiveFD(_ message: InputMethodWire.Message) -> Bool {
+        sendLock.withLock {
+            guard livePeerFD >= 0 else { return false }
+            return InputMethodWire.send(message, on: livePeerFD)
+        }
+    }
+
+    private func transmit(_ message: InputMethodWire.Message) -> Bool {
+        if let sendOverride { return sendOverride(message) }
+        return sendOnLiveFD(message)
+    }
+
     private func adopt(_ fd: Int32) {
-        if peer >= 0, peer != fd { close(peer) }
+        let oldFD: Int32 = sendLock.withLock {
+            let old = livePeerFD
+            livePeerFD = fd
+            return old
+        }
+        if oldFD >= 0, oldFD != fd { close(oldFD) }
         peer = fd
         connected = true
+        syncTapState()
         ReasonLog.note("input method connected")
-        sendBegin()
+        sendBeginIfConnected()
     }
 
     nonisolated private func readLoop(_ fd: Int32) {
@@ -702,13 +1008,33 @@ final class InputMethodLink {
             if n <= 0 { break }
             pending.append(chunk, count: n)
             guard let messages = InputMethodWire.unframe(&pending) else { break }
-            for message in messages { DispatchQueue.main.async { [weak self] in self?.receive(message) } }
+            for message in messages {
+                if message.kind == .cleared {
+                    let outcome: TapClearOutcome = (message.ok == true)
+                        ? .cleared
+                        : .appKept(markedLength: message.markedLength ?? 0)
+                    signalTapClearIfWaiting(takeID: message.take, outcome: outcome)
+                }
+                DispatchQueue.main.async { [weak self] in self?.receive(message) }
+            }
         }
+        signalTapClearIfWaiting(takeID: nil, outcome: .noAnswer)
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.peer == fd else { close(fd); return }
-            close(fd)
+            guard let self else { close(fd); return }
+            let closedCurrent: Bool = self.sendLock.withLock {
+                if self.livePeerFD == fd {
+                    self.livePeerFD = -1
+                    close(fd)
+                    return true
+                }
+                return false
+            }
+            if !closedCurrent {
+                close(fd)
+                return
+            }
             self.peer = -1
-            self.lost()
+            self.helperDisconnected()
             ReasonLog.note("input method disconnected")
         }
     }

@@ -1,92 +1,59 @@
 import AppKit
 import ApplicationServices
 
-/// The screen showing the frontmost app's focused window.
-///
-/// The recording HUD used to anchor to whichever screen held the mouse cursor,
-/// so on a multi-monitor setup it often appeared on a display the user was not
-/// looking at while they typed into an app on another one. Anchoring to the
-/// focused window's screen puts the widget where the dictation is actually
-/// going. PFlow already holds Accessibility permission for pasting, which is what
-/// these queries need.
 enum FocusedWindow {
-    static func screen() -> NSScreen? {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-
-        guard let window = element(axApp, kAXFocusedWindowAttribute)
-            ?? element(axApp, kAXMainWindowAttribute) else { return nil }
-
-        guard let position = point(window, kAXPositionAttribute),
-              let size = size(window, kAXSizeAttribute),
-              size.width > 0, size.height > 0,
-              let primaryHeight = primaryScreenHeight() else { return nil }
-
-        // AX reports a top-left origin with y growing downward from the primary
-        // display's top; NSScreen uses a bottom-left origin. Flip the window's
-        // center around the primary screen's height to compare it against frames.
-        let center = CGPoint(
-            x: position.x + size.width / 2,
-            y: primaryHeight - (position.y + size.height / 2)
-        )
-        return NSScreen.screens.first { $0.frame.contains(center) }
+    private static func attribute(_ name: String, on object: AXUIElement) -> CFTypeRef? {
+        var result: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(object, name as CFString, &result)
+        return status == .success ? result : nil
     }
-
-    /// The text caret (or selection) of the focused text field, in AppKit
-    /// screen coordinates, or nil when the app does not report one. Asks for
-    /// no more than a tenth of a second so a stuck app cannot stall the HUD.
+    private static func child(_ name: String, of parent: AXUIElement) -> AXUIElement? {
+        guard let object = attribute(name, on: parent), CFGetTypeID(object) == AXUIElementGetTypeID() else { return nil }
+        return (object as! AXUIElement)
+    }
+    private static func value<Value>(_ name: String, on object: AXUIElement,
+                                     type: AXValueType, zero: Value) -> Value? {
+        guard let raw = attribute(name, on: object), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        let boxed = raw as! AXValue
+        var decoded = zero
+        if AXValueGetType(boxed) != type { return nil }
+        return AXValueGetValue(boxed, type, &decoded) ? decoded : nil
+    }
+    private static var flipHeight: CGFloat? {
+        let primary = NSScreen.screens.first(where: { $0.frame.origin == CGPoint.zero })
+        return (primary ?? NSScreen.main)?.frame.height
+    }
+    // Accessibility's origin is the primary display's upper left; AppKit's is
+    // its lower left. Negative origins on secondary displays stay negative.
+    static func appKitRect(_ rect: CGRect, primaryHeight: CGFloat) -> CGRect {
+        CGRect(x: rect.minX, y: primaryHeight - rect.maxY, width: rect.width, height: rect.height)
+    }
+    static func screen() -> NSScreen? {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        let application = AXUIElementCreateApplication(front.processIdentifier)
+        let focused = child(kAXFocusedWindowAttribute, of: application) ?? child(kAXMainWindowAttribute, of: application)
+        guard let window = focused,
+              let origin = value(kAXPositionAttribute, on: window, type: .cgPoint, zero: CGPoint.zero),
+              let size = value(kAXSizeAttribute, on: window, type: .cgSize, zero: CGSize.zero),
+              size.width > 0 && size.height > 0, let height = flipHeight else { return nil }
+        let frame = appKitRect(CGRect(origin: origin, size: size), primaryHeight: height)
+        let middle = CGPoint(x: frame.midX, y: frame.midY)
+        return NSScreen.screens.first(where: { $0.frame.contains(middle) })
+    }
     static func caretRect() -> NSRect? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.1)
-        guard let field = element(system, kAXFocusedUIElementAttribute) else { return nil }
+        guard let field = child(kAXFocusedUIElementAttribute, of: system) else { return nil }
         AXUIElementSetMessagingTimeout(field, 0.1)
-        var range: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, &range) == .success,
-              let range, CFGetTypeID(range) == AXValueGetTypeID() else { return nil }
-        var bounds: CFTypeRef?
-        guard AXUIElementCopyParameterizedAttributeValue(field, kAXBoundsForRangeParameterizedAttribute as CFString,
-                                                         range, &bounds) == .success,
-              let bounds, CFGetTypeID(bounds) == AXValueGetTypeID() else { return nil }
-        var rect = CGRect.zero
-        guard AXValueGetValue(bounds as! AXValue, .cgRect, &rect),
-              rect.origin.x.isFinite, rect.origin.y.isFinite,
-              let primaryHeight = primaryScreenHeight() else { return nil }
-        return NSRect(x: rect.minX, y: primaryHeight - rect.maxY, width: rect.width, height: rect.height)
-    }
-
-    /// The primary display (the one with the menu bar) sits at AppKit origin
-    /// (0, 0); its height is the flip reference for the global coordinate space.
-    private static func primaryScreenHeight() -> CGFloat? {
-        (NSScreen.screens.first { $0.frame.origin == .zero } ?? NSScreen.main)?.frame.height
-    }
-
-    private static func element(_ parent: AXUIElement, _ attribute: String) -> AXUIElement? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(parent, attribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
-    }
-
-    private static func point(_ element: AXUIElement, _ attribute: String) -> CGPoint? {
-        guard let axValue = axValue(element, attribute, expecting: .cgPoint) else { return nil }
-        var result = CGPoint.zero
-        guard AXValueGetValue(axValue, .cgPoint, &result) else { return nil }
-        return result
-    }
-
-    private static func size(_ element: AXUIElement, _ attribute: String) -> CGSize? {
-        guard let axValue = axValue(element, attribute, expecting: .cgSize) else { return nil }
-        var result = CGSize.zero
-        guard AXValueGetValue(axValue, .cgSize, &result) else { return nil }
-        return result
-    }
-
-    private static func axValue(_ element: AXUIElement, _ attribute: String, expecting: AXValueType) -> AXValue? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
-        let axValue = value as! AXValue
-        guard AXValueGetType(axValue) == expecting else { return nil }
-        return axValue
+        guard let selected = attribute(kAXSelectedTextRangeAttribute, on: field),
+              CFGetTypeID(selected) == AXValueGetTypeID() else { return nil }
+        var raw: CFTypeRef?
+        let status = AXUIElementCopyParameterizedAttributeValue(field, kAXBoundsForRangeParameterizedAttribute as CFString,
+                                                                selected, &raw)
+        guard status == .success, let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        var bounds = CGRect.zero
+        if !AXValueGetValue(raw as! AXValue, .cgRect, &bounds) { return nil }
+        guard bounds.origin.x.isFinite && bounds.origin.y.isFinite, let height = flipHeight else { return nil }
+        return appKitRect(bounds, primaryHeight: height)
     }
 }

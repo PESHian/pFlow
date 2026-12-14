@@ -40,8 +40,9 @@ internal static class HotkeyChecks
                 Check(choice.Name + " replayed key repeat passes through", Event(choice.VirtualKey, true, 4030) == default);
                 Check(choice.Name + " replayed key up passes through", Event(choice.VirtualKey, false, 4050) == default && router.CanRebind);
                 Event(choice.VirtualKey, true, 5000);
-                Check(choice.Name + " Escape cancels without replay", Event(0x1B, true, 5010) == new KeyRoute(TriggerAction.Cancel));
-                Check(choice.Name + " cancel ignores repeat until real up", Event(choice.VirtualKey, true, 5020) == new KeyRoute(Consume: true) && Event(choice.VirtualKey, false, 5100) == new KeyRoute(Consume: true));
+                Check(choice.Name + " Escape does not cancel dictation", Event(0x1B, true, 5010) == default && Event(choice.VirtualKey, false, 5100) == new KeyRoute(TriggerAction.Stop, true));
+                Event(choice.VirtualKey, true, 5200); router.Reset();
+                Check(choice.Name + " cancel ignores repeat until real up", Event(choice.VirtualKey, true, 5220) == new KeyRoute(Consume: true) && Event(choice.VirtualKey, false, 5300) == new KeyRoute(Consume: true));
                 Event(choice.VirtualKey, true, 6000); router.Reset();
                 Check(choice.Name + " failed capture still preserves later shortcut", Event(0x43, true, 6010).Replay == choice && Event(choice.VirtualKey, false, 6100) == default);
                 Check(choice.Name + " preheld Shift bypasses dictation", router.Process(choice.VirtualKey, true, false, 7000, key => key == 0xA0) == default);

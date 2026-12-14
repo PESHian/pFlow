@@ -41,6 +41,35 @@ class UpdateFeedTests(unittest.TestCase):
         self.assertEqual(self.previous,original)
         self.assertTrue(feed['targets']['mac-arm64']['url'].endswith('-testing.dmg'))
 
+    def test_year_first_mac_release_is_newer_and_keeps_windows(self):
+        for installed in ['0.3.25', '0.3.26', '0.2147483647.2147483647']:
+            with self.subTest(installed=installed):
+                self.previous['targets']['mac-arm64']['version'] = installed
+                self.mac.update(asset('pFlow-Mac-2026.3.28-testing.dmg'))
+                self.receipt.update(version='2026.3.28', file=self.mac['name'])
+                feed, found = self.merge()
+                self.assertEqual(found, 1)
+                self.assertEqual(feed['targets']['mac-arm64']['version'], '2026.3.28')
+                self.assertTrue(feed['targets']['mac-arm64']['url'].endswith('pFlow-Mac-2026.3.28-testing.dmg'))
+                for arch in ['x64', 'x86', 'arm64']:
+                    self.assertEqual(feed['targets']['windows-'+arch], self.previous['targets']['windows-'+arch])
+                self.assertGreater(publisher.version('2026.3.28'), publisher.version(installed))
+
+    def test_year_first_windows_release_is_newer_than_0_1_45_and_0_1_46(self):
+        for installed in ['0.1.45', '0.1.46']:
+            with self.subTest(installed=installed):
+                prev = copy.deepcopy(self.previous)
+                for arch in ['x64', 'x86', 'arm64']:
+                    prev['targets']['windows-' + arch]['version'] = installed
+                rel = dict(draft=False, tag_name='fixture', assets=[asset(f'pFlow-Windows-{arch}-2026.1.47-update.zip') for arch in ['x64', 'x86', 'arm64']])
+                feed, found = publisher.merge(rel, prev)
+                self.assertEqual(found, 3)
+                for arch in ['x64', 'x86', 'arm64']:
+                    self.assertEqual(feed['targets']['windows-' + arch]['version'], '2026.1.47')
+                self.assertGreater(publisher.version('2026.1.47'), publisher.version(installed))
+                downgrade = dict(draft=False, tag_name='fixture', assets=[asset('pFlow-Windows-x64-0.1.46-update.zip')])
+                self.assertEqual(publisher.merge(downgrade, feed), (feed, 0))
+
     def test_no_receipt_or_changed_receipt_blocks_mac(self):
         with self.assertRaises(ValueError): publisher.merge(self.release,self.previous)
         for key,value in [('sha256','b'*64),('bytes',124),('teamID','OTHERTEAM1'),('gatekeeper',False),('appStapled',False),('dmgStapled',False),('version','0.3.7'),('sourceCommit','')]:

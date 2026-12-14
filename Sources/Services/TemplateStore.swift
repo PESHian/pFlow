@@ -144,6 +144,12 @@ struct DictationTemplate: Codable, Equatable, Identifiable {
     /// Holds the words when no section of the template keeps them and some could not be sorted.
     static let fullDictationHeading = "Full dictation"
 
+    /// True when at least one section asks Apple Intelligence to sort or summarize speech.
+    /// Templates made only of full-dictation and About-You/date sections run without AI.
+    var needsAI: Bool {
+        sections.contains { $0.includeFullDictation != true && $0.filled == nil }
+    }
+
     /// Titles/order/formatting come from the user's template, never the model.
     func render(_ bodies: [String], source: String? = nil) -> String {
         renderStyled(bodies, source: source).string

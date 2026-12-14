@@ -15,11 +15,7 @@ internal sealed class Capsule : Window
     internal bool Animating => rendering;
     Native.PointerPoint dragStart;
     Native.WindowBounds dragBounds;
-    bool dragReady, dragging, canToggle = true;
-    public event Action? OpenSettings;
-    public event Action? Cancel;
-    public event Action? ToggleRecording;
-    public event Action? OpenHistory;
+    bool dragReady, dragging;
     public Func<double>? AudioLevel;
     public IntPtr Handle => new WindowInteropHelper(this).Handle;
     /// The Mac's capsule (W1, RecordingHUDView.capsuleSize): 70 x 22 DIP, fully round, its 1 px outline inside that.
@@ -40,31 +36,33 @@ internal sealed class Capsule : Window
         var template = new ControlTemplate(typeof(Button));
         var surface = new FrameworkElementFactory(typeof(Border)); surface.SetValue(Border.BackgroundProperty, Brushes.Transparent); surface.SetValue(Border.PaddingProperty, new Thickness(WavePadding.Left, WavePadding.Top, WavePadding.Right, WavePadding.Bottom));
         surface.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter))); template.VisualTree = surface;
-        record = new Button { Content = wave, Focusable = false, IsTabStop = false, Template = template, Cursor = Cursors.Hand, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
-        record.Click += (_, _) => { if (canToggle && !dragging) ToggleRecording?.Invoke(); };
+        record = new Button { Content = wave, Focusable = false, IsTabStop = false, Template = template, Cursor = Cursors.SizeAll, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
         record.PreviewMouseLeftButtonDown += (_, _) => {
             dragging = false;
             dragReady = Native.GetPhysicalCursorPos(out dragStart) && Native.GetWindowRect(Handle, out dragBounds);
         };
-        record.PreviewMouseMove += (_, e) => {
-            if (e.LeftButton != MouseButtonState.Pressed || !dragReady || !Native.GetPhysicalCursorPos(out var point)) return;
+        void FollowPointer()
+        {
+            if (!dragReady || !Native.GetPhysicalCursorPos(out var point)) return;
             int dx = point.X - dragStart.X, dy = point.Y - dragStart.Y; var dpi = VisualTreeHelper.GetDpi(this);
             if (!dragging && Math.Abs(dx) < SystemParameters.MinimumHorizontalDragDistance * dpi.DpiScaleX && Math.Abs(dy) < SystemParameters.MinimumVerticalDragDistance * dpi.DpiScaleY) return;
             dragging = true;
             // Move in physical pixels without activating the overlay or changing its size/z-order.
             Native.SetWindowPos(Handle, IntPtr.Zero, dragBounds.Left + dx, dragBounds.Top + dy, 0, 0, 0x15);
-            e.Handled = true;
+        }
+        record.PreviewMouseMove += (_, e) => {
+            if (e.LeftButton != MouseButtonState.Pressed || !dragReady) return;
+            FollowPointer();
+            if (dragging) e.Handled = true;
         };
         record.PreviewMouseLeftButtonUp += (_, _) => {
+            // Windows can coalesce the last move with the button release.
+            FollowPointer();
             dragReady = false;
             if (dragging) Place(true);
         };
         record.LostMouseCapture += (_, _) => { if (dragReady && dragging) Place(true); dragReady = false; };
         shell.Child = record; Content = shell;
-        var menu = new ContextMenu(); var settings = new MenuItem { Header = "Settings" }; settings.Click += (_, _) => OpenSettings?.Invoke(); menu.Items.Add(settings);
-        var history = new MenuItem { Header = "History" }; history.Click += (_, _) => OpenHistory?.Invoke(); menu.Items.Add(history);
-        var center = new MenuItem { Header = "Center at bottom" }; center.Click += (_, _) => ResetPosition(); menu.Items.Add(center);
-        var cancel = new MenuItem { Header = "Cancel recording" }; cancel.Click += (_, _) => Cancel?.Invoke(); menu.Items.Add(cancel); ContextMenu = menu;
         SourceInitialized += (_, _) => {
             Native.SetWindowLongPtr(Handle, -20, (IntPtr)(Native.GetWindowLongPtr(Handle, -20).ToInt64() | 0x08000000 | 0x80));
             HwndSource.FromHwnd(Handle)?.AddHook((IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled) => { if (msg is 0x21 or 0x24B) { handled = true; return (IntPtr)3; } if ((msg == 0x2E0 || msg == 0x7E) && !dragReady && IsVisible) Dispatcher.BeginInvoke(new Action(() => Place())); return IntPtr.Zero; });
@@ -128,7 +126,7 @@ internal sealed class Capsule : Window
             return key?.GetValue("EnableTransparency") is not int on || on != 0;
         } catch (Exception error) when (error is System.Security.SecurityException or IOException or UnauthorizedAccessException) { return true; }
     }
-    internal void Reveal() { Refill(); Show(); Place(); Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Place())); SyncAnimation(); }
+    void Reveal() { Refill(); Show(); Place(); Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Place())); SyncAnimation(); }
     void HideControl() { Hide(); SyncAnimation(); }
     public void Set(Phase phase, string? detail = null)
     {
@@ -140,10 +138,9 @@ internal sealed class Capsule : Window
         // The Mac's sweep has no shadow; both waveform styles do.
         wave.Effect = wave.Processing ? null : wave.Shadow;
         wave.InvalidateVisual();
-        canToggle = !wave.Processing;
         System.Windows.Automation.AutomationProperties.SetName(this, "pFlow " + phase);
         System.Windows.Automation.AutomationProperties.SetHelpText(this, detail ?? phase.ToString());
-        System.Windows.Automation.AutomationProperties.SetName(record, wave.Processing ? "Processing" : wave.Active ? "Stop recording" : "Start recording");
+        System.Windows.Automation.AutomationProperties.SetName(record, wave.Processing ? "Processing" : "Recording");
         if (wave.Active || wave.Processing) Reveal(); else HideControl();
     }
     protected override void OnClosed(EventArgs e) { CompositionTarget.Rendering -= Frame; rendering = false; base.OnClosed(e); }

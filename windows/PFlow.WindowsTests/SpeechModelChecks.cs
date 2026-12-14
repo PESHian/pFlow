@@ -71,7 +71,7 @@ internal static partial class Program
                     string tag = $"{theme} {width:F0}: ";
                     var texts = Descendants<TextBlock>(settings).Select(t => t.Text).ToList();
                     Check(tag + "Troubleshooting has one switch, \"Troubleshooting log\", off, with its note, and no \"Save log…\" until it is on (W5)",
-                        texts.Contains("TROUBLESHOOTING") && texts.Contains(TroubleshootingSave.Note(false))
+                        texts.Contains("TROUBLESHOOTING") && texts.Contains(TroubleshootingSave.Note)
                         && Descendants<CheckBox>(settings).Count(c => c.Content as string == TroubleshootingSave.Title && c.IsChecked == false) == 1
                         && !Descendants<Button>(settings).Any(b => b.Content as string == TroubleshootingSave.ButtonLabel && b.IsVisible) && !texts.Contains("Save a diagnostic report"));
                     Check(tag + "Settings says \"Speech model: Whisper small (included)\" and shows nothing to choose or download for speech",
@@ -92,7 +92,7 @@ internal static partial class Program
                         page.ScrollToVerticalOffset(page.VerticalOffset + section.TranslatePoint(new Point(0, 0), page).Y - 12); settings.UpdateLayout(); Drain();
                         Shoot(settings, Path.Combine(shots, $"troubleshooting-on-{theme}-{width:F0}.png"), theme == "light");
                         Check(tag + "with the log on, \"Save log…\" shows under its own heading", Descendants<Button>(settings).Any(b => b.Content as string == TroubleshootingSave.ButtonLabel && b.IsVisible)
-                            && Descendants<TextBlock>(settings).Any(t => t.Text == TroubleshootingSave.Note(true) && t.IsVisible));
+                            && Descendants<TextBlock>(settings).Any(t => t.Text == TroubleshootingSave.Note && t.IsVisible));
                         log.IsChecked = false; settings.UpdateLayout(); Drain();
                     }
                 } finally { settings.Close(); }

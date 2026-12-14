@@ -114,25 +114,24 @@ struct RecordingHUDView: View {
     /// tooltip and VoiceOver label. Nil while pFlow listens or works.
     static func afterTake(_ phase: HUDPhase) -> (words: String, icon: String)? {
         switch phase {
-        case .listening, .confirmCancel, .confirmStop, .transcribing, .cleaning, .restarting: return nil
+        case .listening, .transcribing, .cleaning, .restarting: return nil
         case .templateOn: return ("Template on", "checkmark.circle")
-        case .pasteUnconfirmed: return ("Check your text", "info.circle")
+        case .templateNotice: return ("Plain dictation used", "info.circle")
         case .copied: return ("On the clipboard", "doc.on.clipboard")
-        case .savedToHistory, .typingStopped: return ("Not put in", "exclamationmark.circle")
+        case .savedToHistory: return ("Not put in", "exclamationmark.circle")
         case .failed: return ("Dictation stopped", "exclamationmark.triangle")
-        case .liveTextKept, .liveTextKeptTyped: return ("Stopped early", "clock.arrow.circlepath")
+        case .liveTextKept: return ("Stopped early", "clock.arrow.circlepath")
         case .passwordField: return ("Password field", "lock")
-        case .typedTextLeft: return ("Cancelled", "info.circle")
         }
     }
 
     /// The card's header after the take: its icon and its words, never an icon alone.
     static func afterTakeHeader(_ phase: HUDPhase) -> some View {
-        HStack(alignment: .center, spacing: Theme.s2) {
+        HStack(alignment: .center, spacing: Theme.rowGap) {
             if let shown = afterTake(phase) {
                 Image(systemName: shown.icon)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(phase == .failed || phase == .typingStopped || phase == .savedToHistory
+                    .foregroundStyle(phase == .failed || phase == .savedToHistory
                                      ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                 Text(shown.words)
                     .font(.system(size: 13, weight: .semibold))
@@ -158,12 +157,11 @@ struct RecordingHUDView: View {
     static let shadowInsets = EdgeInsets()
 
     private var isRecordingPhase: Bool {
-        model.phase == .listening || model.phase == .confirmCancel
+        model.phase.recordsSpeech
     }
 
-    // Working states with no waveform, so a spinner shows they're still running.
     private var isProcessingPhase: Bool {
-        model.phase == .transcribing || model.phase == .cleaning || model.phase == .confirmStop
+        model.phase.processesSpeech
     }
 
     private var title: String {
@@ -184,23 +182,16 @@ struct RecordingHUDView: View {
         let history = historySaved ? "saved in History" : "kept until pFlow quits"
         switch phase {
         case .listening: return "Listening"
-        case .confirmCancel: return "Press esc again to cancel"
-        case .confirmStop: return "Press esc again to stop waiting"
         case .transcribing: return "Transcribing…"
         case .cleaning: return "Cleaning up…"
         case .failed: return "Dictation could not finish."
-        case .pasteUnconfirmed: return "Paste could not be verified. Check your text before pasting again."
         case .copied: return "Text copied. Press Command V to paste."
         case .savedToHistory: return "Text \(history). Clipboard unchanged."
         case .restarting: return "Restarting pFlow"
         case .liveTextKept: return "pFlow stopped listening early. The words so far are \(history)."
-        case .liveTextKeptTyped:
-            return "pFlow stopped listening early. The words already typed stay in your app, and the words so far are \(history)."
         case .passwordField: return "Dictation is off in password fields."
-        case .typingStopped:
-            return "Typing stopped, so the finished text was not put in. Copy it here; it is also \(historySaved ? "in History" : "kept until pFlow quits")."
-        case .typedTextLeft: return "Cancelled. Words pFlow already typed are still in the app."
         case .templateOn: return "Template on for your next dictations"
+        case .templateNotice: return TemplateAvailability.didNotRunNotice
         }
     }
 }
@@ -235,7 +226,7 @@ private struct LivePreviewCard<Status: View>: View {
 
     @ViewBuilder private var content: some View {
         if messageOnly, let reason = model.reason {
-            HStack(alignment: .center, spacing: Theme.s2) {
+            HStack(alignment: .center, spacing: Theme.rowGap) {
                 status()
                 Text(reason)
                     .font(.system(size: 12))
@@ -245,8 +236,8 @@ private struct LivePreviewCard<Status: View>: View {
                 HUDButton(systemName: "xmark", tint: .secondary) { model.onClose?() }
                     .accessibilityLabel("Close")
             }
-            .padding(.horizontal, Theme.s4)
-            .padding(.vertical, Theme.s3)
+            .padding(.horizontal, Theme.cardInset)
+            .padding(.vertical, Theme.rowInset)
         } else {
             fullCard
         }
@@ -257,13 +248,13 @@ private struct LivePreviewCard<Status: View>: View {
         .frame(width: model.previewMaxWidth)
         .contentShape(Rectangle())
         .background {
-            let shape = RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Theme.windowCorner, style: .continuous)
             if reduceTransparency {
                 shape.fill(Color(nsColor: .windowBackgroundColor))
             } else {
                 shape.fill(.regularMaterial)
             }
-            shape.strokeBorder(contrast == .increased ? Theme.switchOffStrong : Theme.hairlineStrong,
+            shape.strokeBorder(contrast == .increased ? Theme.switchTrackContrast : Theme.controlOutline,
                                lineWidth: contrast == .increased ? 1 : 0.75)
         }
         .environment(\.colorScheme, model.colorScheme ?? systemScheme)
@@ -276,43 +267,43 @@ private struct LivePreviewCard<Status: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             header
                 .frame(height: headerHeight)
-                .padding(.horizontal, Theme.s4)
-                .padding(.top, Theme.s3)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
-                .padding(.horizontal, Theme.s4)
-                .padding(.vertical, Theme.s2)
+                .padding(.horizontal, Theme.cardInset)
+                .padding(.top, Theme.rowInset)
+            Rectangle().fill(Theme.cardOutline).frame(height: 1)
+                .padding(.horizontal, Theme.cardInset)
+                .padding(.vertical, Theme.rowGap)
             if let reason = model.reason {
                 Text(reason)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Theme.s4)
-                    .padding(.bottom, Theme.s2)
+                    .padding(.horizontal, Theme.cardInset)
+                    .padding(.bottom, Theme.rowGap)
                     .accessibilityIdentifier("reason")
             }
             if model.needsAccessibility {
                 accessibilityRow
-                    .padding(.horizontal, Theme.s4)
-                    .padding(.bottom, Theme.s2)
+                    .padding(.horizontal, Theme.cardInset)
+                    .padding(.bottom, Theme.rowGap)
             }
             if model.copyOffer != nil {
                 wholeText
-                    .padding(.horizontal, Theme.s4)
-                    .padding(.bottom, Theme.s3)
+                    .padding(.horizontal, Theme.cardInset)
+                    .padding(.bottom, Theme.rowInset)
                 copyRow
-                    .padding(.horizontal, Theme.s4)
-                    .padding(.bottom, Theme.s3)
+                    .padding(.horizontal, Theme.cardInset)
+                    .padding(.bottom, Theme.rowInset)
             } else {
                 transcript
-                    .padding(.horizontal, Theme.s4)
-                    .padding(.bottom, Theme.s3)
+                    .padding(.horizontal, Theme.cardInset)
+                    .padding(.bottom, Theme.rowInset)
             }
         }
     }
 
     private var header: some View {
-        HStack(alignment: .center, spacing: Theme.s2) {
+        HStack(alignment: .center, spacing: Theme.rowGap) {
             if isRecordingPhase {
                 RecordingDot(pulsing: model.phase == .listening && !reduceMotion)
                 Text(caption)
@@ -320,7 +311,7 @@ private struct LivePreviewCard<Status: View>: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .help(model.liveNote == nil ? title : "pFlow still finishes your words when you stop.")
-                Spacer(minLength: Theme.s2)
+                Spacer(minLength: Theme.rowGap)
                 RecordingWaveform(levels: Array(model.levels.suffix(25)),
                                   style: model.waveformStyle, compact: true, palette: model.palette)
             } else if RecordingHUDView.afterTake(model.phase) != nil {
@@ -338,12 +329,12 @@ private struct LivePreviewCard<Status: View>: View {
     /// clipboard once, on press; close dismisses the card. The panel never
     /// takes focus, so the app the person was in keeps it.
     private var copyRow: some View {
-        HStack(spacing: Theme.s2) {
+        HStack(spacing: Theme.rowGap) {
             Text(model.reason == nil ? title : RecordingHUDView.kept(historySaved: model.historySaved))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Theme.s2)
+            Spacer(minLength: Theme.rowGap)
             Button(model.copied ? "Copied" : "Copy") { model.onCopy?() }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
@@ -357,13 +348,13 @@ private struct LivePreviewCard<Status: View>: View {
     /// This build is not trusted for Accessibility: say so where the person
     /// is looking, with the one-press Grant right there.
     private var accessibilityRow: some View {
-        HStack(spacing: Theme.s2) {
+        HStack(spacing: Theme.rowGap) {
             Image(systemName: "accessibility")
                 .foregroundStyle(Theme.accent)
             Text("pFlow needs Accessibility to type. Press Grant, then turn on “\(PermissionsManager.listedName)”.")
                 .font(.system(size: 11))
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Theme.s2)
+            Spacer(minLength: Theme.rowGap)
             Button("Grant") { model.onGrantAccessibility?() }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
@@ -378,18 +369,17 @@ private struct LivePreviewCard<Status: View>: View {
     /// is as tall as the text up to about ten lines; longer text scrolls.
     private var wholeText: some View {
         SelectableText(text: model.partial, size: textSize, scheme: model.colorScheme ?? systemScheme)
-            .frame(height: RecordingHUDView.wholeTextHeight(model.partial, width: model.previewMaxWidth - 2 * Theme.s4, size: textSize))
+            .frame(height: RecordingHUDView.wholeTextHeight(model.partial, width: model.previewMaxWidth - 2 * Theme.cardInset, size: textSize))
             .accessibilityLabel("Finished text")
             .accessibilityValue(model.partial)
     }
 
     private var caption: String {
-        if model.phase == .confirmCancel { return title }
-        return model.liveNote ?? "Listening"
+        model.liveNote ?? "Listening"
     }
 
     private var isProcessingPhase: Bool {
-        model.phase == .transcribing || model.phase == .cleaning || model.phase == .confirmStop
+        model.phase.processesSpeech
     }
 
     // A fixed box of whole lines, filled from the bottom: the newest words stay
@@ -517,7 +507,7 @@ private struct RecordingDot: View {
 
     var body: some View {
         Circle()
-            .fill(Theme.recording)
+            .fill(Theme.captureTint)
             .frame(width: 8, height: 8)
             .opacity(dim ? 0.35 : 1)
             .onAppear { if pulsing { dim = true } }
@@ -530,28 +520,41 @@ private struct RecordingDot: View {
 private struct HUDButton: View {
     let systemName: String
     var tint: Color = .secondary
-    var prominent: Bool = false
+    var prominent = false
     let action: () -> Void
 
-    @State private var hovering = false
+    var body: some View {
+        Button(action: action, label: { Image(systemName: systemName) })
+            .buttonStyle(HUDCircleStyle(tint: tint, prominent: prominent))
+    }
+}
+
+private struct HUDCircleStyle: ButtonStyle {
+    var tint: Color
+    var prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HUDCircleFace(label: configuration.label, tint: tint, prominent: prominent)
+    }
+}
+
+private struct HUDCircleFace<Label: View>: View {
+    var label: Label
+    var tint: Color
+    var prominent: Bool
+    @State private var isHovered = false
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(prominent ? Color.white : tint)
-                .frame(width: 24, height: 24)
-                .background {
-                    Circle().fill(
-                        prominent
-                            ? Theme.success.opacity(hovering ? 1.0 : 0.9)
-                            : Color.primary.opacity(hovering ? 0.14 : 0.08)
-                    )
-                }
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        let fill: Color = prominent
+            ? Theme.completionTint.opacity(isHovered ? 1 : 0.9)
+            : Color.primary.opacity(isHovered ? 0.14 : 0.08)
+        label.font(.system(size: 11, weight: .bold))
+            .foregroundStyle(prominent ? .white : tint)
+            .frame(width: 24, height: 24)
+            .background(fill, in: Circle())
+            .onHover { inside in
+                withAnimation(.easeOut(duration: 0.12)) { isHovered = inside }
+            }
     }
 }
 

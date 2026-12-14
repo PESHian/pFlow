@@ -1,8 +1,6 @@
 @preconcurrency import AVFoundation
 import os
 
-/// The mic's native tap format generally won't match the analyzer's required
-/// format, so each buffer is converted.
 final class BufferConverter {
     enum ConversionError: Error {
         case failedToCreateConverter
@@ -13,34 +11,36 @@ final class BufferConverter {
     private var converter: AVAudioConverter?
 
     func convertBuffer(_ buffer: AVAudioPCMBuffer, to format: AVAudioFormat) throws -> AVAudioPCMBuffer {
-        let inputFormat = buffer.format
-        guard inputFormat != format else { return buffer }
-
-        if converter == nil || converter?.outputFormat != format {
-            converter = AVAudioConverter(from: inputFormat, to: format)
-            converter?.primeMethod = .none
+        if buffer.format == format { return buffer }
+        let engine: AVAudioConverter
+        if let cached = converter, cached.inputFormat == buffer.format, cached.outputFormat == format {
+            engine = cached
+        } else {
+            guard let fresh = AVAudioConverter(from: buffer.format, to: format) else {
+                throw ConversionError.failedToCreateConverter
+            }
+            fresh.primeMethod = .none
+            converter = fresh
+            engine = fresh
         }
-        guard let converter else { throw ConversionError.failedToCreateConverter }
-
-        let ratio = converter.outputFormat.sampleRate / converter.inputFormat.sampleRate
-        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up))
-        guard let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else {
+        let frames = ceil(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate)
+        guard frames.isFinite, frames >= 0, frames <= Double(UInt32.max),
+              let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(1, frames))) else {
             throw ConversionError.failedToCreateBuffer
         }
-
-        var nsError: NSError?
-        let consumed = OSAllocatedUnfairLock(initialState: false)
-        let status = converter.convert(to: output, error: &nsError) { _, statusPtr in
-            let alreadyConsumed = consumed.withLock { flag -> Bool in
-                let previous = flag
-                flag = true
-                return previous
+        // AVAudioConverter may ask for input more than once during one call.
+        // Only the first request owns this buffer; later requests must wait.
+        let pending = OSAllocatedUnfairLock<AVAudioPCMBuffer?>(initialState: buffer)
+        var failure: NSError?
+        let outcome = engine.convert(to: converted, error: &failure) { _, state in
+            let next = pending.withLock { value -> AVAudioPCMBuffer? in
+                defer { value = nil }
+                return value
             }
-            statusPtr.pointee = alreadyConsumed ? .noDataNow : .haveData
-            return alreadyConsumed ? nil : buffer
+            state.pointee = next == nil ? .noDataNow : .haveData
+            return next
         }
-
-        guard status != .error else { throw ConversionError.conversionFailed(nsError) }
-        return output
+        if outcome == .error { throw ConversionError.conversionFailed(failure) }
+        return converted
     }
 }

@@ -2,8 +2,6 @@ import Foundation
 import Testing
 @testable import PFlow
 
-/// Settings → Troubleshooting log: nothing kept while off, every line from
-/// both programs while on, oldest first, and gone when turned off.
 @Suite(.serialized)
 struct TroubleshootingLogTests {
     private func scratch() -> URL {
@@ -13,41 +11,31 @@ struct TroubleshootingLogTests {
     @Test func offKeepsNothingAndOnKeepsTheLine() throws {
         let folder = scratch()
         defer { TroubleshootingLog.testing = nil; try? FileManager.default.removeItem(at: folder) }
-        TroubleshootingLog.testing = (false, folder)
+        let scratch = ScratchDefaults("log.switch")
+        scratch.defaults.set(false, forKey: TroubleshootingLog.defaultsKey)
+        TroubleshootingLog.testing = (AppStartupSettings(defaults: scratch.defaults).log, folder)
         ReasonLog.note("troubleshooting test: a line while the log is off")
-        TroubleshootingLog.testing = (true, folder)
+        scratch.defaults.set(true, forKey: TroubleshootingLog.defaultsKey)
+        TroubleshootingLog.testing = (AppStartupSettings(defaults: scratch.defaults).log, folder)
         ReasonLog.note("troubleshooting test: a line while the log is on")
         let lines = TroubleshootingLog.lines(in: folder)
         #expect(lines.contains { $0.hasSuffix("pFlow  troubleshooting test: a line while the log is on") })
         #expect(!lines.contains { $0.contains("a line while the log is off") })
     }
 
-    @Test func inputMethodUsesTheSameOffSwitch() {
-        let folder = scratch()
-        defer { TroubleshootingLog.testing = nil; try? FileManager.default.removeItem(at: folder) }
-        TroubleshootingLog.testing = (false, folder)
-        ReasonLines().notice("input method off fixture")
-        #expect(TroubleshootingLog.lines(in: folder).isEmpty)
-        TroubleshootingLog.testing = (true, folder)
-        ReasonLines().notice("input method on fixture")
-        #expect(TroubleshootingLog.lines(in: folder).count == 1)
-        #expect(TroubleshootingLog.lines(in: folder)[0].hasSuffix("pFlow Dictation  input method on fixture"))
-    }
-
-    @Test func bothProgramsLinesComeOutOldestFirst() {
+    @Test func linesComeOutOldestFirst() {
         let folder = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let start = Date(timeIntervalSince1970: 1_800_000_000)
-        TroubleshootingLog.append("input source switched for the take", by: .app, now: start, in: folder)
-        TroubleshootingLog.append("bound to a client activated for this take", by: .inputMethod, now: start + 0.2, in: folder)
+        TroubleshootingLog.append("spacing: read=none len=0 fact=Unknown decided=none", by: .app, now: start, in: folder)
         TroubleshootingLog.append("insertion result: pasted", by: .app, now: start + 1, in: folder)
         let lines = TroubleshootingLog.lines(in: folder)
-        #expect(lines.map { $0.dropFirst(25) } == ["pFlow  input source switched for the take",
-                                                   "pFlow Dictation  bound to a client activated for this take",
-                                                   "pFlow  insertion result: pasted"])
+        #expect(lines.map { $0.dropFirst(25) } == [
+            "pFlow  spacing: read=none len=0 fact=Unknown decided=none",
+            "pFlow  insertion result: pasted",
+        ])
     }
 
-    /// A full file becomes the one older file; both are still saved.
     @Test func aFullFileRollsOverAndBothAreKept() throws {
         let folder = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -65,7 +53,7 @@ struct TroubleshootingLogTests {
 
     @Test func turningItOffDeletesTheLog() {
         let folder = scratch()
-        TroubleshootingLog.append("insertion result: pasted", by: .inputMethod, in: folder)
+        TroubleshootingLog.append("insertion result: pasted", by: .app, in: folder)
         TroubleshootingLog.clear(in: folder)
         TroubleshootingLog.flush()
         #expect(!FileManager.default.fileExists(atPath: folder.path))
@@ -74,10 +62,10 @@ struct TroubleshootingLogTests {
 
     @Test func theSavedFileSaysWhatItIs() {
         let text = TroubleshootingLog.report(lines: ["2027-01-15 08:00:00.000  pFlow  insertion result: pasted"],
-                                             version: "0.3.19 (48)", system: "27.0.0", saved: Date(timeIntervalSince1970: 1_800_000_000))
-        #expect(text.hasPrefix("pFlow troubleshooting log\npFlow 0.3.19 (48) · macOS 27.0.0 · saved "))
+                                             version: "2026.3.28 (72)", system: "27.0.0", saved: Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(text.hasPrefix("pFlow troubleshooting log\npFlow 2026.3.28 (72) · macOS 27.0.0 · saved "))
         #expect(text.contains("never your words"))
         #expect(text.hasSuffix("pFlow  insertion result: pasted\n"))
-        #expect(TroubleshootingLog.report(lines: [], version: "0.3.19 (48)", system: "27.0.0").hasSuffix("(no lines yet)\n"))
+        #expect(TroubleshootingLog.report(lines: [], version: "2026.3.28 (72)", system: "27.0.0").hasSuffix("(no lines yet)\n"))
     }
 }

@@ -43,6 +43,7 @@ internal static partial class Program
     static async Task<TakeReport> FeedTake(string name, string audio, string mode, bool continuous, Whisper whisper, StateStore store, LivePreview preview,
         Capsule capsule, Func<TakeReport, LiveRecognizer?, Task>? during = null, Action? eachBlock = null, Action<string, string>? typed = null, TimeSpan? windowLimit = null, bool showCard = true)
     {
+        RequirePrivateClipboard();
         var report = new TakeReport { Name = name, Mode = LiveTextModes.Resolve(mode) };
         var trigger = new PFlow.Core.Trigger();
         var start = continuous ? Enumerable.Repeat(0, 1).Select(_ => { trigger.Press(0); trigger.Release(90); var action = trigger.Press(220); trigger.Release(300); return action; }).Single() : trigger.Press(0);
@@ -64,7 +65,7 @@ internal static partial class Program
                     typed?.Invoke(reconciler.Text, update.Committed);
                 }),
                 () => preview.Dispatcher.InvokeAsync(() => { report.FailedAtMs = clock.Elapsed.TotalMilliseconds; preview.SetNote("Live words stopped"); }),
-                onTooSlow: () => preview.Dispatcher.InvokeAsync(() => { report.TooSlowAtMs = clock.Elapsed.TotalMilliseconds; preview.SetNote(LiveTake.TooSlowNote); }), windowLimit: windowLimit, vocabulary: store.Preferences.DictionaryTerms, liveEnabled: LiveTextModes.ShowsPreview(report.Mode));
+                windowLimit: windowLimit, vocabulary: store.Preferences.DictionaryTerms, liveEnabled: LiveTextModes.ShowsPreview(report.Mode));
             live = recognizer; reconciler.Begin(recognizer.SessionName); preview.Begin();
         }
         capsule.Set(continuous ? PFlow.Core.Phase.Continuous : PFlow.Core.Phase.Recording);
@@ -131,8 +132,8 @@ internal static partial class Program
             var pipeline = new DictationPipeline(store, whisper, new LocalTextModel(directory, PackageAssets));
             var reports = new List<TakeReport>();
             foreach (var (name, audio, mode, continuous, tail) in new[] {
-                ("hold", "latency-long.wav", LiveTextModes.TypeInApp, false, "to its owner"),
-                ("continuous", "latency-extended.wav", LiveTextModes.TypeInApp, true, "went home"),
+                ("hold", "latency-long.wav", LiveTextModes.Show, false, "to its owner"),
+                ("continuous", "latency-extended.wav", LiveTextModes.Show, true, "went home"),
                 ("off", "latency-extended.wav", LiveTextModes.Off, true, "went home") }) {
                 var report = await FeedTake(name, audio, mode, continuous, whisper, store, preview, capsule);
                 capsule.Set(PFlow.Core.Phase.Processing);
@@ -180,27 +181,47 @@ internal static partial class Program
         foreach (string theme in new[] { "light", "dark" })
         foreach (double width in new[] { 900.0, 420.0 }) {
             store.Preferences.Theme = theme;
-            var window = new SettingsWindow(store, new Whisper(directory), new LocalTextModel(directory), keyboard, () => { }, () => false) { ShowActivated = false, Width = width };
+            string assets = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "pFlow");
+            // Only presence is used by this UI fixture. Never run the simulated model.
+            string fixture = Path.Combine(directory, LocalTextModel.Current.FileName);
+            if (width == 900) File.WriteAllText(fixture, "fixture"); else File.Delete(fixture);
+            bool previous = store.Preferences.UseLocalAI;
+            var model = new LocalTextModel(directory, assets);
+            var listener = new Whisper(directory, assets);
+            var window = new SettingsWindow(store, listener, model, keyboard, () => { }, () => false) { ShowActivated = false, Width = width };
             try {
                 window.Show(); await Task.Delay(150); window.UpdateLayout();
-                var tiles = Descendants<System.Windows.Controls.RadioButton>(window).Where(x => x.GroupName == "LiveText").ToList();
-                Check("Live text offers the two choices as visible tiles, no drop-down", tiles.Select(x => (string)x.Tag).SequenceEqual(new[] { LiveTextModes.Off, LiveTextModes.TypeInApp })
-                    && tiles.All(x => x.IsVisible) && !Descendants<System.Windows.Controls.ComboBox>(window).Any(x => System.Windows.Automation.AutomationProperties.GetName(x) == "Live text"));
-                if (theme == "light" && width > 500) {
-                    Check("Live text starts Off", tiles.Single(x => x.IsChecked == true).Tag as string == LiveTextModes.Off);
-                    tiles[1].IsChecked = true; await Task.Delay(50); window.UpdateLayout();
-                    Check("Type in the current app is saved", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.TypeInApp);
-                    Check("Settings explains typing into the app", Descendants<System.Windows.Controls.TextBlock>(window).Any(x => x.Text.StartsWith("Types your words into the app as you talk")));
+                var switches = Descendants<System.Windows.Controls.CheckBox>(window).ToList();
+                if (listener.ParakeetFilesPresent && Environment.Is64BitProcess) {
+                    string status = $"Downloaded · {FileSize.Describe(ParakeetModel.Files.Sum(f => f.Bytes))} · works offline";
+                    Check("speech download status appears once", Descendants<System.Windows.Controls.TextBlock>(window)
+                        .Count(x => x.IsVisible && x.Text == status) == 1);
                 }
-                Descendants<System.Windows.Controls.TextBlock>(window).First(x => x.Text.StartsWith("Types your words into the app") || x.Text.StartsWith("Words appear in your app")).BringIntoView();
-                await Task.Delay(150); window.UpdateLayout();
-                // The tiles keep whole words at the narrow width too: the owner saw a cut-off segmented control on the Mac.
-                Check($"{theme} {width:F0} Live text tiles show their whole labels", tiles.All(x => Descendants<System.Windows.Controls.TextBlock>(x).All(t => t.ActualWidth <= x.ActualWidth)));
-                var content = (FrameworkElement)window.Content;
-                var bitmap = new RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth * 2), (int)Math.Ceiling(content.ActualHeight * 2), 192, 192, System.Windows.Media.PixelFormats.Pbgra32); bitmap.Render(content);
-                var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(bitmap));
-                using var output = File.Create(Path.Combine(root, $"live-settings-{theme}-{width:F0}.png")); png.Save(output);
-            } finally { window.Close(); }
+                bool available = model.Supported && model.CurrentInstalled;
+                Check("AI switch only with installed model", switches.Count(x => x.IsVisible) == (available ? 8 : 7)
+                    && switches.Any(x => x.IsVisible && x.Content as string == "Use AI on this PC to sort reports and fix spellings") == available);
+                foreach (var toggle in switches.Where(x => x.IsVisible)) {
+                    var panel = (System.Windows.Controls.StackPanel)toggle.Parent;
+                    int next = panel.Children.IndexOf(toggle) + 1;
+                    Check($"{toggle.Content} explains both states", next < panel.Children.Count &&
+                        panel.Children[next] is System.Windows.Controls.TextBlock line && line.IsVisible &&
+                        line.Text.StartsWith("On: ") && line.Text.Contains(". Off: ") && line.Text.EndsWith('.'));
+                    CheckState(toggle);
+                }
+                void CheckState(System.Windows.Controls.CheckBox toggle) =>
+                    Check($"{toggle.Content} shows its state", toggle.Template.FindName("state", toggle) is
+                        System.Windows.Controls.TextBlock state && state.IsVisible && state.ActualWidth > 0 &&
+                        state.Text == (toggle.IsChecked == true ? "On" : "Off"));
+                var live = switches.Single(x => x.Content as string == "Show my words in the app while I talk");
+                Check("Live words start on", live.IsChecked == true);
+                foreach (bool on in new[] { false, true }) {
+                    live.IsChecked = on; window.UpdateLayout(); CheckState(live);
+                    Check("Live switch persists", new StateStore(directory).Preferences.LiveTextMode == (on ? LiveTextModes.Show : LiveTextModes.Off));
+                }
+                Check("showing or hiding AI keeps its saved value", new StateStore(directory).Preferences.UseLocalAI == previous);
+                live.BringIntoView(); await Task.Delay(150); window.UpdateLayout();
+                ShootWindow(window, Path.Combine(root, $"live-settings-{theme}-{width:F0}.png"), theme == "light");
+            } finally { window.Close(); File.Delete(fixture); await listener.DisposeAsync(); }
         }
     }
 
@@ -288,13 +309,14 @@ internal static partial class Program
                         }
                     }
                 }
-                var report = await FeedTake(take, "latency-long.wav", LiveTextModes.TypeInApp, take == "crash", whisper, store, preview, capsule, During, Watch);
+                var report = await FeedTake(take, "latency-long.wav", LiveTextModes.Show, take == "crash", whisper, store, preview, capsule, During, Watch);
                 Check(take + " preview never took focus, the caret or the clipboard", checks > 10 && focusKept);
                 Check(take + " preview is no-activate and click-through", styleKept);
                 Check(take + " preview stays above the control inside the work area", inside);
                 if (take != "preview") Check(take + " live failure is shown, words kept", report.FailedAtMs > 0 && preview.Caption == "Live words stopped" && report.LiveWords.Length > 0);
                 capsule.Set(PFlow.Core.Phase.Processing); preview.Finishing();
                 string audio = Path.Combine(directory, take + ".wav"); File.Copy(Path.Combine(root, "latency-long.wav"), audio, true);
+                RequirePrivateClipboard();
                 var result = await pipeline.Run(audio, report.AudioMs / 1000, target, directory, owner.Handle, (phase, detail) => capsule.Set(phase, detail), CancellationToken.None, report.LiveWords);
                 preview.Clear();
                 var saved = new StateStore(directory).History;

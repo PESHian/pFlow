@@ -1,37 +1,25 @@
 import Foundation
 
 /// What pFlow does with words while the person is still speaking.
-/// The labels match the Windows app. "Preview in pFlow" was a third choice
-/// until 2026-10-22; Type mode shows the same card whenever it cannot type,
-/// so a saved "preview" loads as Type.
+/// Labels and saved values match the Windows app (`LiveTextModes`).
 enum LiveTextMode: String, CaseIterable, Identifiable {
     case off
-    case typeInApp = "type"
+    case showWords = "type"
 
     var id: String { rawValue }
     static let defaultsKey = "liveTextMode"
 
-    var title: String {
-        switch self {
-        case .off: return "Off"
-        case .typeInApp: return "Type in the current app"
-        }
-    }
+    var title: String { SwitchText.live.state(self == .showWords) }
 
-    /// Live recognition runs for the take (Type).
     var showsPreview: Bool { self != .off }
 
-    /// Whether the take shows the text card or the small waveform capsule.
-    /// Type in the current app keeps the capsule for the whole take: the words
-    /// belong in the app, not in a pFlow window. Words that could not go in are
-    /// offered in the Copy card after the take. The one rule for both platforms.
-    func showsCard(typingLive: Bool) -> Bool { false }
+    static let whisperNote = "With Whisper, words show about a second behind, and the finished text can differ slightly from the preview."
 
-    /// Missing or unknown saved values are Off, so existing installs keep
-    /// today's behavior until the person picks something else.
+    /// Only an absent preference defaults to Show. Malformed values stay Off.
     static func saved(in defaults: UserDefaults = .standard) -> Self {
-        let raw = defaults.string(forKey: defaultsKey) ?? ""
-        if raw == "preview" { return .typeInApp }
+        guard let value = defaults.object(forKey: defaultsKey) else { return .showWords }
+        guard let raw = value as? String else { return .off }
+        if raw == "preview" || raw == "show" || raw == "type" { return .showWords }
         return Self(rawValue: raw) ?? .off
     }
 

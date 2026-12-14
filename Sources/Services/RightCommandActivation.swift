@@ -1,35 +1,76 @@
 import Foundation
 
-/// Hold the activation key to dictate, double-tap it for continuous recording,
-/// tap it again to finish. Named for Right Command, the first and default key;
-/// the rule is the same for every key (`ActivationKey`).
+/// Hold the activation key to dictate, double-tap for continuous recording, tap again to finish.
+/// Matches Windows (`Trigger` + `TakeStart.StopWaitMs` + `TakeStart.MinimumMs`):
+/// - Every release starts the short stop-wait (`stopWait`, 310 ms) with the mic open.
+/// - Any press inside the wait takes the stop back and continues the same take
+///   (double-tap enters continuous mode; re-press after a hold keeps recording).
+/// - A solo tap under `minimumDuration` (300 ms) that no press follows does nothing.
+/// - A press while recognizing or delivering is ignored.
 struct RightCommandActivation {
-    enum State: Equatable { case idle, recording, awaitingSecondTap, continuous, processing, inserting }
-    enum Effect: Equatable { case start, pause, resume, finish, cancel }
+    enum State: Equatable { case idle, recording, waitingToStop, continuous, processing, inserting }
+    enum Effect: Equatable { case start, waitToStop, continueTake, finish, discardTooShort, cancel }
+
     private(set) var state: State = .idle
     private(set) var isDown = false
+    private var firstPressedAt: TimeInterval = 0
     private var pressedAt: TimeInterval = 0
     private var releasedAt: TimeInterval = 0
-    static let doubleTapWindow: TimeInterval = 0.3
-    static let tapDuration: TimeInterval = doubleTapWindow
+    private var wasShortTap = false
+    private var continuedTake = false
+    private var stopTap = false
+
+    static let doubleTapWindow: TimeInterval = 0.300
+    static let stopWait: TimeInterval = 0.310
+    static let minimumDuration: TimeInterval = 0.300
 
     init() {}
 
     mutating func press(at time: TimeInterval) -> [Effect] {
         guard !isDown else { return [] }
-        isDown = true
-        pressedAt = time
         switch state {
         case .idle:
+            isDown = true
+            firstPressedAt = time
+            pressedAt = time
+            wasShortTap = false
+            continuedTake = false
+            stopTap = false
             state = .recording
             return [.start]
-        case .awaitingSecondTap where time - releasedAt <= Self.doubleTapWindow:
-            state = .continuous
-            return [.resume]
+        case .waitingToStop:
+            isDown = true
+            pressedAt = time
+            if time - releasedAt <= Self.stopWait {
+                continuedTake = true
+                if wasShortTap && time - releasedAt <= Self.doubleTapWindow {
+                    state = .continuous
+                } else {
+                    state = .recording
+                }
+                return [.continueTake]
+            }
+            // Wait already expired before this press arrived.
+            let expired = expireStopWait(at: time)
+            if state == .idle {
+                // Previous tap was too short and discarded; start fresh on this press.
+                firstPressedAt = time
+                wasShortTap = false
+                continuedTake = false
+                stopTap = false
+                state = .recording
+                return expired + [.start]
+            }
+            // Previous take moved into processing; ignore this press.
+            isDown = false
+            return expired
         case .continuous:
-            state = .processing
-            return [.finish]
-        default:
+            isDown = true
+            pressedAt = time
+            stopTap = true
+            return []
+        case .recording, .processing, .inserting:
+            // Press while recognizing or delivering is ignored.
             return []
         }
     }
@@ -37,49 +78,44 @@ struct RightCommandActivation {
     mutating func release(at time: TimeInterval) -> [Effect] {
         guard isDown else { return [] }
         isDown = false
-        guard state == .recording else { return [] }
-        releasedAt = time
-        if time - pressedAt <= Self.tapDuration {
-            state = .awaitingSecondTap
-            return [.pause]
+        switch state {
+        case .recording:
+            releasedAt = time
+            wasShortTap = (time - pressedAt) <= Self.doubleTapWindow
+            state = .waitingToStop
+            return [.waitToStop]
+        case .continuous:
+            guard stopTap else { return [] }
+            stopTap = false
+            releasedAt = time
+            wasShortTap = false
+            state = .waitingToStop
+            return [.waitToStop]
+        default:
+            return []
+        }
+    }
+
+    mutating func expireStopWait(at time: TimeInterval) -> [Effect] {
+        guard state == .waitingToStop, time - releasedAt >= Self.stopWait else { return [] }
+        if !continuedTake && (releasedAt - firstPressedAt) < Self.minimumDuration {
+            state = .idle
+            return [.discardTooShort]
         }
         state = .processing
         return [.finish]
     }
 
-    mutating func expireTap(at time: TimeInterval) -> [Effect] {
-        guard state == .awaitingSecondTap,
-              time - releasedAt >= Self.doubleTapWindow else { return [] }
-        state = .processing
-        return [.finish]
-    }
-
-    // A modifier can remain held even when its virtual-key bitmap says up.
-    // The normal side-specific event handles release with the other side held.
     mutating func recoverRelease(keyIsDown: Bool, at time: TimeInterval) -> [Effect] {
         guard isDown, !keyIsDown else { return [] }
         return release(at: time)
     }
 
     mutating func interrupt() -> [Effect] {
-        let active = state != .idle
-        state = .idle
+        let active = state == .recording || state == .waitingToStop || state == .continuous
+        if active { state = .idle }
+        stopTap = false
         return active ? [.cancel] : []
-    }
-
-    /// The key went down while the last take was still being finished: held, nothing starts yet.
-    mutating func pressWhileBusy(at time: TimeInterval) {
-        guard !isDown else { return }
-        isDown = true
-        pressedAt = time
-    }
-
-    /// The last take is done and the key pressed meanwhile is still held: a take starts now. Its
-    /// release finishes it as any hold does.
-    mutating func startHeld() -> [Effect] {
-        guard isDown else { return [] }
-        state = .recording
-        return [.start]
     }
 
     mutating func reset() { self = RightCommandActivation() }
@@ -89,4 +125,3 @@ struct RightCommandActivation {
         if !isBusy, !isDown { state = .idle }
     }
 }
-

@@ -43,11 +43,21 @@ internal sealed class WaveRecorder : IDisposable
     /// reaches disk.
     /// Microphones open in this process now, for the live checks: a refused start must leave none open (W11c review).
     internal static int OpenNow => Volatile.Read(ref openNow);
+    internal static Func<byte[]>? TestAudioPcm { get; set; }
+    internal static volatile bool TestAudioFinished;
     static int openNow;
     bool counted;
     public WaveRecorder()
     {
         callback = Receive;
+        if (TestAudioPcm is { } feed) {
+            byte[] pcm = feed();
+            TestAudioFinished = false;
+            OpenedAt = Environment.TickCount64;
+            worker = new Thread(() => FeedTestPcm(pcm)) { IsBackground = true, Name = "pFlow test audio" };
+            worker.Start();
+            return;
+        }
         var format = new Format { Tag = 1, Channels = RecordingFormat.Channels, Rate = RecordingFormat.SampleRate, BytesPerSecond = RecordingFormat.BytesPerSecond,
             Align = RecordingFormat.BlockAlign, Bits = RecordingFormat.Bits };
         try {
@@ -65,6 +75,28 @@ internal sealed class WaveRecorder : IDisposable
             worker = new Thread(Consume) { IsBackground = true, Name = "pFlow microphone writer" }; worker.Start();
             OpenedAt = Environment.TickCount64; Check(waveInStart(input));
         } catch { Dispose(); throw; }
+    }
+    void FeedTestPcm(byte[] pcm)
+    {
+        var clock = Stopwatch.StartNew();
+        int at = 0;
+        byte[] silence = new byte[3200];
+        while (!stopping) {
+            byte[] chunk;
+            if (at < pcm.Length) {
+                int count = Math.Min(3200, pcm.Length - at);
+                chunk = pcm[at..(at + count)];
+                at += count;
+                if (at >= pcm.Length) TestAudioFinished = true;
+            } else {
+                TestAudioFinished = true;
+                chunk = silence;
+            }
+            if (!audio.Add(chunk)) break;
+            double due = (at / 32.0);
+            int wait = at < pcm.Length ? Math.Max(1, (int)(due - clock.Elapsed.TotalMilliseconds)) : 100;
+            if (wait > 0 && dataReady.WaitOne(wait)) { if (stopping) break; }
+        }
     }
     /// The take goes ahead: its file is made, and the audio heard since the microphone opened goes into it and to the live
     /// words first, each block once and in order (HeldAudio.Keep); every later block follows.

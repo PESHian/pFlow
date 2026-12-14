@@ -14,6 +14,14 @@ enum TroubleshootingLog {
     /// Re-read from pFlow's settings at most this often (pFlow Dictation reads them from another process).
     static let refreshSeconds: TimeInterval = 2
 
+    static var appIdentifier: String {
+        #if DEBUG
+        "com.pesh.pflow.debug"
+        #else
+        "com.pesh.pflow"
+        #endif
+    }
+
     enum Writer: String, CaseIterable {
         case app = "pFlow"
         case inputMethod = "pFlow Dictation"
@@ -52,7 +60,7 @@ enum TroubleshootingLog {
         #endif
         let now = ProcessInfo.processInfo.systemUptime
         if let cached, now - cached.at < refreshSeconds { return cached.on }
-        let app = InputMethodWire.appIdentifier as CFString
+        let app = Self.appIdentifier as CFString
         CFPreferencesAppSynchronize(app)
         let on = CFPreferencesCopyAppValue(defaultsKey as CFString, app) as? Bool ?? false
         cached = (on, now)

@@ -4,13 +4,16 @@ struct TemplatesView: View {
     @Environment(AppState.self) private var app
     var onBack: () -> Void
 
-    var body: some View { TemplatesPage(store: app.templates, aboutYou: app.aboutYou, onBack: onBack) }
+    var body: some View {
+        TemplatesPage(store: app.templates, aboutYou: app.aboutYou, model: app.textModelAvailability, onBack: onBack)
+    }
 }
 
 /// The Templates screen for a store (the app's, or a scratch one when its pictures are drawn).
 struct TemplatesPage: View {
     let store: TemplateStore
     let aboutYou: AboutYouStore
+    var model: TextModelAvailability = TextModelAvailability(supported: true, filesPresent: true, enabled: true)
     var onBack: () -> Void
     @State private var editing: DictationTemplate?
     @State private var editingAboutYou = false
@@ -27,7 +30,9 @@ struct TemplatesPage: View {
             VStack(spacing: 0) {
                 PageHeader(title: "Templates", onBack: onBack)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.s4) {
+                    VStack(alignment: .leading, spacing: Theme.cardInset) {
+                        Text("In use: \(store.active?.name ?? "Plain dictation")")
+                            .font(.system(size: 12, weight: .semibold))
                         Text("Choose how your next dictations are formatted. The selected template stays active until you change it.")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
                         VoiceTip(example: store.templates.lazy
@@ -37,12 +42,20 @@ struct TemplatesPage: View {
                             Label("Plain dictation", systemImage: store.active == nil ? "checkmark.circle.fill" : "circle")
                         }.buttonStyle(.plain)
                         ForEach(store.templates) { template in
+                            let choosable = TemplateAvailability.canChoose(template, model: model)
+                            let reason = TemplateAvailability.unavailableReason(template, model: model)
                             Card {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack {
-                                        Button { store.activeID = template.id } label: {
+                                        Button {
+                                            guard choosable else { return }
+                                            store.activeID = template.id
+                                        } label: {
                                             Label(template.name, systemImage: store.activeID == template.id ? "checkmark.circle.fill" : "circle")
-                                        }.buttonStyle(.plain)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(!choosable)
+                                        .opacity(choosable ? 1 : 0.45)
                                         // Two templates a take cannot tell apart: saying it picks neither.
                                         let said = SpokenTemplateCommand.phrase(for: template, among: store.templates)
                                         Text(said.map(TemplateEditor.say) ?? TemplateEditor.sameWords)
@@ -52,6 +65,11 @@ struct TemplatesPage: View {
                                         Button("Edit") { editing = template }
                                         Button { store.remove(template.id) } label: { Image(systemName: "trash") }
                                             .help("Delete template")
+                                    }
+                                    if let reason {
+                                        Text(reason)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
                                     }
                                     Text(template.sections.map(\.title).joined(separator: " · "))
                                         .font(.caption).foregroundStyle(.secondary)
@@ -63,8 +81,11 @@ struct TemplatesPage: View {
                         }
                         Text("Formatting uses your selected Apple Intelligence option; on-device is the default. If it cannot sort a section, that section says “Not sorted.” and all your words stay in the report. Reports paste into your current app; fonts, page layout, and printing are controlled there.")
                             .font(.caption).foregroundStyle(.secondary)
-                    }.padding(Theme.s5)
+                    }.padding(Theme.pageInset)
                 }
+            }
+            .onAppear {
+                _ = TemplateAvailability.clearUnavailableSaved(store: store, model: model)
             }
         }
     }
@@ -77,7 +98,7 @@ struct VoiceTip: View {
     let example: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: Theme.s3) {
+        HStack(alignment: .top, spacing: Theme.rowInset) {
             Image(systemName: "mic.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Theme.accent)
@@ -90,15 +111,15 @@ struct VoiceTip: View {
                 Text("“Template \(example). Sam called about the roof…”")
                     .peshText(12, .medium).italic()
                     .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(Theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                    .background(Theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous))
                 Text("Say only “Template \(example)” to keep it on for your next dictations.")
                     .peshText(12).foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
         }
-        .padding(Theme.s4)
+        .padding(Theme.cardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+        .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.cardCorner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.cardCorner, style: .continuous)
             .strokeBorder(Theme.accent.opacity(0.5), lineWidth: 1))
     }
 }
@@ -138,7 +159,7 @@ struct TemplateEditor: View {
         VStack(spacing: 0) {
             PageHeader(title: "Edit template", onBack: onCancel)
             ScrollView {
-                VStack(alignment: .leading, spacing: Theme.s4) {
+                VStack(alignment: .leading, spacing: Theme.cardInset) {
                     LabeledBox("Name") { TextField("Template name", text: $draft.name) }
                     LabeledBox("Spoken name") {
                         TextField("What you say after “Template”", text: spokenName)
@@ -157,13 +178,9 @@ struct TemplateEditor: View {
                     Picker("Headings", selection: $draft.headingStyle) {
                         ForEach(ReportHeadingStyle.allCases) { Text($0.title).tag($0) }
                     }
-                    Toggle("Bold headings", isOn: Binding(
+                    SettingsToggleRow(setting: .bold, isOn: Binding(
                         get: { draft.boldHeadings == true },
                         set: { draft.boldHeadings = $0 }))
-                    if draft.boldHeadings == true {
-                        Text("Bold headings work in apps that accept formatted text. Plain text fields keep the headings without bold.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
                     LabeledBox("When a section has nothing") {
                         TextField("Leave empty for a blank section", text: $draft.missingText)
                     }
@@ -199,12 +216,10 @@ struct TemplateEditor: View {
                                                   axis: .vertical)
                                             .lineLimit(2...5)
                                     }
-                                    HStack {
-                                        Toggle("Bullet points", isOn: sectionBinding(section, \.bullets))
-                                        Toggle("Summarize", isOn: sectionBinding(section, \.summarize))
-                                    }.font(.caption)
+                                    SettingsToggleRow(setting: .bullets, isOn: sectionBinding(section, \.bullets))
+                                    SettingsToggleRow(setting: .summary, isOn: sectionBinding(section, \.summarize))
                                 case .everything:
-                                    Text("Keeps the full account without summarizing. Adds paragraphs and uses light cleanup when Clean up transcripts is on.")
+                                    Text("Keeps the full account without summarizing. Adds paragraphs and uses light cleanup when you choose to tidy up your words.")
                                         .font(.caption).foregroundStyle(.secondary)
                                 case .filled(let fill):
                                     Text(Self.fillNote(fill)).font(.caption).foregroundStyle(.secondary)
@@ -227,7 +242,7 @@ struct TemplateEditor: View {
                             || draft.sections.contains { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
                     Text("Only facts you dictate are filled in, plus your About you details and today’s date where a section asks for them. Review the generated report in your destination app.")
                         .font(.caption).foregroundStyle(.secondary)
-                }.textFieldStyle(.roundedBorder).padding(Theme.s5)
+                }.textFieldStyle(.roundedBorder).padding(Theme.pageInset)
             }
         }
     }
@@ -270,7 +285,7 @@ struct AboutYouCard: View {
 
     var body: some View {
         Card {
-            HStack(alignment: .center, spacing: Theme.s3) {
+            HStack(alignment: .center, spacing: Theme.rowInset) {
                 Image(systemName: "person.crop.circle")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(Theme.accent)
@@ -280,7 +295,7 @@ struct AboutYouCard: View {
                          : "Your name, your work and your words, so reports fit you.")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
-                Spacer(minLength: Theme.s2)
+                Spacer(minLength: Theme.rowGap)
                 Button("Edit", action: onEdit)
             }
         }
@@ -303,7 +318,7 @@ struct AboutYouEditor: View {
         VStack(spacing: 0) {
             PageHeader(title: "About you", onBack: onCancel)
             ScrollView {
-                VStack(alignment: .leading, spacing: Theme.s4) {
+                VStack(alignment: .leading, spacing: Theme.cardInset) {
                     Self.note("Tell pFlow about you and your work. It listens for your names and words every time you dictate, and your reports use your details. Fill in only what helps. It is saved only on this Mac, and Apple Intelligence sees your details only while it sorts a report.")
                     SectionLabel("You")
                     LabeledBox("Name, as it goes on your reports") { TextField("Sam Rivera", text: $draft.name) }
@@ -327,7 +342,7 @@ struct AboutYouEditor: View {
                         .buttonStyle(PrimaryButtonStyle())
                     Text("Check each report before you send it. Apple Intelligence can still get things wrong.")
                         .font(.caption).foregroundStyle(.secondary)
-                }.textFieldStyle(.roundedBorder).padding(Theme.s5)
+                }.textFieldStyle(.roundedBorder).padding(Theme.pageInset)
             }
         }
     }

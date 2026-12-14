@@ -14,9 +14,9 @@ internal static partial class Program
             int before = SpeechWorker.ModelHashes;
             await whisper.Prewarm(); int first = SpeechWorker.ModelHashes;
             Check("4.5 first start hashes the main model", first > before);
-            whisper.EndWorker(); await Task.Delay(150); await whisper.Prewarm();
+            whisper.EndLiveWorker(); await Task.Delay(150); await whisper.Prewarm();
             Check("4.5 restart reuses verified stamps", SpeechWorker.ModelHashes == first);
-            whisper.EndWorker(); await Task.Delay(150);
+            whisper.EndLiveWorker(); await Task.Delay(150);
             // EnsureWorker disposes the old read lease before taking the new stamp.
             await whisper.DisposeAsync();
             File.SetLastWriteTimeUtc(copy, File.GetLastWriteTimeUtc(copy).AddSeconds(2));

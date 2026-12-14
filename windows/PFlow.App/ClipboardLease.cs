@@ -185,13 +185,21 @@ internal sealed class ClipboardLease : ClipboardHold<Items>
         using var lease = new ClipboardLease(owner, false);
         lease.Put(text); lease.Keep();
     }
+    internal void KeepUnpadded(string text)
+    {
+        if (Installed && Native.GetClipboardSequenceNumber() == InstalledSequence) {
+            try { Put(text); } catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) { }
+        }
+        Keep();
+    }
     /// Ctrl+V, right after the caller's last checks: nothing here waits. The clipboard is not opened (another
     /// program holding it, such as clipboard history right after Put, would make this wait after the focus
     /// checks); the sequence number, readable without the lock, says the clipboard still holds pFlow's words.
-    public void DispatchPaste()
+    public void DispatchPaste(Action? dispatched = null)
     {
         if (!Installed || Native.GetClipboardSequenceNumber() != InstalledSequence)
             throw new InvalidOperationException("The clipboard changed before insertion. Your text is in History.");
+        dispatched?.Invoke();
         SendKeys([Native.Key(0x11), Native.Key(0x56), Native.Key(0x56, true), Native.Key(0x11, true)]);
     }
     /// SendInput; the native checks record the keys instead (their private desktop must not send Ctrl+V anywhere).

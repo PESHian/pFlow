@@ -11,7 +11,6 @@ internal sealed class LiveRecognizer
     readonly string language;
     readonly Action<TranscriptUpdate> onUpdate;
     readonly Action onFailure;
-    readonly Action? onTooSlow;
     readonly TimeSpan windowLimit;
     internal static bool RecognizePieces { get; set; } = false;
     readonly FinishedPiecePlanner pieces = new();
@@ -30,16 +29,13 @@ internal sealed class LiveRecognizer
     internal LiveSession Session => session;
     internal string SessionName => session.Session.ToString();
 
-    /// `onTooSlow` runs once when two windows in a row were slower than real time: live
-    /// words end for the take, the words shown stay, the final pass runs as usual.
-    /// `windowLimit` (default LiveSession.WindowLimitMs) cancels a window that runs too long; it then counts as slow.
     internal LiveRecognizer(uint take, Whisper whisper, string language, Action<TranscriptUpdate> onUpdate, Action onFailure, TimeSpan? tick = null,
-        Action? onTooSlow = null, TimeSpan? windowLimit = null, IEnumerable<string>? vocabulary = null, bool liveEnabled = true, CancellationToken takeCancel = default)
+        TimeSpan? windowLimit = null, IEnumerable<string>? vocabulary = null, bool liveEnabled = true, CancellationToken takeCancel = default)
     {
         this.vocabulary = RecognizePieces ? vocabulary?.ToArray() : null; this.liveEnabled = liveEnabled; this.takeCancel = takeCancel;
         session = new LiveSession(take, clock: () => Environment.TickCount64); this.whisper = whisper; this.language = language;
         this.onUpdate = onUpdate; this.onFailure = onFailure; this.tick = tick ?? TimeSpan.FromMilliseconds(LiveSession.CheckMs);
-        this.onTooSlow = onTooSlow; this.windowLimit = windowLimit ?? TimeSpan.FromMilliseconds(LiveSession.WindowLimitMs);
+        this.windowLimit = windowLimit ?? TimeSpan.FromMilliseconds(LiveSession.WindowLimitMs);
     }
 
     /// 16-bit PCM from the recorder's writer thread (never the audio callback).
@@ -115,11 +111,6 @@ internal sealed class LiveRecognizer
                 double after = WorkerCpuMs();
                 Record(request, segments, update, asked, began, cpu >= 0 && after >= 0 ? after - cpu : -1);
                 if (update != null) onUpdate(update);
-                if (session.TooSlow) {
-                    Diagnostics.Recorder.Event("live.tooSlow", new DiagField("afterWindows", session.Inferences), new DiagField("slowInARow", LiveSession.SlowWindowsBeforeStop),
-                        new DiagField("floorMs", LiveSession.SlowWindowFloorMs), new DiagField("windowLimitMs", (long)windowLimit.TotalMilliseconds));
-                    onTooSlow?.Invoke();
-                }
                 if (vocabulary != null && !stopping.IsCancellationRequested) await NextPiece(takeCancel);
             }
         } catch (OperationCanceledException) { }
@@ -142,7 +133,7 @@ internal sealed class LiveRecognizer
         long now = Environment.TickCount64;
         Diagnostics.Recorder.Detail("live.window", new DiagField("seq", request.Sequence), new DiagField("audioMs", (request.EndSample - request.StartSample) / LiveWindowPlanner.SamplesPerMs),
             new DiagField("waitMs", began < 0 ? now - asked : began - asked), new DiagField("tookMs", began < 0 ? -1 : now - began),
-            new DiagField("limitMs", verdict?.LimitMs ?? -1), new DiagField("slow", verdict?.Slow ?? false), new DiagField("slowInARow", verdict?.SlowRun ?? 0),
+            new DiagField("limitMs", verdict?.LimitMs ?? -1), new DiagField("slow", verdict?.Slow ?? false),
             new DiagField("result", segments == null ? "canceled" : update == null || update.Text == recordedText ? "no change" : "update"), new DiagField("segments", segments?.Count ?? 0),
             new DiagField("words", DiagnosticRecorder.Words(update?.Text ?? "")), new DiagField("liveModel", whisper.LiveModelReady),
             // Processor time the worker used for the window: with tookMs it shows how many cores it really got.
@@ -171,12 +162,12 @@ internal sealed class LiveRecognizer
         // W031: how loud this microphone is, in dB below full scale (numbers only), to see why strides were skipped as
         // silent: the take's quiet level ("-" until a second of sound was heard), its loudest 30 ms, and the line speech must be above.
         Diagnostics.Recorder.Event("live.stop", new DiagField("windows", session.Inferences), new DiagField("silentSkipped", session.SilentWindows),
-            new DiagField("tooSlow", session.TooSlow), new DiagField("failed", session.Failed), new DiagField("words", DiagnosticRecorder.Words(text)),
+            new DiagField("slowWindows", session.SlowWindows), new DiagField("failed", session.Failed), new DiagField("words", DiagnosticRecorder.Words(text)),
             new DiagField("quietDb", LiveQuietLevel.Decibels(session.QuietLevel)), new DiagField("loudDb", LiveQuietLevel.Decibels(session.LoudLevel)),
             new DiagField("gateDb", LiveQuietLevel.Decibels(session.GateLevel)));
         if (loop != null && computingPiece) await loop;
         if (loop != null && await Task.WhenAny(loop, Task.Delay(limit ?? TimeSpan.FromSeconds(3))) != loop) {
-            whisper.EndWorker();
+            whisper.EndLiveWorker();
             await loop;
         }
         worker?.Dispose(); worker = null;

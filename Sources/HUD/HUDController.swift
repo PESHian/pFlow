@@ -4,7 +4,7 @@ import AppKit
 final class HUDController: HUDControlling {
     let model = HUDModel()
     private var panel: HUDPanel?
-    private var hideTask: Task<Void, Never>?
+    private var hideTimer: Timer?
     /// Where Copy writes; tests pass a private pasteboard.
     private let pasteboard: NSPasteboard
     /// Where the capsule's saved spot lives; tests pass a scratch domain.
@@ -12,15 +12,19 @@ final class HUDController: HUDControlling {
     /// Whether the panel is on the desktop the person is looking at (a test fakes "not").
     var isOnActiveSpace: (NSWindow) -> Bool = { $0.isOnActiveSpace }
     private var watchers: [(NotificationCenter, NSObjectProtocol)] = []
-    /// Puts the card's words on the clipboard; true when it took them (a test fakes a refusal).
+    /// Puts the card's words on the clipboard with .currentHostOnly; true when it took them.
     lazy var writeClipboard: (String) -> Bool = { [unowned self] words in
-        pasteboard.clearContents()
-        return pasteboard.setString(words, forType: .string)
+        PasteboardSnapshot.writeText(words, to: pasteboard)
     }
 
     init(pasteboard: NSPasteboard = .general, defaults: UserDefaults = .standard) {
         self.pasteboard = pasteboard
         self.defaults = defaults
+        // Older builds saved incidental window moves and sub-threshold drags.
+        for key in ["pflow.hud.x", "pflow.hud.y", "pflow.hud.spot.x", "pflow.hud.spot.y"]
+            where defaults.object(forKey: key) != nil {
+            defaults.removeObject(forKey: key)
+        }
         // While a take shows, a desktop switch or a display change checks the panel is still where the person is.
         for (center, name) in [(NSWorkspace.shared.notificationCenter, NSWorkspace.activeSpaceDidChangeNotification),
                                (NotificationCenter.default, NSApplication.didChangeScreenParametersNotification)] {
@@ -40,7 +44,6 @@ final class HUDController: HUDControlling {
         model.onGrantAccessibility = action
     }
 
-    // Fast attack so speech registers immediately, slower release so bars glide back instead of snapping to zero between words.
     private var smoothedLevel: Float = 0
 
     func setActions(onConfirm: @escaping () -> Void, onCancel: @escaping () -> Void) {
@@ -49,15 +52,24 @@ final class HUDController: HUDControlling {
     }
 
     func offerCopy(_ text: String) {
-        hideTask?.cancel()
+        hideTimer?.invalidate()
         model.partial = text
         model.copyOffer = text
         model.copied = false
         model.onCopy = { [weak self] in
             guard let self, let words = model.copyOffer else { return }
-            // "Copied" only when the clipboard took the words; otherwise Copy stays, to press again.
-            model.copied = writeClipboard(words)
-            if !model.copied { ReasonLog.note("the card's Copy could not write the clipboard") }
+            // Closes on Copy once the clipboard took the words; otherwise Copy stays to retry.
+            let ok = writeClipboard(words)
+            ReasonLog.noteLine("card: copyPressed=1 wrote=\(ok)")
+            if ok {
+                self.hideTimer?.invalidate()
+                self.hideTimer = nil
+                self.panel?.orderOut(nil)
+                self.model.copied = true
+            } else {
+                self.model.copied = false
+                ReasonLog.note("the card's Copy could not write the clipboard")
+            }
         }
         model.onClose = { [weak self] in self?.hide(after: 0) }
         remeasure()
@@ -67,39 +79,31 @@ final class HUDController: HUDControlling {
     /// it again so the panel fits its content and stays on the screen.
     private func remeasure() {
         guard model.livePreview, let panel, panel.isVisible else { return }
-        panel.reposition(avoidingCaret: true)
+        panel.reposition(avoidingCaret: false)
     }
 
-    // Built ahead of time: creating it on first use rendered an unlaid-out window for a frame — a flicker before "Listening" appeared.
+    private func makePanel() -> HUDPanel {
+        let created = HUDPanel(model: model, defaults: defaults)
+        created.alphaValue = 0
+        created.reposition()
+        return created
+    }
+
+    func centerCapsule() {
+        defaults.removeObject(forKey: HUDPanel.spotX)
+        defaults.removeObject(forKey: HUDPanel.spotY)
+        if !model.livePreview { panel?.reposition() }
+    }
+
     func prepare() {
-        guard panel == nil else { return }
-        let panel = HUDPanel(model: model, defaults: defaults)
-        panel.alphaValue = 0
-        panel.reposition()
-        self.panel = panel
+        if panel == nil { panel = makePanel() }
     }
 
     func show(device: String?, livePreview: Bool) {
-        hideTask?.cancel()
+        hideTimer?.invalidate()
 
-        // Reset state BEFORE the panel is on screen, so no stale frame from the previous session is ever visible.
-        model.device = device
-        // Every card can be closed, the reason-only ones included.
+        model.begin(device: device, preview: livePreview)
         model.onClose = { [weak self] in self?.hide(after: 0) }
-        model.partial = ""
-        model.liveNote = nil
-        model.copyOffer = nil
-        model.copied = false
-        model.reason = nil
-        model.needsAccessibility = false
-        model.templateName = nil
-        model.livePreview = livePreview
-        model.colorScheme = AppearanceSettings.shared.mode.colorScheme
-        model.waveformStyle = AppearanceSettings.shared.waveformStyle
-        model.palette = AppearanceSettings.shared.palette
-        model.level = 0
-        model.levels = Array(repeating: 0, count: HUDModel.waveformSampleCount)
-        model.phase = .listening
         smoothedLevel = 0
 
         prepare()
@@ -107,16 +111,17 @@ final class HUDController: HUDControlling {
 
         panel.alphaValue = 0
         panel.showsCardShadow(livePreview)
-        panel.reposition(avoidingCaret: livePreview)
+        panel.reposition(avoidingCaret: false)
         panel.orderFrontRegardless()
         keepOnActiveSpace()
-        guard let shown = self.panel else { return }
+        if let activePanel = self.panel { reveal(activePanel) }
+    }
 
-        // Short fade covers any residual first-frame layout settling.
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.12
-            shown.animator().alphaValue = 1
-        }
+    private func reveal(_ window: HUDPanel) {
+        NSAnimationContext.runAnimationGroup({ animation in
+            animation.duration = 0.12
+            window.animator().alphaValue = 1
+        }, completionHandler: nil)
     }
 
     /// The panel is built once and reused for days. macOS can stop keeping it on
@@ -134,7 +139,7 @@ final class HUDController: HUDControlling {
         prepare()
         guard let fresh = panel else { return }
         fresh.showsCardShadow(model.livePreview)
-        fresh.reposition(avoidingCaret: model.livePreview)
+        fresh.reposition(avoidingCaret: false)
         fresh.alphaValue = alpha
         fresh.orderFrontRegardless()
     }
@@ -154,12 +159,7 @@ final class HUDController: HUDControlling {
     func setLevel(_ level: Float) {
         // Follow consonants and pauses instead of holding each peak over them.
         smoothedLevel = AudioLevel.smoothWaveform(previous: smoothedLevel, input: level)
-        model.level = smoothedLevel
-
-        var samples = model.levels
-        samples.removeFirst()
-        samples.append(smoothedLevel)
-        model.levels = samples
+        model.appendLevel(smoothedLevel)
     }
 
     func setPartial(_ text: String) {
@@ -202,32 +202,26 @@ final class HUDController: HUDControlling {
         model.livePreview = on
         if !on { model.partial = ""; model.liveNote = nil }
         panel?.showsCardShadow(on)
-        panel?.reposition(avoidingCaret: on)
+        panel?.reposition(avoidingCaret: false)
     }
 
     func hide(after seconds: Double) {
-        hideTask?.cancel()
-        guard seconds > 0 else {
+        hideTimer?.invalidate()
+        hideTimer = nil
+        if seconds <= 0 {
             close()
-            return
-        }
-        hideTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self?.close()
+        } else {
+            let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.close() }
+            }
+            hideTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
         }
     }
 
-    // Dictated words do not stay on screen or in memory after the take.
     private func close() {
         panel?.orderOut(nil)
-        model.partial = ""
-        model.copyOffer = nil
-        model.copied = false
-        model.liveNote = nil
-        model.reason = nil
-        model.needsAccessibility = false
-        model.templateName = nil
+        model.clearTakeText()
     }
 
     var panelForTesting: HUDPanel? { panel }

@@ -73,21 +73,25 @@ internal static class LiveTextChecks
 
     static void Settings()
     {
-        Check("Live text labels match the Mac app", LiveTextModes.All.Select(x => x.ToString()).SequenceEqual(new[] { "Off", "Type in the current app" }));
-        Check("Live text is Off for new users", new Preferences().LiveTextMode == LiveTextModes.Off);
+        Check("Live text labels match contract", LiveTextModes.All.Select(x => x.ToString()).SequenceEqual(new[] { "Off", "Show words while I talk" }));
+        Check("A missing value defaults to Show", new Preferences().LiveTextMode == LiveTextModes.Show);
         foreach (string? unknown in new[] { null, "", "Off", "Preview", "inline", "type ", "on" }) {
             var preferences = new Preferences { LiveTextMode = unknown! }; preferences.Validate();
             Check($"unknown Live text value '{unknown}' becomes Off", preferences.LiveTextMode == LiveTextModes.Off);
         }
         string directory = Path.Combine(Path.GetTempPath(), "pflow-live-text-fictional-" + Guid.NewGuid().ToString("N"));
         try {
-            Directory.CreateDirectory(directory);
+            var fresh = new StateStore(Path.Combine(directory, "fresh"));
+            Check("Live words on for fresh profile", fresh.Preferences.LiveTextMode == LiveTextModes.Show);
+            fresh.Preferences.LiveTextMode = LiveTextModes.Off;
+            fresh.SavePreferences();
+            Check("Explicit Off survives restart", new StateStore(fresh.DirectoryPath).Preferences.LiveTextMode == LiveTextModes.Off);
             string settings = Path.Combine(directory, "settings.json");
             // A copy of a settings file written before Live text existed; the original fixture is never touched.
             File.Copy(Path.Combine(AppContext.BaseDirectory, "settings-before-live-text.json"), settings);
             string original = File.ReadAllText(settings);
             var store = new StateStore(directory);
-            Check("settings from before Live text load as Off", store.Preferences.LiveTextMode == LiveTextModes.Off);
+            Check("settings from before Live text load as Show", store.Preferences.LiveTextMode == LiveTextModes.Show);
             Check("catalog upgrade keeps the original settings backup", File.ReadAllText(Path.Combine(directory, "settings-before-custom-templates.json")) == original);
             var before = JsonNode.Parse(original)!.AsObject();
             var loaded = JsonNode.Parse(JsonSerializer.Serialize(store.Preferences, StateStore.Json))!.AsObject();
@@ -95,27 +99,28 @@ internal static class LiveTextChecks
             var changed = before.Where(pair => pair.Key is not ("useAICleanup" or "templateCatalogVersion" or "templates") && !JsonNode.DeepEquals(pair.Value, loaded[pair.Key])).Select(pair => pair.Key).ToList();
             Check("every earlier setting survives unchanged " + string.Join(",", changed), changed.Count == 0);
             Check("the retired AI cleanup switch is dropped", before.ContainsKey("useAICleanup") && !loaded.ContainsKey("useAICleanup"));
-            Check("new fields keep Live text and logs off and the old listener on Whisper",
+            Check("new fields keep logs off and the old listener on Whisper",
                 loaded.Select(x => x.Key).Except(before.Select(x => x.Key)).SequenceEqual(new[] { "speechListener", "listenerNoticeSeen", "templateDownloadNoticeSeen", "liveTextMode", "troubleshootingLog" }) && loaded["troubleshootingLog"]!.GetValue<bool>() == false && loaded["speechListener"]!.GetValue<string>() == SpeechListeners.Whisper);
             store.Preferences.LiveTextMode = "preview"; store.SavePreferences();
-            Check("a saved Preview in pFlow choice loads as Type in the current app", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.TypeInApp);
-            store.Preferences.LiveTextMode = LiveTextModes.TypeInApp; store.SavePreferences();
+            Check("a saved Preview in pFlow choice loads as Show words while I talk", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Show);
+            store.Preferences.LiveTextMode = LiveTextModes.Show; store.SavePreferences();
             var reopened = new StateStore(directory).Preferences;
-            Check("Type in the current app persists with other settings intact", reopened.LiveTextMode == LiveTextModes.TypeInApp && reopened.Language == "es" && reopened.Templates.Any(t => t.Name == "Garden log"));
+            Check("Show words while I talk persists with other settings intact", reopened.LiveTextMode == LiveTextModes.Show && reopened.Language == "es" && reopened.Templates.Any(t => t.Name == "Garden log"));
             File.WriteAllText(settings, File.ReadAllText(settings).Replace("\"liveTextMode\": \"type\"", "\"liveTextMode\": \"sideways\""));
             Check("an unknown saved Live text value loads as Off", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Off);
-            Check("Type in the current app runs live words; Off and unknown values do not", LiveTextModes.ShowsPreview(LiveTextModes.TypeInApp) && !LiveTextModes.ShowsPreview(LiveTextModes.Off) && !LiveTextModes.ShowsPreview("sideways"));
-            // W029 W10: the card shows whenever typing is not going on (0.1.28 never showed it: the owner saw live words nowhere).
-            Check("while typing works the recording control is all a take shows; when it cannot type the card shows; Off and unknown values never show it",
-                !LiveTextModes.ShowsCard(LiveTextModes.TypeInApp, LiveTypingState.Writing, 0, false) && LiveTextModes.ShowsCard(LiveTextModes.TypeInApp, LiveTypingState.NotStarted, 0, false)
-                && LiveTextModes.ShowsCard("preview", LiveTypingState.NotStarted, 0, false) && !LiveTextModes.ShowsCard(LiveTextModes.Off, LiveTypingState.NotStarted, 0, false)
-                && !LiveTextModes.ShowsCard("sideways", LiveTypingState.NotStarted, 0, false) && LiveTextModes.All.Count == 2);
+            File.WriteAllText(settings, """{"liveTextMode":"show"}""");
+            Check("legacy show alias loads as Show", new StateStore(directory).Preferences.LiveTextMode == LiveTextModes.Show);
+            File.WriteAllText(settings, "{");
+            try { _ = new StateStore(directory).Preferences; Check("malformed profile rejected", false); }
+            catch (JsonException) { Check("malformed profile preserved", File.ReadAllText(settings) == "{"); }
+            Check("Show runs live words; Off and unknown values do not", LiveTextModes.ShowsPreview(LiveTextModes.Show) && !LiveTextModes.ShowsPreview(LiveTextModes.Off) && !LiveTextModes.ShowsPreview("sideways"));
+            Check("live text has two choices and preview resolves cleanly",
+                LiveTextModes.ShowsPreview(LiveTextModes.Show) && LiveTextModes.ShowsPreview("preview")
+                && !LiveTextModes.ShowsPreview(LiveTextModes.Off) && !LiveTextModes.ShowsPreview("sideways")
+                && LiveTextModes.All.Count == 2);
         } finally { Directory.Delete(directory, true); }
     }
 
-    /// Two windows in a row slower than real time end live words for the take;
-    /// the words shown stay. A quick window in between starts the count over,
-    /// a window canceled at the limit counts, and a stop never counts.
     static void Slowness()
     {
         static long AudioMs(LiveWindowRequest request) => (request.EndSample - request.StartSample) / LiveWindowPlanner.SamplesPerMs;
@@ -123,63 +128,61 @@ internal static class LiveTextChecks
         take.Append(Tone(2000)); var first = take.Next()!; take.Begin(first);
         Check("the slow-window floor is three seconds", LiveSession.SlowWindowFloorMs == 3000 && AudioMs(first) == 2000);
         now = 3001; take.Complete(first, [new(0, 2000, " Copper", .05)]);
-        Check("one slow window keeps live words going", !take.TooSlow && take.Text.Trim() == "Copper");
+        Check("one slow window keeps live words going", take.SlowWindows == 1 && take.Text.Trim() == "Copper");
         now = 7000; take.Append(Tone(5000)); var second = take.Next()!; take.Begin(second);
         long limit = Math.Max(AudioMs(second), LiveSession.SlowWindowFloorMs);
         now += limit; take.Complete(second, [new(0, 7000, " Copper kettle", .05)]);
-        Check("a window exactly as long as its audio is not slow", !take.TooSlow);
+        Check("a window exactly as long as its audio is not slow", take.SlowWindows == 1);
         now += 2 * limit; take.Append(Tone(1000)); var third = take.Next()!; take.Begin(third);
         now += Math.Max(AudioMs(third), LiveSession.SlowWindowFloorMs) + 1; take.Complete(third, [new(0, 8000, " Copper kettle lid", .05)]);
-        Check("slow, quick, slow is not two in a row", !take.TooSlow);
+        Check("second slow window keeps live words going", take.SlowWindows == 2 && !take.Failed);
         now += 100_000; take.Append(Tone(1000)); var fourth = take.Next()!; take.Begin(fourth);
         now += Math.Max(AudioMs(fourth), LiveSession.SlowWindowFloorMs) + 1; take.Complete(fourth, [new(0, 9000, " Copper kettle lid on", .05)]);
-        Check("two slow windows in a row end live words and keep the words shown", take.TooSlow && take.Text.Trim() == "Copper kettle lid on" && !take.Failed);
+        Check("consecutive slow windows never stop live words", take.SlowWindows == 3 && take.Text.Trim() == "Copper kettle lid on" && !take.Failed);
         now += 100_000; take.Append(Tone(2000));
-        Check("after that nothing more is planned for the take", take.Next() == null && !take.Busy);
+        var fifth = take.Next();
+        Check("live words still plan a next window after slow windows", fifth != null && take.Busy);
+        take.Abandon(fifth!);
         Check("stopping still returns the words", take.Close().Trim() == "Copper kettle lid on");
 
-        // A window canceled at the limit (no result) counts as slow too.
         long clock2 = 0; var canceled = new LiveSession(31, clock: () => clock2);
         canceled.Append(Tone(1000)); var a = canceled.Next()!; canceled.Begin(a);
         clock2 = LiveSession.WindowLimitMs; canceled.Abandon(a);
         clock2 += LiveSession.WindowLimitMs; canceled.Append(Tone(1000)); var b = canceled.Next()!; canceled.Begin(b);
-        clock2 += 1; canceled.Abandon(b); // the recognizer's clock, not the session's, decides when a window is canceled
-        Check("two windows canceled at the limit end live words", canceled.TooSlow && LiveSession.WindowLimitMs == 10_000);
+        clock2 += 1; canceled.Abandon(b);
+        clock2 += LiveSession.WindowLimitMs; canceled.Append(Tone(1000));
+        Check("windows canceled at the limit are skipped without stopping live words", canceled.SlowWindows == 2 && canceled.Next() != null && LiveSession.WindowLimitMs == 10_000);
 
-        // Waiting for the worker (a launch prewarm, a model load) is not slowness: the clock starts at Begin.
         long clock5 = 0; var waited = new LiveSession(34, clock: () => clock5);
         waited.Append(Tone(1000)); var w1 = waited.Next()!;
         clock5 = 8000; waited.Begin(w1); clock5 = 8500; waited.Complete(w1, [new(0, 1000, " Lantern", .05)]);
         clock5 = 9000; waited.Append(Tone(1000)); var w2 = waited.Next();
         Check("the rest after a waited window is its 500 ms of recognition, not the 8 s wait", w2 != null && w2.Sequence == 1);
         clock5 = 17_000; waited.Begin(w2!); clock5 = 17_400; waited.Complete(w2!, [new(0, 2000, " Lantern light", .05)]);
-        Check("an 8 s wait for the worker before a short window is not slow", !waited.TooSlow && waited.Text.Trim() == "Lantern light");
+        Check("an 8 s wait for the worker before a short window is not slow", waited.SlowWindows == 0 && waited.Text.Trim() == "Lantern light");
         long clock6 = 0; var neverBegan = new LiveSession(35, clock: () => clock6);
         neverBegan.Append(Tone(1000)); var n1 = neverBegan.Next()!; clock6 = 20_000; neverBegan.Abandon(n1);
         clock6 = 20_100; neverBegan.Append(Tone(1000)); var n2 = neverBegan.Next();
         Check("a window canceled before it ran leaves no rest behind", n2 != null);
         clock6 = 41_000; neverBegan.Abandon(n2!);
-        Check("windows canceled while still waiting for the worker never count as slow", !neverBegan.TooSlow);
+        Check("windows canceled while still waiting for the worker never count as slow", neverBegan.SlowWindows == 0);
         clock6 = 100_000; neverBegan.Append(Tone(1000)); var n3 = neverBegan.Next();
         Check("live words go on after waits", n3 != null);
-        neverBegan.Begin(n1); // not the window in flight: ignored
+        neverBegan.Begin(n1);
         clock6 = 100_000 + LiveSession.SlowWindowFloorMs + 1; neverBegan.Complete(n3!, [new(0, 3000, " Lamp", .05)]);
-        Check("Begin for a window that is not in flight is ignored; the live one was never begun, so it is not judged", !neverBegan.TooSlow && neverBegan.Text.Trim() == "Lamp");
+        Check("Begin for a window that is not in flight is ignored", neverBegan.SlowWindows == 0 && neverBegan.Text.Trim() == "Lamp");
 
-        // A stop cancels the window in flight; that is not slowness and must not end anything for the next take.
         long clock3 = 0; var stopped = new LiveSession(32, clock: () => clock3);
         stopped.Append(Tone(1000)); var c0 = stopped.Next()!; stopped.Begin(c0);
-        clock3 = LiveSession.SlowWindowFloorMs + 1; stopped.Complete(c0, [new(0, 1000, " Slow", .05)]); // one slow window
+        clock3 = LiveSession.SlowWindowFloorMs + 1; stopped.Complete(c0, [new(0, 1000, " Slow", .05)]);
         clock3 *= 2; stopped.Append(Tone(1000)); var c = stopped.Next()!; stopped.Begin(c);
         clock3 += 50_000; stopped.Close(); stopped.Abandon(c);
-        Check("a window canceled by the stop does not count as a second slow window", !stopped.TooSlow);
+        Check("a window canceled by the stop does not count as a second slow window", stopped.SlowWindows == 1);
 
-        // Fast machine: a 15 s window in 1 s on the test VM is far from slow.
         long clock4 = 0; var quick = new LiveSession(33, clock: () => clock4);
         quick.Append(Tone(15_000)); var d = quick.Next()!; quick.Begin(d); clock4 = 1000; quick.Complete(d, [new(0, 15_000, " Harbor", .05)]);
         clock4 = 3000; quick.Append(Tone(2000)); var e = quick.Next()!; quick.Begin(e); clock4 = 4000; quick.Complete(e, [new(0, 17_000, " Harbor light", .05)]);
-        Check("quick windows never trip the slow rule", !quick.TooSlow && quick.Inferences == 2);
-        Check("the note tells the person what happens next", LiveTake.TooSlowNote.Contains("when you stop") && LiveTake.TooSlowNote.Length <= 60);
+        Check("quick windows never trip the slow count", quick.SlowWindows == 0 && quick.Inferences == 2);
     }
 
     static short[] Tone(int milliseconds, double amplitude = .2) =>

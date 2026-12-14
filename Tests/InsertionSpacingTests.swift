@@ -13,7 +13,7 @@ struct InsertionSpacingTests {
         #expect(atEnd("Just like this.", after: "It runs together.") == " Just like this.")
         #expect(atEnd("Next sentence.", after: "First sentence. ") == "Next sentence.")
         #expect(atEnd("Next paragraph.", after: "First paragraph.\n\n") == "Next paragraph.")
-        #expect(atEnd("First sentence.", after: "") == "First sentence.")
+        #expect(atEnd("First sentence.", after: "") == "First sentence. ")
     }
 
     @Test func replacementsFragmentsAndPunctuationKeepTheirMeaning() {
@@ -62,8 +62,7 @@ struct InsertionSpacingTests {
             editor.isRichText = rich
             for sentence in ["It runs together.", "Just like this."] {
                 let payload = InsertionSpacing.prepare(sentence, value: editor.string, selection: editor.selectedRange())
-                board.clearContents()
-                #expect(board.writeObjects([try #require(TextInjector.clipboardItem(text: payload.text, formatted: nil, sessionID: "fixture", private: true))]))
+                #expect(PasteboardSnapshot.write([try #require(TextInjector.clipboardItem(text: payload.text, formatted: nil, sessionID: "fixture", private: true))], to: board) != nil)
                 #expect(editor.readSelection(from: board))
                 editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
             }

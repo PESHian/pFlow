@@ -7,129 +7,19 @@ namespace PFlow.Core;
 /// and saved values match the Mac app (`LiveTextMode.swift`).
 public static class LiveTextModes
 {
-    public const string Off = "off", TypeInApp = "type";
-    /// "Preview in pFlow" was a third choice until 2026-10-22; Type mode shows
-    /// the same card whenever it cannot type, so a saved preview loads as Type.
+    public const string Off = "off", Show = "type";
     const string RetiredPreview = "preview";
-    /// A choice shows its label wherever it is displayed as text.
     public sealed record Choice(string Id, string Title) { public override string ToString() => Title; }
-    public static readonly IReadOnlyList<Choice> All = [new(Off, "Off"), new(TypeInApp, "Type in the current app")];
+    public static readonly IReadOnlyList<Choice> All = [new(Off, "Off"), new(Show, "Show words while I talk")];
 
-    /// Missing or unknown saved values are Off, so existing installs keep
-    /// today's behavior until the person picks something else.
-    public static string Resolve(string? value) => value is TypeInApp or RetiredPreview ? TypeInApp : Off;
+    public static string Resolve(string? value) => value is Show or "show" or RetiredPreview ? Show : Off;
 
-    /// Typing into the app also shows the card, which says when typing
-    /// stopped or the app does not allow it.
     public static bool ShowsPreview(string? value) => Resolve(value) != Off;
 
-    /// W10: how long the app path may wait (a field still getting ready, a key held) before the words
-    /// show in pFlow's preview instead.
-    public const int WaitMs = 1000;
-
-    /// W10, the one rule for where a take's live words show while the person speaks (as on the Mac,
-    /// where the coordinator shows the card whenever typing is not going on). Off shows nothing live.
-    /// Type in the current app: while pFlow writes into the app the words are there, and only the small
-    /// recording control shows; whenever the app path is not writing (never started, waiting longer
-    /// than WaitMs, or stopped) the words show in the preview card, with its note. When live recognition
-    /// itself stops (too slow, the worker failed), the card shows the plain line that says so.
-    public static bool ShowsCard(string? value, LiveTypingState typing, long waitedMs, bool liveStopped) =>
-        Resolve(value) != Off && (liveStopped || typing switch {
-            LiveTypingState.Writing => false,
-            LiveTypingState.Waiting => waitedMs >= WaitMs,
-            _ => true
-        });
-
     public static string Note(string? value) => Resolve(value) switch {
-        TypeInApp => "Types your words into the app as you talk, a little behind, and puts in the finished text when you stop. If you move the cursor, type, or switch apps, typing stops and the finished text is saved in History. If the words cannot go in, a card with Copy shows them when you stop. Template styles such as bold arrive as plain text.",
+        Show => "Shows your words at the cursor while you talk, or in pFlow's preview when an app does not allow it, and pastes the finished text when you stop.",
         _ => "Words appear in your app after you stop talking."
     };
-}
-
-/// How a take's live typing stands while words come (W10, LiveTextModes.ShowsCard): writing into the
-/// app; waiting (the field may still get ready, or a held key holds the words back); never started; or
-/// stopped partway.
-public enum LiveTypingState { Writing, Waiting, NotStarted, Stopped }
-
-/// W10: one take's live words as the app tracks them, to decide where they show (the one rule:
-/// LiveTextModes.ShowsCard) and what the card's note says. The app tells it what happens (typing refused,
-/// the looks for the field over, a key held, typing or recognition stopped) and asks it on every change;
-/// whether pFlow is typing now is the app's own (its typing slot), passed in. Times are milliseconds.
-public sealed class LiveWordsPlace
-{
-    long started;
-    long? heldSince;
-    /// The field may still get ready: W4b looks, or Chromium placeholder looks, are still to come.
-    public bool Looking { get; private set; }
-    public LiveStop? Stopped { get; private set; }
-    public string? LiveStopNote { get; private set; }
-    public string? StartNote { get; private set; }
-
-    public void Begin(long now) { started = now; heldSince = null; KeyUp = Looking = false; Stopped = null; LiveStopNote = StartNote = null; }
-    /// Typing did not start; `looking` when the field gets more looks before the card takes over.
-    public void Refused(LiveStop stop, bool looking) { StartNote = LiveInlineText.PreviewNote(stop); Looking = looking; }
-    public void LooksOver() => Looking = false;
-    /// A key holds the words back (or no longer does), as a transcript update found. True when that changed.
-    public bool Held(bool held, long now)
-    {
-        KeyUp = false;
-        if (held == (heldSince != null)) return false;
-        heldSince = held ? now : null; return true;
-    }
-    /// Fix round 1: the held key was let go between updates (in silence no update comes). The words stay in the card
-    /// until the next update types them, but the note no longer says a key is held.
-    public bool KeyUp { get; private set; }
-    public void Released() { if (heldSince != null) KeyUp = true; }
-    /// A key holds the words back right now, as far as pFlow knows: worth re-checking on a short timer.
-    public bool HeldDown => heldSince != null && !KeyUp;
-    public void TypingStopped(LiveStop stop) { Stopped = stop; heldSince = null; KeyUp = false; }
-    public void RecognitionStopped(string note) => LiveStopNote = note;
-
-    /// Once the take stops recording nothing waits any more: the finished words go in now.
-    public LiveTypingState State(bool recording, bool typing) =>
-        Stopped != null ? LiveTypingState.Stopped
-        : typing ? heldSince != null && recording ? LiveTypingState.Waiting : LiveTypingState.Writing
-        : Looking && recording ? LiveTypingState.Waiting : LiveTypingState.NotStarted;
-    public long Waited(long now) => now - (heldSince ?? started);
-    public bool Shows(string? mode, bool recording, bool typing, long now) => LiveTextModes.ShowsCard(mode, State(recording, typing), Waited(now), LiveStopNote != null);
-
-    /// The card's note while the person speaks; null for the app's own "Typing in …" note (the key was let go and
-    /// the next words go into the app).
-    public string? Note(bool recording, bool typing) => LiveStopNote ?? (Stopped is LiveStop stop ? LiveInlineText.StoppedNote(stop)
-        : State(recording, typing) == LiveTypingState.Waiting && typing ? KeyUp ? null : LiveInlineText.HeldBackNote
-        : StartNote ?? LiveInlineText.PreviewNote(LiveStop.Unsupported));
-
-    /// Why the words show in the card, for the log (no words).
-    public string Why(bool recording, bool typing) => LiveStopNote != null ? "live words stopped" : State(recording, typing) switch {
-        LiveTypingState.Stopped => "typing stopped (" + Stopped + ")",
-        LiveTypingState.Waiting => typing ? "a key is held" : "the field is not ready",
-        _ => "typing did not start"
-    };
-}
-
-/// W4b: one more try before the preview. When the field cannot take live words at the start for a
-/// reason that can pass (the field went away, a COM error, the caret or the text could not be read,
-/// focus still settling), pFlow looks again about 0.3 s and 0.8 s into the take, in the same window and
-/// focused control (never another window), and starts live typing if it works then. Every other
-/// refusal (a password field, an admin app, a kind of field pFlow cannot type into) goes to the preview
-/// at once; the preview stays the last resort.
-public static class LiveStartRetry
-{
-    public static readonly int[] LooksMs = [300, 800];
-    /// The reasons that can pass, as the field checks word them.
-    public const string WentAway = "field went away", CaretUnreadable = "caret unreadable", Settling = "focus still settling", TextUnreadable = "field text unreadable";
-    static readonly string[] Passing = [WentAway, CaretUnreadable, Settling, TextUnreadable];
-    /// Whether a refusal (one check's reason, or several joined) names a reason that can pass.
-    public static bool CanPass(string? why) => why != null && Passing.Any(reason => why.Contains(reason, StringComparison.Ordinal));
-    /// Fix round 1: the looks are held to the very element focused at key down (its UI Automation runtime id; in
-    /// Chromium every field shares one window, so the window and control alone cannot tell two fields apart). No
-    /// element id at key down: no looks, the preview at once.
-    public static bool Looks(string? why, int[]? atKeyDown) => CanPass(why) && atKeyDown is { Length: > 0 };
-    /// The same element as at key down: equal, non-empty runtime ids.
-    public static bool SameElement(int[]? atKeyDown, int[]? now) => atKeyDown is { Length: > 0 } && now != null && now.AsSpan().SequenceEqual(atKeyDown);
-    /// A look may start typing only at the same spot (InsertionTarget.SameSpot: same window, process and element,
-    /// same text and caret when they were read) and only if the person has not clicked or typed since key down.
-    public static bool Adopts(bool sameSpot, bool personActed) => sameSpot && !personActed;
 }
 
 /// One step of a take's transcript. `Text` is the whole transcript so far,
@@ -147,8 +37,7 @@ public sealed class LiveTranscriptReconciler
     public Phases Phase { get; private set; } = Phases.Idle;
     public string Text { get; private set; } = "";
     long? lastSequence;
-    /// The newest accepted update. A repeat of the same words still moves it,
-    /// which is how the last words settle for live typing.
+    /// The newest accepted update. A repeat of the same words still moves it.
     public long? LastSequence => lastSequence;
 
     public void Begin(string session) { Session = session; Phase = Phases.Open; Text = ""; lastSequence = null; }

@@ -125,19 +125,6 @@ struct ActivationKeyTests {
         #expect(tap.handle(keyCode: code, down: false, isRepeat: false, flags: [], key: f8) == (false, nil))
     }
 
-    // MARK: Held keys
-
-    /// The key the tap takes is not the person acting: holding it doesn't
-    /// hold back live words or the paste. Any other key still does.
-    @Test func theTakenKeyHeldIsNotSomethingHeld() {
-        let f8Code = CGKeyCode(kVK_F8)
-        let none: (CGMouseButton) -> Bool = { _ in false }
-        #expect(!PersonInput.somethingHeld(ignoring: f8Code, button: none, key: { $0 == f8Code }))
-        #expect(PersonInput.somethingHeld(ignoring: nil, button: none, key: { $0 == f8Code }))
-        #expect(PersonInput.somethingHeld(ignoring: f8Code, button: none, key: { $0 == f8Code || $0 == CGKeyCode(kVK_ANSI_A) }))
-        #expect(PersonInput.somethingHeld(ignoring: f8Code, button: { $0 == .left }, key: { _ in false }))
-    }
-
     // MARK: Learning
 
     private func flags(_ code: Int, down: Bool) -> UInt64 {

@@ -11,9 +11,13 @@ internal sealed partial class SettingsWindow : Window
     readonly KeyboardHook keyboard;
     readonly Action appearance;
     readonly Func<bool> busy;
+    readonly SoundPreview soundPreview;
+    readonly ComboBox soundChoice = new() { DisplayMemberPath = "Name", Margin = new Thickness(0, 0, 0, 10) };
+    internal void StopPreview() { soundPreview.Cancel(); soundChoice.IsEnabled = false; }
     readonly Action? checkUpdates;
     Action? cancelKeySelection;
     DownloadControl textDownload = null!;
+    DownloadControl? speechDownload;
     readonly TextBlock modelStatus = Text("");
     readonly TextBlock processingTime = Text("Processing time appears here after your next dictation.");
     readonly ContentControl page = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
@@ -23,6 +27,8 @@ internal sealed partial class SettingsWindow : Window
     {
         this.store = store; this.whisper = whisper; this.keyboard = keyboard; this.appearance = appearance; this.busy = busy;
         this.textModel = textModel; this.checkUpdates = checkUpdates;
+        soundPreview = new SoundPreview(store.Preferences, busy, start => Program.PlaySound(store.Preferences.RecordingSound, start, preview: true));
+        OnSettingsLoad(store, textModel);
         Title = "pFlow by Pesh"; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var area = SystemParameters.WorkArea; double availableWidth = Math.Max(240, area.Width - 32), availableHeight = Math.Max(240, area.Height - 32);
         Width = Math.Min(460, availableWidth); Height = Math.Min(740, availableHeight); MinWidth = Math.Min(420, availableWidth); MinHeight = Math.Min(420, availableHeight);
@@ -34,8 +40,8 @@ internal sealed partial class SettingsWindow : Window
         canvas.Children.Add(glow); canvas.Children.Add(blend); canvas.Children.Add(page); Content = canvas;
         home = Scroll(General()); ShowHome(); ApplyTheme(); SourceInitialized += (_, _) => ApplyTheme();
         processingTime.Text = ProcessingTimes.Read(store.DirectoryPath);
-        var timingRefresh = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(1), System.Windows.Threading.DispatcherPriority.Background, (_, _) => { if (IsVisible && !busy()) { processingTime.Text = ProcessingTimes.Read(store.DirectoryPath); } }, Dispatcher);
-        Closed += (_, _) => { textDownload?.Cancel(); timingRefresh.Stop(); };
+        var timingRefresh = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(1), System.Windows.Threading.DispatcherPriority.Background, (_, _) => { if (IsVisible && !busy()) { soundChoice.IsEnabled = true; processingTime.Text = ProcessingTimes.Read(store.DirectoryPath); } }, Dispatcher);
+        Closed += (_, _) => { soundPreview.Cancel(); textDownload?.Cancel(); speechDownload?.Cancel(); timingRefresh.Stop(); };
     }
     static StackPanel Panel() => new() { Margin = new Thickness(20) };
     static TextBlock Text(string value) => new() { Text = value, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 5), LineHeight = 19 };
@@ -111,22 +117,24 @@ internal sealed partial class SettingsWindow : Window
     }
     void Save() { try { store.SavePreferences(); appearance(); ApplyTheme(); } catch (Exception error) { MessageBox.Show(error.Message, "Settings were not saved"); } }
     void ApplyTheme() => PeshTheme.Apply(this, store.Preferences);
-    void Check(StackPanel panel, string label, bool value, Action<bool> change)
+    void Check(StackPanel panel, string label, string explanation, bool value, Action<bool> change)
     {
         var check = new CheckBox { Content = label, IsChecked = value, Margin = new Thickness(0, 1, 0, 1) };
         System.Windows.Automation.AutomationProperties.SetName(check, label);
         void Changed(object sender, RoutedEventArgs e) { change(check.IsChecked == true); Save(); }
         check.Checked += Changed; check.Unchecked += Changed; panel.Children.Add(check);
+        var line = Muted(explanation); line.Margin = new Thickness(1, 0, 1, 10); panel.Children.Add(line);
+        System.Windows.Automation.AutomationProperties.SetHelpText(check, explanation);
     }
     UIElement General()
     {
         var root = Panel(); root.Children.Add(Header());
         AppearanceCard(root);
         StackPanel p;
-        Navigate(root, "Templates", "Choose a report format or use plain dictation.", Templates);
+        Navigate(root, "Templates", "Choose a report format or use plain dictation.", Templates, cache: false);
         Navigate(root, "Usage statistics", "Daily words, speaking pace, and activity by app.", Statistics, false);
-        Navigate(root, "View history", "Browse and copy past transcripts.", History, cache: false);
-        Navigate(root, "Dictionary", "Teach pFlow names and words it often gets wrong.", Dictionary);
+        Navigate(root, "View history", "Find a past dictation and copy it.", History, cache: false);
+        Navigate(root, "Dictionary", "Help pFlow learn words and names it misses.", Dictionary);
         p = Section(root, "Shortcut"); p.Children.Add(Text("Activation key"));
         var activation = new ComboBox { ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey, keyboard.LayoutHasAltGr), DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = store.Preferences.ActivationKey, Margin = new Thickness(0, 0, 0, 8) };
         var optionStyle = new Style(typeof(ComboBoxItem), (Style)FindResource(typeof(ComboBoxItem)));
@@ -145,9 +153,9 @@ internal sealed partial class SettingsWindow : Window
         System.Windows.Threading.DispatcherTimer timeout = null!;
         learn = Button("Press a key", BeginSelection); cancelKey = Button("Cancel key selection", () => CancelSelection()); cancelKey.Visibility = Visibility.Collapsed;
         var keyButtons = new WrapPanel(); keyButtons.Children.Add(learn); keyButtons.Children.Add(cancelKey); p.Children.Add(keyButtons);
-        p.Children.Add(Text("Fn works only if your keyboard sends it as a keyboard key to Windows. Menu / App and App buttons may have different names; press yours to detect it. Escape cancels key selection and dictation."));
+        p.Children.Add(Text("Fn works only if your keyboard sends it as a keyboard key to Windows. Menu / App and App buttons may have different names; press yours to detect it. Escape cancels key selection."));
         timeout = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(15),System.Windows.Threading.DispatcherPriority.Background,(_,_) => CancelSelection("No usable key was detected. Try another key. Some Fn buttons send no keyboard key to Windows."),Dispatcher); timeout.Stop();
-        string ShortcutHelp() => $"Hold {KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))} to dictate. Release to insert. Double-tap within 300 ms for continuous recording; tap again to finish. Escape cancels. You can also click the waveform to start and stop; drag it to move.";
+        string ShortcutHelp() => $"Hold {KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))} to dictate. Release to insert. Double-tap within 300 ms for continuous recording; tap again to finish. You can also click the waveform to start and stop; drag it to move.";
         void RefreshPicker() {
             updatingPicker = true;
             try { activation.ItemsSource = KeyLabels.Options(store.Preferences.ActivationKey, keyboard.LayoutHasAltGr); activation.SelectedValue = store.Preferences.ActivationKey; }
@@ -191,37 +199,69 @@ internal sealed partial class SettingsWindow : Window
         var mapping = Text("Press an activation key to check what this keyboard sends."); mapping.FontSize = 12; mapping.SetResourceReference(TextBlock.ForegroundProperty,"PeshMuted"); p.Children.Add(mapping);
         void Mapping(uint vk, uint scan) {
             var selected = ActivationKeys.Resolve(keyboard.ActivationKey);
-            mapping.Text = $"Last detected: {KeyLabels.Name(selected.Matches(vk,scan) ? selected : ActivationKeys.FromEvent(vk,scan))}. Keep Mac dictation off when checking VM keys.";
+            mapping.Text = $"Last detected: {KeyLabels.Name(selected.Matches(vk,scan) ? selected : ActivationKeys.FromEvent(vk,scan))}.";
         }
         keyboard.PhysicalKey += Mapping; keyboard.KeyCaptured += Captured;
         Deactivated += (_,_) => CancelSelection(); StateChanged += (_,_) => { if (WindowState == WindowState.Minimized) CancelSelection(); };
         Closed += (_,_) => { CancelSelection(); timeout.Stop(); keyboard.PhysicalKey -= Mapping; keyboard.KeyCaptured -= Captured; };
         p = Section(root, "Live text");
-        // Read when the next recording starts; a recording in progress keeps its choice.
-        // All three choices stay visible, like the Mac app.
-        var liveChoices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new Thickness(-5, 0, -5, 8) };
-        var liveNote = Text(LiveTextModes.Note(store.Preferences.LiveTextMode)); liveNote.FontSize = 12; liveNote.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted");
         string saved = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
-        foreach (var choice in LiveTextModes.All) {
-            var option = Option(choice.Id, choice.Title, "LiveText", saved == choice.Id, "AppearanceChoice", () => {
-                store.Preferences.LiveTextMode = choice.Id; store.SavePreferences(); liveNote.Text = LiveTextModes.Note(choice.Id);
+        var liveSetupNote = Muted("Live words at the cursor need the pFlow installer's permission step. Run pFlow Setup again to turn them on; until then, pFlow uses its preview.");
+        liveSetupNote.Margin = new Thickness(0, 6, 0, 4);
+        void RefreshLiveSetup(string mode) => liveSetupNote.Visibility = LiveTextModes.ShowsPreview(mode) && !TextServiceRegistration.IsRegistered()
+            ? Visibility.Visible : Visibility.Collapsed;
+        Check(p, "Show my words in the app while I talk",
+            "On: your words show at the cursor as you speak. If an app cannot show them, a small preview does. Off: your words go in after you stop talking.",
+            saved == LiveTextModes.Show, on => {
+                store.Preferences.LiveTextMode = on ? LiveTextModes.Show : LiveTextModes.Off;
+                RefreshLiveSetup(store.Preferences.LiveTextMode);
             });
-            option.Content = new TextBlock { Text = choice.Title, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, FontSize = 12, FontWeight = FontWeights.SemiBold };
-            option.Margin = new Thickness(5, 0, 5, 0); option.MinHeight = 52; liveChoices.Children.Add(option);
-        }
-        p.Children.Add(liveChoices); p.Children.Add(liveNote);
+        RefreshLiveSetup(saved);
+        p.Children.Add(liveSetupNote);
         p = Section(root, "Dictation");
-        Check(p, "Copy dictation to clipboard after insertion", store.Preferences.CopyDictationToClipboard, x => store.Preferences.CopyDictationToClipboard = x);
-        Check(p, "Quiet start and stop sounds", store.Preferences.Sounds, x => store.Preferences.Sounds = x);
-        Check(p, "Group long narrations into paragraphs", store.Preferences.Paragraphs, x => store.Preferences.Paragraphs = x);
-        Check(p, "Clean up dictation (English)", store.Preferences.Cleanup, x => store.Preferences.Cleanup = x);
-        p.Children.Add(Text("Cleanup removes filler words and fixes capitals and spacing right away. Other languages keep their recognized words."));
+        Check(p, "Keep my words on the clipboard after pasting",
+            "On: you can paste your words again. Off: you keep what you copied before.",
+            store.Preferences.CopyDictationToClipboard, x => store.Preferences.CopyDictationToClipboard = x);
+        var soundRow = new StackPanel { Visibility = store.Preferences.Sounds ? Visibility.Visible : Visibility.Collapsed };
+        Check(p, SoundPreference.Label, "On: you hear a short sound each time. Off: no sound.",
+            store.Preferences.Sounds, on => {
+                SoundPreference.Apply(store.Preferences, on);
+                if (!on) soundPreview.Cancel();
+                soundRow.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            });
+        soundRow.Children.Add(Text("Choose the sound"));
+        System.Windows.Automation.AutomationProperties.SetName(soundChoice, "Choose the sound");
+        soundChoice.ItemsSource = RecordingSound.All;
+        soundChoice.SelectedItem = RecordingSound.Resolve(store.Preferences.RecordingSound);
+        soundChoice.IsEnabled = !busy();
+        soundChoice.SelectionChanged += (_, _) => {
+            if (soundChoice.SelectedItem is not RecordingSound choice) return;
+            store.Preferences.RecordingSound = choice.Id;
+            Save();
+            _ = soundPreview.Play();
+        };
+        soundRow.Children.Add(soundChoice); p.Children.Add(soundRow);
+        Check(p, "Split long dictations into paragraphs",
+            "On: pFlow starts new paragraphs between sentences. Off: pFlow adds no paragraph breaks.",
+            store.Preferences.Paragraphs, x => store.Preferences.Paragraphs = x);
+        Check(p, "Tidy up my words after I stop talking",
+            "On: pFlow removes filler words and fixes capitals and spacing in English. Off: your words go in just as you said them.",
+            store.Preferences.Cleanup, x => store.Preferences.Cleanup = x);
         p = Section(root, "Report templates (optional)");
         if (textModel.Supported) {
-        Check(p, "Use the local text model for report templates", store.Preferences.UseLocalAI, x => store.Preferences.UseLocalAI = x);
-        p.Children.Add(Text("A report template with its own sections uses the local text model to sort your sentences into them; it keeps every word as spoken. Plain dictation and full narrative templates never use it."));
-        modelStatus.Text = textModel.Status; p.Children.Add(modelStatus);
-        textDownload = new DownloadControl("Text model", LocalTextModel.Current.Size, () => textModel.CurrentInstalled, textModel.Download, Blocked, () => modelStatus.Text = textModel.Status); p.Children.Add(textDownload);
+            var ai = new StackPanel();
+            Check(ai, "Use AI on this PC to sort reports and fix spellings",
+                "On: a downloaded AI model sorts report sections and helps pick dictionary spellings. Off: pFlow does not use it, and templates that need it are switched off.",
+                store.Preferences.UseLocalAI, x => OnUseLocalAIChanged(store, textModel, x));
+            void RefreshModel() {
+                ai.Visibility = textModel.CurrentInstalled ? Visibility.Visible : Visibility.Collapsed;
+                modelStatus.Visibility = textModel.CurrentInstalled ? Visibility.Collapsed : Visibility.Visible;
+                modelStatus.Text = textModel.Status;
+            }
+            RefreshModel();
+            p.Children.Add(ai); p.Children.Add(modelStatus);
+            textDownload = new DownloadControl("Text model", LocalTextModel.Current.Size, () => textModel.CurrentInstalled, textModel.Download, Blocked, RefreshModel);
+            p.Children.Add(textDownload);
         } else p.Children.Add(Text(LocalTextModel.UnsupportedReason));
         p = Section(root, "Speech recognition");
         p.Children.Add(Text("Language"));
@@ -231,31 +271,55 @@ internal sealed partial class SettingsWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(language, "Speech language");
         language.SelectionChanged += (_, _) => { if (language.SelectedValue is string value) { store.Preferences.Language = value; store.SavePreferences(); } };
         p.Children.Add(language);
-        // Both listeners ship in the installer; the saved choice applies to the next take.
+        // A model-free update keeps Whisper while the new listener downloads.
         var listeners = new[] { new { Id = SpeechListeners.Whisper, Name = "Whisper small" }, new { Id = SpeechListeners.Parakeet, Name = "Parakeet v3 (default)" } };
         p.Children.Add(Text("Speech listener"));
         var listener = new ComboBox { ItemsSource = listeners, DisplayMemberPath = "Name", SelectedValuePath = "Id", SelectedValue = SpeechListeners.Resolve(store.Preferences.SpeechListener), Margin = new Thickness(0, 0, 0, 10) };
-        listener.IsEnabled = !busy();
-        listener.SelectionChanged += (_, _) => { if (listener.SelectedValue is string value) { store.Preferences.SpeechListener = value; store.SavePreferences(); } };
-        p.Children.Add(listener);
-        p.Children.Add(Muted("Both are included. Whisper shows live words and is the backup if Parakeet cannot finish. Parakeet supports 25 languages on x64 and ARM64; other languages and x86 use Whisper."));
         var speechModel = Text("");
+        listener.IsEnabled = !busy();
+        listener.SelectionChanged += async (_, _) => {
+            if (listener.SelectedValue is not string value || value == SpeechListeners.Resolve(store.Preferences.SpeechListener)) return;
+            if (value == SpeechListeners.Parakeet) {
+                listener.IsEnabled = false;
+                try { await whisper.ParakeetModelDownload.Verify(CancellationToken.None); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) {
+                    listener.SelectedValue = SpeechListeners.Resolve(store.Preferences.SpeechListener);
+                    MessageBox.Show("Download Parakeet below before switching. Whisper is still available.", "pFlow"); return;
+                } finally { listener.IsEnabled = !busy(); }
+            }
+            string previous = store.Preferences.SpeechListener;
+            try { store.Preferences.SpeechListener = value; store.SavePreferences(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+                store.Preferences.SpeechListener = previous; listener.SelectedValue = previous;
+                MessageBox.Show("Your listener choice could not be saved. Your current listener is still selected.", "pFlow");
+            }
+            ShowSpeechStatus();
+        };
+        p.Children.Add(listener);
+        p.Children.Add(Muted("Whisper shows live words and is the backup if Parakeet cannot finish. Parakeet supports 25 languages on x64 and ARM64; other languages and x86 use Whisper."));
         void ShowSpeechStatus() {
             bool parakeet = SpeechListeners.Resolve(store.Preferences.SpeechListener) == SpeechListeners.Parakeet;
             long size = parakeet ? ParakeetModel.Files.Sum(f => f.Bytes) : SpeechModels.Small.Bytes;
             bool present = parakeet ? whisper.ParakeetFilesPresent : whisper.FilesPresent;
             bool supported = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X86;
+            // The download control already shows the installed Parakeet status.
+            speechModel.Visibility = parakeet && supported && present ? Visibility.Collapsed : Visibility.Visible;
             speechModel.Text = parakeet && !supported ? "Not available on this processor · Whisper works offline" : present ? $"Downloaded · {FileSize.Describe(size)} · works offline"
-                : "Not installed · reinstall pFlow to restore this listener";
+                : "Not downloaded · choose Download below";
             System.Windows.Automation.AutomationProperties.SetName(speechModel, speechModel.Text);
         }
-        ShowSpeechStatus(); listener.SelectionChanged += (_, _) => ShowSpeechStatus(); p.Children.Add(speechModel);
+        ShowSpeechStatus(); p.Children.Add(speechModel);
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X86) {
+            speechDownload = new DownloadControl("Parakeet", ParakeetModel.Files.Sum(f => f.Bytes), () => whisper.ParakeetFilesPresent, whisper.ParakeetModelDownload.Download, Blocked, ShowSpeechStatus);
+            p.Children.Add(speechDownload);
+        }
         if (whisper.OwnCopyNote is { } ownCopy) { var note = Text(ownCopy); note.FontSize = 12; note.SetResourceReference(TextBlock.ForegroundProperty, "PeshMuted"); p.Children.Add(note); }
         p.Children.Add(processingTime);
         p.Children.Add(Text($"Microphone devices: {WaveRecorder.waveInGetNumDevs()}. Windows microphone access must allow desktop apps."));
         p = Section(root, "General");
         using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-            Check(p, "Launch pFlow when I sign in", run?.GetValue(ThisCopy.Identity.RunValue) != null, SetStartup);
+            Check(p, "Open pFlow when I sign in", "On: pFlow opens automatically. Off: you open it yourself.",
+                run?.GetValue(ThisCopy.Identity.RunValue) != null, SetStartup);
         p = Section(root, "Updates"); p.Children.Add(Text("pFlow " + UpdateWindow.CurrentVersion + " · " + whisper.EngineDescription));
         p.Children.Add(Button("Check for updates", () => this.checkUpdates?.Invoke()));
         p.Children.Add(Text("Checks GitHub only when you ask. Settings and History are kept during updates."));
@@ -268,14 +332,12 @@ internal sealed partial class SettingsWindow : Window
     void Troubleshooting(StackPanel p)
     {
         bool on = store.Preferences.TroubleshootingLog;
-        var note = Muted(TroubleshootingSave.Note(on));
         var save = new StackPanel { Visibility = on ? Visibility.Visible : Visibility.Collapsed };
         var saved = Muted(""); saved.Visibility = Visibility.Collapsed;
-        Check(p, TroubleshootingSave.Title, on, x => {
+        Check(p, TroubleshootingSave.Title, TroubleshootingSave.Note, on, x => {
             store.Preferences.TroubleshootingLog = x; InsertionLog.Log?.Switch(x);
-            note.Text = TroubleshootingSave.Note(x); save.Visibility = x ? Visibility.Visible : Visibility.Collapsed; saved.Visibility = Visibility.Collapsed;
+            save.Visibility = x ? Visibility.Visible : Visibility.Collapsed; saved.Visibility = Visibility.Collapsed;
         });
-        p.Children.Add(note);
         var rule = new Border { Height = 1, Margin = new Thickness(0, 10, 0, 6) }; rule.SetResourceReference(Border.BackgroundProperty, "PeshBorder"); save.Children.Add(rule);
         var title = Text(TroubleshootingSave.SaveTitle); title.FontWeight = FontWeights.SemiBold; title.Margin = new Thickness(0, 2, 0, 0); save.Children.Add(title);
         save.Children.Add(Muted(TroubleshootingSave.SaveDetail));
@@ -295,7 +357,7 @@ internal sealed partial class SettingsWindow : Window
     string? Blocked() => busy() ? "Finish or cancel dictation first." : null;
     UIElement Dictionary()
     {
-        var p = Panel(); p.Children.Add(Text("Learned terms bias Whisper. Exact replacements change only whole words or phrases and never cascade."));
+        var p = Panel(); p.Children.Add(Text("Learned terms help speech recognition pick the right spelling. Exact replacements change only whole words or phrases and never cascade."));
         var terms = Pannable(new TextBox { Text = string.Join("\n", store.Preferences.DictionaryTerms), AcceptsReturn = true, Height = 100, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }); p.Children.Add(terms);
         p.Children.Add(Button("Save learned terms", () => { store.Preferences.DictionaryTerms = terms.Text.Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); Save(); }));
         var list = Pannable(new ListBox { Height = 150 }); void Refresh() => list.ItemsSource = store.Preferences.DictionaryReplacements.Select(x => $"{x.Heard} → {x.Replacement}").ToList(); Refresh(); p.Children.Add(list);
@@ -307,12 +369,10 @@ internal sealed partial class SettingsWindow : Window
     UIElement Templates()
     {
         var p = Panel();
-        if (!textModel.FilesPresent) {
-            p.Children.Add(Text(textModel.Supported ? "General notes needs a one-time text model download (2.5 GB). Plain dictation still works while it downloads." : LocalTextModel.UnsupportedReason));
-            if (textModel.Supported) p.Children.Add(Button("Get the text model in Settings", ShowHome));
-        } else if (!store.Preferences.UseLocalAI) p.Children.Add(Text("Turn on the local text model in Settings to use General notes."));
+        if (textModel.Supported && !textModel.FilesPresent)
+            p.Children.Add(Button("Get the text model in Settings", ShowHome));
         p.Children.Add(Text("General notes is an example you can use or change. Choose a template below, or use plain dictation without a format."));
-        p.Children.Add(Text("For one take, start with 'Template' and a word of the name. Say 'Template General notes. Call Sam about the roof.' for General notes. You can also start with 'Use General notes.' Choose plain dictation below to turn off the saved format."));
+        p.Children.Add(Text("For one take, start with 'Template' and the name, its spoken name or most of it. Say 'Template General notes. Call Sam about the roof.' for General notes. Choose plain dictation below to turn off the saved format."));
         var choices = new StackPanel(); p.Children.Add(choices);
         var current = Text(""); p.Children.Add(current);
         var preview = new StackPanel(); p.Children.Add(preview);
@@ -336,18 +396,40 @@ internal sealed partial class SettingsWindow : Window
             }
             preview.Children.Add(Text("When nothing was mentioned: " + selected.MissingText));
         }
+        bool refreshingChoices = false;
         void RefreshChoices() {
+            refreshingChoices = true;
+            OnSettingsLoad(store, textModel);
+            var availability = textModel.Availability(store.Preferences);
             choices.Children.Clear();
             void AddChoice(string label, DictationTemplate? template) {
-                var choice = new RadioButton { Content = label, GroupName = "ActiveTemplate", Margin = new Thickness(0, 4, 0, 4), IsChecked = template == null ? store.Preferences.ActiveTemplateId == null : store.Preferences.ActiveTemplateId == template.Id };
-                choice.SetResourceReference(Control.ForegroundProperty, "PeshText");
+                bool choosable = TemplateAvailability.CanChoose(template, availability);
+                string? reason = TemplateAvailability.UnavailableReason(template, availability);
+                var choice = new RadioButton {
+                    Content = label,
+                    GroupName = "ActiveTemplate",
+                    Margin = new Thickness(0, 4, 0, reason == null ? 4 : 1),
+                    IsEnabled = choosable,
+                    Opacity = choosable ? 1.0 : 0.55,
+                    IsChecked = template == null ? store.Preferences.ActiveTemplateId == null : store.Preferences.ActiveTemplateId == template.Id
+                };
+                choice.SetResourceReference(Control.ForegroundProperty, choosable ? "PeshText" : "PeshMuted");
                 System.Windows.Automation.AutomationProperties.SetName(choice, label);
-                choice.Checked += (_, _) => { store.Preferences.ActiveTemplateId = template?.Id; ShowTemplate(template); Save(); };
+                choice.Checked += (_, _) => {
+                    if (refreshingChoices || !OnTemplateChoiceSelected(store, textModel, template)) return;
+                    ShowTemplate(template); Save();
+                };
                 choices.Children.Add(choice);
+                if (reason != null) {
+                    var why = Muted(reason);
+                    why.Margin = new Thickness(24, 0, 0, 6);
+                    choices.Children.Add(why);
+                }
             }
             AddChoice("Plain dictation", null);
             foreach (var template in store.Preferences.Templates) AddChoice(template.Name, template);
             ShowTemplate(store.Preferences.Templates.FirstOrDefault(t => t.Id == store.Preferences.ActiveTemplateId));
+            refreshingChoices = false;
         }
         RefreshChoices(); p.Children.Add(editor);
         p.Children.Add(Button("Save template JSON", () => {
@@ -355,7 +437,7 @@ internal sealed partial class SettingsWindow : Window
                 var t = JsonSerializer.Deserialize<DictationTemplate>(editor.Text, StateStore.Json) ?? throw new InvalidDataException("Enter a template first.");
                 if (string.IsNullOrWhiteSpace(t.Name) || t.Sections == null || t.Sections.Count == 0 || t.Sections.Any(x => x == null || x.Title == null)) throw new InvalidDataException("A template needs a name and sections.");
                 int index = store.Preferences.Templates.FindIndex(x => x.Id == t.Id); if (index < 0) store.Preferences.Templates.Add(t); else store.Preferences.Templates[index] = t;
-                store.Preferences.ActiveTemplateId = t.Id; empty.Visibility = Visibility.Collapsed; RefreshChoices(); Save();
+                empty.Visibility = Visibility.Collapsed; RefreshChoices(); Save();
             } catch (Exception e) { MessageBox.Show(e.Message, "Template was not saved"); }
         }));
 

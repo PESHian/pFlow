@@ -3,6 +3,8 @@ import FoundationModels
 
 @MainActor
 protocol TemplateFormatting: AnyObject {
+    /// Text model availability for this formatter (production checks Apple Intelligence; fakes default to ready).
+    var modelAvailability: TextModelAvailability { get }
     /// nil means unavailable/failed: retain the original dictation.
     func format(_ text: String, using template: DictationTemplate, vocabulary: [String]) async -> String?
     func formatStyled(_ text: String, using template: DictationTemplate, vocabulary: [String]) async -> NSAttributedString?
@@ -11,6 +13,9 @@ protocol TemplateFormatting: AnyObject {
 }
 
 extension TemplateFormatting {
+    var modelAvailability: TextModelAvailability {
+        TextModelAvailability(supported: true, filesPresent: true, enabled: true)
+    }
     func stopWaiting() {}
 
     func formatStyled(_ text: String, using template: DictationTemplate, vocabulary: [String]) async -> NSAttributedString? {
@@ -67,6 +72,7 @@ protocol TemplateDrafting: AnyObject {
 
 @MainActor
 final class TemplateFormatter: TemplateFormatting {
+    var modelAvailability: TextModelAvailability { TextModelAvailability.current() }
     var cleanupFullDictation: () -> Bool = { true }
     /// A report is worth waiting for, but nothing else can be dictated meanwhile: past this,
     /// what is not sorted yet stays that way. Far more than ten minutes of speech needs.

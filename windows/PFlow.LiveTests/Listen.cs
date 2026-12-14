@@ -80,6 +80,7 @@ internal static partial class Program
     /// time; when it no longer holds, the run stops and nothing more is opened.
     static void MicrophoneRuleHolds()
     {
+        RequirePrivateClipboard();
         if (MicrophoneRefusal(print: false) is string why) throw new Exception("STOPPED (microphone rule): " + why + ". Nothing more was opened; the checks left are NOT RUN.");
     }
     /// VB-Cable's input as a WinMM playback device, or -1.
@@ -179,6 +180,7 @@ internal static partial class Program
         using (var play = new CablePlay(cable, Path.Combine(root, audio))) {
             await play.Wait(); await Task.Delay(400);
         }
+        RequirePrivateClipboard();
         Native.Send(Person(ListenKey, true, ListenExtended));
         for (int i = 0; i < 900 && (pflow.Store.History.Count == before || pflow.Field("recorder") != null || pflow.Phase is Phase.Processing or Phase.Inserting); i++) await Task.Delay(100);
         await Task.Delay(800);
@@ -271,10 +273,9 @@ internal static partial class Program
                 try {
                     await Refused(pflow, cable, "a password field", async () => { Front(new WindowInteropHelper(secure).Handle); await Task.Delay(300); box.Focus(); System.Windows.Input.Keyboard.Focus(box); await Task.Delay(300); }, "password fields");
                 } finally { secure.Close(); }
-                await Refused(pflow, cable, "pFlow's own window in front", async () => { pflow.Capsule.Reveal(); await Task.Delay(400); Front(new WindowInteropHelper(pflow.Capsule).Handle); await Task.Delay(400); }, "own window");
+                await Refused(pflow, cable, "pFlow's own window in front", async () => { pflow.Capsule.Set(Phase.Recording); await Task.Delay(400); Front(new WindowInteropHelper(pflow.Capsule).Handle); await Task.Delay(400); }, "own window");
             }
             if (chosen.Contains("takeend")) await TakeEnd(pflow, cable, arch);
-            if (chosen.Contains("repress")) await Part10Repress(pflow,cable);
             foreach (var (app, values) in opens.Where(o => o.Value.Count > 0)) {
                 var sorted = values.OrderBy(v => v).ToList();
                 Console.WriteLine($"LISTEN key press to microphone open {arch} {app}: n={sorted.Count} min {sorted[0]:F0} median {sorted[sorted.Count / 2]:F0} max {sorted[^1]:F0} ms (aim under 30 ms: {(sorted[^1] < 30 ? "met" : "NOT met")})");
@@ -298,6 +299,7 @@ internal static partial class Program
         MicrophoneRuleHolds();
         Native.Send(Person(ListenKey, false, ListenExtended));
         using (var play = new CablePlay(cable, Path.Combine(root, "short-1.wav"))) { await Task.Delay(1200); }
+        RequirePrivateClipboard();
         Native.Send(Person(ListenKey, true, ListenExtended));
         await Task.Delay(1500); Volatile.Write(ref watching, false); watch.Join();
         var said = pflow.Log.Lines().Skip(lines).ToList();

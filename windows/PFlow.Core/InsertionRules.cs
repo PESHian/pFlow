@@ -1,53 +1,21 @@
 namespace PFlow.Core;
 
-/// pFlow's own live words at the end of a take in a browser field: where they start and exactly what they
-/// say. The finished text may go over the field's selection only while that selection is still exactly these
-/// words in this place (a page script or a Shift+click can move it after pFlow selected them).
-public sealed record OwnedWords(int Start, string Text)
-{
-    /// Asked once, right before the first key: true when the person pressed a key or a mouse button since pFlow
-    /// selected these words (PersonInput), or when that cannot be known. A browser's UI Automation can report the
-    /// old selection for about half a second after a click or Shift+click moved it, so the selection read back
-    /// (Mismatch) cannot see such a change in time; this can. Null: nobody watched, which counts as acted.
-    public Func<bool>? PersonActed { get; init; }
-    /// The person did something (or nobody can say they did not) since the selection: nothing goes over it.
-    public bool Interrupted() => PersonActed?.Invoke() ?? true;
-    /// The same words in the same place (the watch is not part of what the words are).
-    public bool Equals(OwnedWords? other) => other is not null && Start == other.Start && Text == other.Text;
-    public override int GetHashCode() => HashCode.Combine(Start, Text);
-
-    /// Null when the field's one selection is exactly pFlow's words in their place; otherwise why not. A
-    /// no-break space counts as a space (browsers show a typed space at a line end as one).
-    public string? Mismatch(string fieldText, int selectionStart, int selectionLength)
-    {
-        if (Text.Length == 0) return "nothing of pFlow's is selected";
-        if (selectionStart != Start || selectionLength != Text.Length) return "the selection moved";
-        if (Start < 0 || Start + Text.Length > fieldText.Length) return "the field is shorter than pFlow's words";
-        return Plain(fieldText.Substring(Start, Text.Length)) == Plain(Text) ? null : "the selected text is not pFlow's words";
-    }
-    /// As above, in a field that began as an empty editor's placeholder (W3): the field and its selection as pFlow
-    /// sees them (EditorPlaceholder.Seen), the coordinates its live words were typed and selected in.
-    public string? Mismatch(string fieldText, int selectionStart, int selectionLength, EditorPlaceholder.Start? emptyEditor)
-    {
-        if (emptyEditor == null) return Mismatch(fieldText, selectionStart, selectionLength);
-        var view = EditorPlaceholder.Seen(fieldText, new TextSpan(selectionStart, selectionLength), emptyEditor.Text);
-        return Mismatch(view.Value, view.Selection!.Value.Start, view.Selection.Value.Length);
-    }
-    static string Plain(string text) => text.Replace(' ', ' ');
-}
-
-/// Places pFlow never types or pastes into, whatever the path: consoles and terminals (a line break runs a
-/// command), and remote desktop and virtual machine viewers (the keys go to another computer pFlow cannot
-/// check). One list for every path: the checked insert, the paste into an app pFlow cannot read, and the
-/// unchecked typing behind a Chromium pane.
 public static class NoTypePlaces
 {
     /// Window classes: the console host, Windows Terminal, the pseudo-console window, mintty (Git Bash, MSYS2,
     /// Cygwin), ConEmu, PuTTY; Remote Desktop's session window.
-    static readonly string[] TerminalClasses = ["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty", "VirtualConsoleClass", "PuTTY"];
+    static readonly string[] TerminalClasses = [
+        "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty", "VirtualConsoleClass", "PuTTY",
+        "foot", "kitty", "ghostty", "com.mitchellh.ghostty", "org.gnome.Console", "org.gnome.Terminal", "org.gnome.Ptyxis",
+        "org.kde.konsole", "konsole", "XTerm", "UXTerm", "URxvt", "Alacritty", "org.wezfurlong.wezterm"
+    ];
     static readonly string[] RemoteClasses = ["TscShellContainerClass"];
     /// Program names (no .exe).
-    static readonly string[] TerminalPrograms = ["WindowsTerminal", "OpenConsole", "conhost", "mintty", "putty", "ConEmu", "ConEmu64", "alacritty", "wezterm-gui"];
+    static readonly string[] TerminalPrograms = [
+        "WindowsTerminal", "OpenConsole", "conhost", "mintty", "putty", "ConEmu", "ConEmu64", "alacritty", "wezterm-gui",
+        "foot", "footclient", "kitty", "ghostty", "kgx", "gnome-terminal", "gnome-terminal-server", "konsole",
+        "xterm", "uxterm", "urxvt", "rxvt", "st", "xfce4-terminal", "tilix", "terminator", "wezterm", "rio", "ptyxis"
+    ];
     static readonly string[] RemotePrograms = ["mstsc", "msrdc", "vmconnect", "VirtualBoxVM", "vmware", "vmplayer", "vmware-vmx", "vmrc", "remote-viewer", "virt-viewer", "wfica32", "vncviewer", "tvnviewer"];
     /// The element class of a terminal inside an app: xterm.js's input box (VS Code's terminal panel, web terminals).
     static readonly string[] TerminalElements = ["xterm-helper-textarea"];
@@ -67,35 +35,11 @@ public static class NoTypePlaces
     }
 }
 
-/// What pFlow found out about the focused field of an app UI Automation cannot read, and the one decision
-/// over it (WeakField). MSAA role and state are the raw numbers. `ByCaret`: the object was found by its caret in
-/// LibreOffice's only document while no object said FOCUSED (LibreOfficeField.Find), standing in for FOCUSED.
-public readonly record struct WeakFacts(bool Chromium, bool UiaPassword, bool MsaaFound, bool MsaaChild, int Role, int State, bool Scintilla, bool ScintillaReadOnly,
-    bool AccessibleText, bool UiaEditable, int Selections, bool ByCaret = false);
-
-public enum WeakKind { Accessible, Scintilla, PasteOnly }
-
 public static class WeakFieldRule
 {
     public const int RoleText = 42, RoleDocument = 15;
-    public const string InChromium = "a Chromium window", TooSlow = "the app took too long to answer";
+    public const string TooSlow = "the app took too long to answer";
     public const int StateUnavailable = 0x1, StateFocused = 0x4, StateReadOnly = 0x40, StateFocusable = 0x100000, StateProtected = 0x20000000;
-
-    /// Password (refuse the take), a kind pFlow can write to, or null with the reason. Never in a Chromium
-    /// window (browsers and Electron apps keep their own path); never with more than one caret or selection,
-    /// since a paste would land at each one and the result could not be checked.
-    public static (WeakKind? Kind, bool Password, string Why) Decide(WeakFacts f)
-    {
-        if (f.Chromium) return (null, false, InChromium);
-        if (f.UiaPassword || (f.State & StateProtected) != 0) return (null, true, "password");
-        if (f.Selections > 1) return (null, false, "more than one caret or selection");
-        bool usable = (f.State & (StateUnavailable | StateReadOnly)) == 0;
-        if (f.Scintilla) return f.ScintillaReadOnly ? (null, false, "Scintilla: read-only") : (WeakKind.Scintilla, false, "ok");
-        if (f.MsaaFound && !f.MsaaChild && ((f.State & StateFocused) != 0 || f.ByCaret) && usable && f.AccessibleText) return (WeakKind.Accessible, false, "ok");
-        bool msaaEditable = f.MsaaFound && f.Role is RoleText or RoleDocument && (f.State & (StateFocused | StateFocusable)) == (StateFocused | StateFocusable) && usable;
-        if (msaaEditable || f.UiaEditable) return (WeakKind.PasteOnly, false, "ok");
-        return (null, false, "not an editable field (MSAA role " + f.Role + ", state 0x" + f.State.ToString("x") + ")");
-    }
 }
 
 /// A total time limit for a run of calls into another app (each one a cross-process call on pFlow's UI

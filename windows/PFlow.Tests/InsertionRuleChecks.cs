@@ -11,19 +11,6 @@ internal static class InsertionRuleChecks
     public static void Run()
     {
         passed = 0;
-        // The replace: the selection must still be exactly pFlow's own words, in their place.
-        var own = new OwnedWords(18, "harbor lights");
-        const string field = "Fictional prefix. harbor lights";
-        Check("replace: the selection still exactly pFlow's words is allowed", own.Mismatch(field, 18, 13) == null);
-        Check("replace: a no-break space in the field reads as a space", new OwnedWords(18, "harbor lights").Mismatch("Fictional prefix. harbor lights", 18, 13) == null);
-        Check("replace: a selection grown over the person's text (Shift+click) is refused", own.Mismatch(field, 16, 15) != null);
-        Check("replace: a selection moved to other words of the same length is refused", own.Mismatch("Fictional prefix. harbor lights", 0, 13) != null);
-        Check("replace: the same place with other text (a script rewrote it) is refused", own.Mismatch("Fictional prefix. harbor nights", 18, 13) != null);
-        Check("replace: a collapsed or shrunk selection is refused", own.Mismatch(field, 18, 0) != null && own.Mismatch(field, 18, 12) != null);
-        Check("replace: a field shorter than pFlow's words is refused", own.Mismatch("Fictional prefix. harbor", 18, 13) != null);
-        // Fix round 2: the person's own key or click after pFlow's selection (UI Automation may still report the old one).
-        Check("replace: nobody watched the person's input, so it counts as interrupted", own.Interrupted() && (own with { PersonActed = () => true }).Interrupted()
-            && !(own with { PersonActed = () => false }).Interrupted());
         Check("person input: a key or a mouse button going down counts", PersonInput.Counts(PersonInput.KeyDown, false, false) && PersonInput.Counts(PersonInput.SystemKeyDown, false, false)
             && PersonInput.Counts(PersonInput.LeftDown, false, false) && PersonInput.Counts(PersonInput.RightDown, false, false) && PersonInput.Counts(PersonInput.MiddleDown, false, false)
             && PersonInput.Counts(PersonInput.ExtraDown, false, false));
@@ -36,27 +23,18 @@ internal static class InsertionRuleChecks
             !InputPanels.Counts(true, true, true, 200, 263, 1728) && !InputPanels.Counts(true, false, false, 200, 263, 1728) && !InputPanels.Counts(true, true, false, 0, 0, 1728)
             && !InputPanels.Counts(false, true, false, 200, 263, 1728) && !InputPanels.Counts(true, true, false, 923, 544, 1728) && !InputPanels.Counts(true, true, false, 1728, 400, 1728));
 
-        // Apps UI Automation cannot read.
-        var paste = new WeakFacts(false, false, true, false, WeakFieldRule.RoleText, WeakFieldRule.StateFocused | WeakFieldRule.StateFocusable, false, false, false, false, 0);
-        Check("weak field: an editable MSAA text field pFlow cannot read is pasted into (PasteOnly)", WeakFieldRule.Decide(paste) is (WeakKind.PasteOnly, false, _));
-        Check("weak field: a password through UI Automation IsPassword is refused", WeakFieldRule.Decide(paste with { UiaPassword = true }) is (null, true, _));
-        Check("weak field: a password through MSAA PROTECTED is refused", WeakFieldRule.Decide(paste with { State = paste.State | WeakFieldRule.StateProtected }) is (null, true, _));
-        Check("weak field: PROTECTED refuses even a readable IAccessible2 field or Scintilla", WeakFieldRule.Decide(paste with { AccessibleText = true, State = paste.State | WeakFieldRule.StateProtected }).Password
-            && WeakFieldRule.Decide(paste with { Scintilla = true, UiaPassword = true }).Password);
-        Check("weak field: never in a Chromium window", WeakFieldRule.Decide(paste with { Chromium = true }).Kind == null && WeakFieldRule.Decide(paste with { Chromium = true, UiaEditable = true }).Kind == null);
-        Check("weak field: read-only or unavailable is not pasted into", WeakFieldRule.Decide(paste with { State = paste.State | WeakFieldRule.StateReadOnly }).Kind == null
-            && WeakFieldRule.Decide(paste with { State = paste.State | WeakFieldRule.StateUnavailable }).Kind == null);
-        Check("weak field: an MSAA object that is not a text field, and no UI Automation edit, is not pasted into", WeakFieldRule.Decide(paste with { Role = 10 }).Kind == null);
-        Check("weak field: a focused UI Automation edit or document is enough for PasteOnly", WeakFieldRule.Decide(paste with { MsaaFound = false, UiaEditable = true }).Kind == WeakKind.PasteOnly);
-        Check("weak field: IAccessible2 text on the focused object is read and checked (Accessible)", WeakFieldRule.Decide(paste with { AccessibleText = true }).Kind == WeakKind.Accessible);
-        Check("weak field: Scintilla is read through its own messages, unless read-only", WeakFieldRule.Decide(paste with { Scintilla = true }).Kind == WeakKind.Scintilla
-            && WeakFieldRule.Decide(paste with { Scintilla = true, ScintillaReadOnly = true }).Kind == null);
-        Check("weak field: more than one caret or selection is refused (a paste would land at each)", WeakFieldRule.Decide(paste with { Scintilla = true, Selections = 2 }).Kind == null
-            && WeakFieldRule.Decide(paste with { AccessibleText = true, Selections = 2 }).Kind == null && WeakFieldRule.Decide(paste with { Scintilla = true, Selections = 1 }).Kind == WeakKind.Scintilla);
-
         // Places pFlow never types into, whatever the path.
         Check("no-type places: consoles and terminals by window class", new[] { "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty", "VirtualConsoleClass", "PuTTY" }
             .All(c => NoTypePlaces.Refusal(c, "", "fictional", null) == NoTypePlaces.Terminal));
+        Check("no-type places: Linux terminals by window class", new[] {
+            "foot", "kitty", "ghostty", "com.mitchellh.ghostty", "org.gnome.Console", "org.gnome.Terminal",
+            "org.gnome.Ptyxis", "org.kde.konsole", "konsole", "XTerm", "UXTerm", "URxvt", "Alacritty", "org.wezfurlong.wezterm"
+        }.All(c => NoTypePlaces.Refusal(c, "", "fictional", null) == NoTypePlaces.Terminal));
+        Check("no-type places: Linux terminals by program name", new[] {
+            "alacritty", "wezterm-gui", "foot", "footclient", "kitty", "ghostty", "kgx", "gnome-terminal",
+            "gnome-terminal-server", "konsole", "xterm", "uxterm", "urxvt", "rxvt", "st", "xfce4-terminal",
+            "tilix", "terminator", "wezterm", "rio", "ptyxis"
+        }.All(p => NoTypePlaces.Refusal("Fictional", "", p, null) == NoTypePlaces.Terminal));
         Check("no-type places: a terminal's focused control or its program", NoTypePlaces.Refusal("Fictional", "PseudoConsoleWindow", "fictional", null) == NoTypePlaces.Terminal
             && NoTypePlaces.Refusal("Fictional", "", "WindowsTerminal", null) == NoTypePlaces.Terminal && NoTypePlaces.Refusal("Fictional", "", "windowsterminal", null) == NoTypePlaces.Terminal);
         Check("no-type places: the terminal panel inside VS Code (xterm.js's input box)", NoTypePlaces.Refusal("Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", "Code", "xterm-helper-textarea") == NoTypePlaces.Terminal
