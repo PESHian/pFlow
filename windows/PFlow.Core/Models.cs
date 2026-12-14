@@ -201,22 +201,6 @@ public sealed class StateStore
         try { SavePreferences(); } catch { Preferences.TemplateDownloadNoticeSeen = false; throw; }
         return true;
     }
-    public bool NeedsListenerNotice => !Preferences.ListenerNoticeSeen && SpeechListeners.Resolve(Preferences.SpeechListener) != SpeechListeners.Parakeet;
-    public bool TakeListenerNotice()
-    {
-        if (!NeedsListenerNotice) return false;
-        Preferences.ListenerNoticeSeen = true;
-        try { SavePreferences(); } catch { Preferences.ListenerNoticeSeen = false; throw; }
-        return true;
-    }
-    public void SwitchToParakeet()
-    {
-        string previous = Preferences.SpeechListener;
-        bool seen = Preferences.ListenerNoticeSeen;
-        Preferences.SpeechListener = SpeechListeners.Parakeet;
-        Preferences.ListenerNoticeSeen = true;
-        try { SavePreferences(); } catch { Preferences.SpeechListener = previous; Preferences.ListenerNoticeSeen = seen; throw; }
-    }
     public void SavePreferences() { Preferences.Validate(); Write("settings.json", Preferences); }
     public void Add(Transcript transcript) { History.Insert(0, transcript); Write("history.json", History); }
     public void Delete(Guid id) { History.RemoveAll(x => x.Id == id); Write("history.json", History); }

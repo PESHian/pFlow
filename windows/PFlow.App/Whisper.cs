@@ -106,12 +106,10 @@ internal sealed class Whisper : IAsyncDisposable
         if (file.Length != model.Bytes) return false;
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file)).Equals(model.Sha, StringComparison.OrdinalIgnoreCase);
     }
-    internal ParakeetDownload ParakeetModelDownload { get; }
-    internal bool ParakeetFilesPresent => ParakeetModelDownload.FilesPresent;
     public bool FilesPresent => File.Exists(ModelPath) && new FileInfo(ModelPath).Length == MainPin.Bytes && File.Exists(Executable);
     /// For Settings: "x64, fast speech engine (AVX2)" and the like (one rule: SpeechEngine.Describe).
     public string EngineDescription => SpeechEngine.Describe(RuntimeInformation.ProcessArchitecture.ToString(), System.IO.Path.GetFileName(Executable), LiveModelReady) + $", threads {SpeechThreads.Final(SpeechWorker.LogicalProcessors)} final / {SpeechThreads.Live(SpeechWorker.LogicalProcessors)} live";
-    public Whisper(string root, string? assetsRoot = null) { this.root = root; assets = assetsRoot ?? AppContext.BaseDirectory; ParakeetModelDownload = new(root, System.IO.Path.Combine(assets, "models", ParakeetModel.Folder)); }
+    public Whisper(string root, string? assetsRoot = null) { this.root = root; assets = assetsRoot ?? AppContext.BaseDirectory; }
     internal void ResetWorker() { worker?.Dispose(); worker = null; }
     /// A live worker is kept for every take; one that was lost is replaced (as 0.1.23 did, one model).
     async Task EnsureWorker(CancellationToken cancel, bool selecting = false)
@@ -183,14 +181,6 @@ internal sealed class Whisper : IAsyncDisposable
         if (SelectedEngine() == SpeechListeners.Parakeet)
             parakeet = await ParakeetWorker.Start(assets, cancel, ParakeetDirectory);
     }
-    internal async Task Prewarm(CancellationToken cancel = default)
-    {
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token);
-        await modelLock.WaitAsync(linked.Token);
-        try { if (FilesPresent) await EnsureWorker(linked.Token); }
-        finally { modelLock.Release(); }
-        PrepareGpu();
-    }
     public async Task<string> Transcribe(string audio, string language, IEnumerable<string> vocabulary, CancellationToken cancel)
     {
         gpu?.TakeStarted();
@@ -250,7 +240,7 @@ internal sealed class Whisper : IAsyncDisposable
         if (parakeet is { Exited: false }) return;
         try {
             var previous = parakeet; parakeet = null; previous?.Dispose();
-            parakeet = await ParakeetWorker.Start(assets, cancel, ParakeetDirectory ?? ParakeetModelDownload.DirectoryPath);
+            parakeet = await ParakeetWorker.Start(assets, cancel, ParakeetDirectory);
             Diagnostics.Recorder.Event("parakeet.start", new DiagField("result", "ready"), new DiagField("loadMs", parakeet.LoadMs), new DiagField("provider", "cpu"));
         } catch (OperationCanceledException) when (cancel.IsCancellationRequested) { throw; }
         catch (Exception error) { FailParakeet(error); }

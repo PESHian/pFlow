@@ -49,9 +49,8 @@ internal static class SpeechChecks
             Check("canceled recognition never inserts fallback text", threw && !touched);
         }
 
-        Check("Whisper small is the one speech model, pinned by size and SHA-256, named in Settings as included",
-            SpeechModels.Small.FileName == "ggml-small.bin" && SpeechModels.Small.Bytes == 487601967 && SpeechModels.Small.Sha == "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
-            && SpeechModels.SettingsLine == "Speech model: Whisper small (included)");
+        Check("Whisper small is pinned by size and SHA-256",
+            SpeechModels.Small.FileName == "ggml-small.bin" && SpeechModels.Small.Bytes == 487601967 && SpeechModels.Small.Sha == "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b");
         Check("the retired speech models are exactly 0.1.25's two downloads, never small, the live model or the text model",
             SpeechModels.RetiredFiles.SequenceEqual(new[] { "ggml-large-v3-turbo-q8_0.bin", "ggml-medium-q5_0.bin" })
             && !SpeechModels.RetiredFiles.Contains(SpeechModels.Small.FileName) && !SpeechModels.RetiredFiles.Contains(LiveSpeechModel.FileName) && SpeechModels.RetiredFiles.All(f => f.EndsWith(".bin")));

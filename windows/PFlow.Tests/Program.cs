@@ -19,7 +19,7 @@ LiveCursorChecks.Run();
 SettingsChecks.Run();
 await ParakeetPiecesChecks.Run();
 ListenerDefaultChecks.Run();
-if (args.Contains("--w043-only")) { Windows043Checks.Run(); await ParakeetDownloadChecks.Run(); return; }
+if (args.Contains("--w043-only")) { Windows043Checks.Run(); await ListenerChecks.Run(); return; }
 if (args.Contains("--listener-default-only")) return;
 if (args.Contains("--parakeet-only")) { SpeechChecks.Run(); await LiveTextChecks.Run(); return; }
 await DictionarySpellingChecks.Run();
@@ -43,7 +43,6 @@ if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideCh
 if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); return; }
 if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
 Windows043Checks.Run();
-await ParakeetDownloadChecks.Run();
 await ListenerChecks.Run();
 QuietMicChecks.Run();
 UpdateChecks.Run();
@@ -460,29 +459,15 @@ static class ListenerDefaultChecks
         string root = Path.Combine(Path.GetTempPath(), "pflow-listener-" + Guid.NewGuid());
         try {
             var fresh = new StateStore(Path.Combine(root, "fresh"));
-            Check(fresh.Preferences.SpeechListener == SpeechListeners.Parakeet && !fresh.TakeListenerNotice(), "fresh default/no notice");
-            fresh.SavePreferences(); Check(!new StateStore(fresh.DirectoryPath).TakeListenerNotice(), "fresh restart");
+            Check(fresh.Preferences.SpeechListener == SpeechListeners.Parakeet, "fresh default");
+            fresh.SavePreferences(); Check(new StateStore(fresh.DirectoryPath).Preferences.SpeechListener == SpeechListeners.Parakeet, "fresh restart");
             foreach (string saved in new[] { "{}", "{\"speechListener\":\"whisper\"}", "{\"speechListener\":\"parakeet\"}" }) {
                 string path = Path.Combine(root, Guid.NewGuid().ToString()); Directory.CreateDirectory(path); File.WriteAllText(Path.Combine(path, "settings.json"), saved);
                 var update = new StateStore(path); string expected = saved.Contains("parakeet") ? SpeechListeners.Parakeet : SpeechListeners.Whisper;
-                Check(update.NeedsListenerNotice == (expected == SpeechListeners.Whisper), "notice eligibility");
                 update.SavePreferences();
-                Check(new StateStore(path).NeedsListenerNotice == update.NeedsListenerNotice, "an unanswered notice survives Quit");
-                Check(update.Preferences.SpeechListener == expected && update.TakeListenerNotice() == (expected != SpeechListeners.Parakeet), "update preserves choice/notice");
-                Check(!new StateStore(path).TakeListenerNotice(), "notice once after keep/close");
-                update.SwitchToParakeet();
-                var switched = new StateStore(path); Check(switched.Preferences.SpeechListener == SpeechListeners.Parakeet && !switched.TakeListenerNotice(), "switch sticks/no repeat");
+                Check(new StateStore(path).Preferences.SpeechListener == expected, "update preserves choice");
             }
-            string blockedPath = Path.Combine(root, "blocked"); Directory.CreateDirectory(blockedPath);
-            File.WriteAllText(Path.Combine(blockedPath, "settings.json"), "{\"speechListener\":\"whisper\",\"templateCatalogVersion\":2}");
-            var blocked = new StateStore(blockedPath); Directory.CreateDirectory(Path.Combine(blockedPath, "settings.json.new"));
-            try { blocked.TakeListenerNotice(); throw new Exception("Notice save should fail"); } catch (UnauthorizedAccessException) { }
-            Check(!blocked.Preferences.ListenerNoticeSeen, "failed notice write retries");
-            try { blocked.SwitchToParakeet(); throw new Exception("Switch save should fail"); } catch (UnauthorizedAccessException) { }
-            Check(!blocked.Preferences.ListenerNoticeSeen && blocked.Preferences.SpeechListener == SpeechListeners.Whisper, "failed switch keeps current listener");
-            Directory.Delete(Path.Combine(blockedPath, "settings.json.new"));
-            Check(blocked.TakeListenerNotice(), "notice succeeds after write restored");
-            Console.WriteLine("Listener default/update/notice-once PASS");
+            Console.WriteLine("Listener default/update PASS");
         } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
     static void Check(bool value, string name) { if (!value) throw new Exception(name); }

@@ -192,11 +192,8 @@ internal static partial class Program
             try {
                 window.Show(); await Task.Delay(150); window.UpdateLayout();
                 var switches = Descendants<System.Windows.Controls.CheckBox>(window).ToList();
-                if (listener.ParakeetFilesPresent && Environment.Is64BitProcess) {
-                    string status = $"Downloaded · {FileSize.Describe(ParakeetModel.Files.Sum(f => f.Bytes))} · works offline";
-                    Check("speech download status appears once", Descendants<System.Windows.Controls.TextBlock>(window)
-                        .Count(x => x.IsVisible && x.Text == status) == 1);
-                }
+                Check("Parakeet row appears once", Descendants<System.Windows.Controls.TextBlock>(window)
+                    .Count(x => x.IsVisible && x.Text == "Parakeet · 671 MB") == 1);
                 bool available = model.Supported && model.CurrentInstalled;
                 Check("AI switch only with installed model", switches.Count(x => x.IsVisible) == (available ? 8 : 7)
                     && switches.Any(x => x.IsVisible && x.Content as string == "Use AI on this PC to sort reports and fix spellings") == available);

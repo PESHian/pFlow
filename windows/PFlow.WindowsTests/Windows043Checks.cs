@@ -9,17 +9,19 @@ internal static partial class Program
     {
         Directory.CreateDirectory(root);
         var model = new LocalTextModel(root, assets);
-        var speech = new ParakeetDownload(root, Path.Combine(assets, "models", ParakeetModel.Folder));
+        var speech = new ListenerStore(root, Path.Combine(assets, "models"));
+        var pack = ListenerPack.Parakeet;
         if (mode == "download") {
             if (!model.FilesPresent) await model.Download(new Progress<double>(), default);
             await model.Prewarm();
-            if (!speech.FilesPresent) await speech.Download(new Progress<double>(p => File.WriteAllText(Path.Combine(root, "parakeet-progress.txt"), p.ToString(System.Globalization.CultureInfo.InvariantCulture))), default);
-            await speech.Verify(default);
+            if (await speech.Import(pack, default) == null)
+                await speech.Download(pack, new Progress<long>(p => File.WriteAllText(Path.Combine(root, "parakeet-progress.txt"), ((double)p / pack.Bytes).ToString(System.Globalization.CultureInfo.InvariantCulture))), default);
+            if (!await speech.Valid(pack, speech.Folder(pack), default)) throw new Exception("Parakeet verification failed");
             Console.WriteLine("PASS pinned Qwen and Parakeet downloads verified"); return 0;
         }
         var outputs = new Dictionary<string, object>();
         foreach (string listener in new[] { SpeechListeners.Base, SpeechListeners.Parakeet, SpeechListeners.Whisper }) {
-            await using var whisper = new Whisper(root, assets) { SelectedEngine = () => listener };
+            await using var whisper = new Whisper(root, assets) { SelectedEngine = () => listener, ParakeetDirectory = speech.Present(pack) ? speech.Folder(pack) : null };
             string raw = await whisper.Transcribe(audio, "en", [], default);
             if (listener == SpeechListeners.Base && (whisper.FinishedEngine != "Whisper Base" || Path.GetFileName(whisper.ModelPath) != LiveSpeechModel.FileName)) throw new Exception("Base did not finish");
             if (string.IsNullOrWhiteSpace(raw)) throw new Exception("Empty fictional recognition");

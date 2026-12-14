@@ -203,7 +203,7 @@ internal static partial class Program
         try {
             await using var whisper = new Whisper(directory, assets);
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
-            await whisper.Prewarm();
+            await whisper.LoadChoice(deadline.Token);
             int? worker = whisper.WorkerId;
             var bytes = File.ReadAllBytes(audio); int data = bytes.AsSpan().IndexOf("data"u8) + 8;
             var all = MemoryMarshal.Cast<byte, short>(bytes.AsSpan(data, (bytes.Length - data) & ~1)).ToArray();

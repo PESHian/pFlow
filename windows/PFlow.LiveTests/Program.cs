@@ -889,3 +889,12 @@ internal static partial class Program
         } finally { Directory.Delete(directory, true); }
     }
 }
+
+internal static class FixtureWorker
+{
+    internal static async Task Prewarm(this Whisper whisper)
+    {
+        if (whisper.FilesPresent) await whisper.LoadChoice(default);
+        whisper.PrepareGpu();
+    }
+}
