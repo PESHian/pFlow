@@ -47,6 +47,7 @@ try {
             $arguments='--update-helper "'+$job+'\plan.json"'
         }
         $helper=Start-Process $executable -ArgumentList $arguments -WorkingDirectory $installed -PassThru -RedirectStandardError "$job\stderr.txt" -RedirectStandardOutput "$job\stdout.txt"
+        $null=$helper.Handle  # Windows PowerShell 5.1 needs the handle before exit to read ExitCode.
         try {
             if($scenario -eq 'corrupt') {
                 Check ($helper.WaitForExit(45000) -and $helper.ExitCode -ne 0 -and !$old.HasExited) 'damaged staged file keeps original process running'
