@@ -70,6 +70,10 @@ static class PreviousChecks
         var marked = Directory.CreateDirectory(Path.Combine(programs, Stage())).FullName;
         File.WriteAllText(Path.Combine(marked, "staging-version.txt"), "2026.1.55|arm64");
         File.WriteAllText(Path.Combine(marked, "pFlow.dll"), "partial");
+        var mixed = Directory.CreateDirectory(Path.Combine(programs, Stage())).FullName;
+        File.Copy(Path.Combine(marked, "staging-version.txt"), Path.Combine(mixed, "staging-version.txt"));
+        File.WriteAllText(Path.Combine(mixed, "pFlow.dll"), "partial");
+        File.WriteAllText(Path.Combine(mixed, "private.txt"), "keep");
         var blocked = Make(Stage());
         using (var entered = new ManualResetEventSlim())
         using (var close = new ManualResetEventSlim()) {
@@ -89,6 +93,8 @@ static class PreviousChecks
             Sweep();
             Check(!Directory.Exists(legacyStage) && !Directory.Exists(blocked) && !Directory.Exists(marked), "abandoned swap and interrupted stages");
         }
+        Check(Directory.Exists(mixed) && File.Exists(Path.Combine(mixed, "pFlow.dll"))
+            && File.ReadAllText(Path.Combine(mixed, "private.txt")) == "keep", "marked stage with unknown file stays whole");
         var unknownStage = Make(Stage());
         File.WriteAllText(Path.Combine(unknownStage, "private.txt"), "keep");
         var lookalike = Make("pFlow.new-bad");

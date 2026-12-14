@@ -46,9 +46,16 @@ try {
             $executable="$root\dist\checks-$Architecture\PFlow.WindowsTests.exe"
             $arguments='--update-helper "'+$job+'\plan.json"'
         }
+        $cleanup=if($scenario -eq 'success'){Enter-PFlowLock Swap}
         $helper=Start-Process $executable -ArgumentList $arguments -WorkingDirectory $installed -PassThru -RedirectStandardError "$job\stderr.txt" -RedirectStandardOutput "$job\stdout.txt"
         $null=$helper.Handle  # Windows PowerShell 5.1 needs the handle before exit to read ExitCode.
         try {
+            if ($cleanup) {
+                Wait-File "$package\models\fictional-model.txt"
+                Start-Sleep -Milliseconds 500
+                Check (!$helper.HasExited -and !(Test-Path "$job\busy") -and !(Test-Path "$job\ready")) 'update waits for cleanup without reporting an installer'
+                $cleanup.ReleaseMutex();$cleanup.Dispose();$cleanup=$null
+            }
             if($scenario -eq 'corrupt') {
                 Check ($helper.WaitForExit(45000) -and $helper.ExitCode -ne 0 -and !$old.HasExited) 'damaged staged file keeps original process running'
             } else {
@@ -78,6 +85,7 @@ try {
             if(Test-Path "$job\stderr.txt"){Get-Content "$job\stderr.txt" -Tail 12}
             throw
         } finally {
+            if ($cleanup) { $cleanup.ReleaseMutex();$cleanup.Dispose() }
             foreach($v in @('0.1.10','0.1.11')){Set-Content ($env:PFLOW_UPDATER_TEST_STOP+$v) 'stop'}
             $running=Get-Process pFlow -ErrorAction SilentlyContinue|Where-Object{try{$_.Path -eq "$installed\pFlow.exe"}catch{$false}}
             foreach($process in $running){if(!$process.WaitForExit(5000)){throw 'Owned test fixture did not stop; no process was killed.'}}

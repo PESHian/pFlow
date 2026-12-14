@@ -44,6 +44,8 @@ if ($Setup) {
         # value, Uninstall key and desktop shortcut are saved first and put back, since the registry is not redirected.
         $programs=Join-Path $env:LOCALAPPDATA 'Programs'
         foreach($d in 'pFlowNotes','pFlow backup','decoy-target','pFlow.previous-fictional'){New-Item -ItemType Directory -Force "$programs\$d" | Out-Null; 'keep' | Set-Content "$programs\$d\keep.txt"}
+        $tempRecord='pFlow.rollback-'+[Guid]::NewGuid().ToString('N')
+        foreach($name in 'pFlow.rollback',$tempRecord,'pFlow.rollback-note'){Set-Content "$programs\$name" 'fictional'}
         $previous='pFlow.previous-'+[Guid]::NewGuid().ToString('N')
         $link='pFlow.previous-'+[Guid]::NewGuid().ToString('N')
         New-Item -ItemType Directory -Path "$programs\$previous" | Out-Null
@@ -76,6 +78,7 @@ if ($Setup) {
             for($k=0;$k -lt 40 -and (Test-Path $installed);$k++){Start-Sleep 1}
             Check (!(Test-Path $installed)) 'uninstall removed the app folder'
             Check ((Test-Path "$programs\pFlow.previous-fictional\keep.txt") -and (Test-Path "$programs\pFlow.previous-link")) 'uninstall ignored look-alike names'
+            Check (!(Test-Path "$programs\pFlow.rollback") -and !(Test-Path "$programs\$tempRecord") -and (Test-Path "$programs\pFlow.rollback-note")) 'uninstall removed only rollback records'
             Check (!(Test-Path "$programs\$previous")) 'uninstall removed a previous pFlow folder'
             Check (!(Test-Path "$programs\$link") -and (Test-Path "$programs\decoy-target\keep.txt")) 'uninstall removed only the pFlow junction, not the folder it pointed at'
             Check ((Test-Path "$programs\pFlowNotes\keep.txt") -and (Test-Path "$programs\pFlow backup\keep.txt")) 'uninstall left sibling folders with similar names alone'

@@ -10,7 +10,7 @@ internal static class ClosePolicy
     internal static bool Run(Version? version, Func<int, bool> exited, Action request, Func<Stage, Choice> show,
         Action force, Func<long> now)
     {
-        bool listens = version >= new Version(0, 1, 20);
+        bool listens = version == null || version >= new Version(0, 1, 20);
         long start = now(), next = start;
         while (!exited(0)) {
             long elapsed = now() - start;
@@ -25,7 +25,8 @@ internal static class ClosePolicy
                 if (answer == Choice.Stop) return false;
                 if (answer == Choice.Force) {
                     if (!exited(0)) force();
-                    return exited(5000);
+                    if (!exited(5000)) throw new IOException();
+                    return true;
                 }
             }
             if (exited(100)) return true;

@@ -22,27 +22,61 @@ internal static class CloseRunning
         } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
     }
 
+    internal static Version? VersionOf(string? path)
+    {
+        try {
+            if (!File.Exists(path)) return null;
+            var info = FileVersionInfo.GetVersionInfo(path);
+            return Version.TryParse(info.ProductVersion?.Split('+', '-')[0], out var product) ? product
+                : string.IsNullOrEmpty(info.FileVersion) ? null : new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart);
+        } catch { return null; }
+    }
+
+    internal static Process[] Copies(string name)
+    {
+        using var self = Process.GetCurrentProcess();
+        return Process.GetProcessesByName(name).Where(p => p.Id != self.Id && p.SessionId == self.SessionId).ToArray();
+    }
+
+    // An elevated process may deny a wait handle. Its presence in the session is still visible.
+    internal static bool Exited(Process process, int ms)
+    {
+        try { return process.WaitForExit(ms); }
+        catch (System.ComponentModel.Win32Exception) {
+            if (ms > 0) Thread.Sleep(ms);
+            return !Copies(AppIdentity.Release.ProcessName).Any(p => p.Id == process.Id);
+        }
+    }
+
+    internal static bool Failed(bool setup)
+    {
+        F.MessageBox.Show(setup
+            ? "pFlow Setup could not close pFlow. Quit pFlow from its icon in the tray, near the clock, then run pFlow Setup again."
+            : "pFlow is already running and could not be closed. Quit it from its icon in the tray, near the clock, then open pFlow again.",
+            setup ? "pFlow Setup" : "pFlow", F.MessageBoxButtons.OK);
+        return false;
+    }
+
+    static EventWaitHandle? QuitSignal()
+    {
+        // Windows can deny a normal installer access to an elevated copy's event.
+        try { return new EventWaitHandle(false, EventResetMode.AutoReset, AppIdentity.Release.UninstallQuitSignal); }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
     internal static bool End(IEnumerable<Process> copies, bool setup)
     {
-        var id = AppIdentity.Release;
-        foreach (var process in copies) {
-            using var window = new CloseWindow(setup);
-            try {
-                if (process.HasExited) continue;
-                Version? version = null;
-                if (PathOf(process) is string path && File.Exists(path)) {
-                    var info = FileVersionInfo.GetVersionInfo(path);
-                    version = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart);
-                }
-                using var held = new Mutex(false, id.UninstallingLock);
-                using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, id.UninstallQuitSignal);
-                if (!Run(version, process.WaitForExit, () => signal.Set(), window.Poll, () => process.Kill(), () => Environment.TickCount64)) return false;
-            } catch (InvalidOperationException) when (process.HasExited) { }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) {
-                return false;
+        try {
+            F.Application.EnableVisualStyles();
+            using var held = new Mutex(false, AppIdentity.Release.UninstallingLock);
+            foreach (var process in copies) {
+                using var window = new CloseWindow(setup);
+                using var signal = QuitSignal(); // Keep an early request until startup attaches its listener.
+                if (!Run(VersionOf(PathOf(process)), ms => Exited(process, ms), () => signal?.Set(),
+                    window.Poll, () => process.Kill(), () => Environment.TickCount64)) return false;
             }
-        }
-        return true;
+            return true;
+        } catch (Exception) { return Failed(setup); }
     }
 }
 
@@ -66,7 +100,7 @@ internal sealed class CloseWindow : F.Form
         Text = setup ? "pFlow Setup" : "pFlow";
         StartPosition = F.FormStartPosition.CenterScreen;
         FormBorderStyle = F.FormBorderStyle.FixedDialog;
-        MaximizeBox = MinimizeBox = ControlBox = false;
+        MaximizeBox = MinimizeBox = false;
         AutoSize = true; AutoSizeMode = F.AutoSizeMode.GrowAndShrink;
         AutoScaleMode = F.AutoScaleMode.Dpi; AutoScaleDimensions = new System.Drawing.SizeF(96, 96);
         Padding = new F.Padding(18);
@@ -82,20 +116,36 @@ internal sealed class CloseWindow : F.Form
         Controls.Add(body);
     }
 
+    [DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override void OnFormClosing(F.FormClosingEventArgs e)
+    {
+        choice = Choice.Stop;
+        base.OnFormClosing(e);
+    }
+
     internal Choice Poll(Stage stage)
     {
+        if (IsDisposed || choice == Choice.Stop) return Choice.Stop;
         if (current != stage) {
             current = stage;
             message.Text = stage switch { Stage.Older => Older, Stage.Slow => Waiting + "\n\n" + Slow, _ => Waiting };
             bool ask = stage != Stage.Waiting;
             note.Visible = actions.Visible = ask;
             if (ask) {
-                AcceptButton = stage == Stage.Older ? force : stop;
+                AcceptButton = stop;
                 CancelButton = stop;
             }
-            if (!Visible) Show();
-            else CenterToScreen();
-            if (ask) ActiveControl = stage == Stage.Older ? force : stop;
+            if (!Visible) {
+                Show();
+                // WinForms TopMost activates the window even with ShowWithoutActivation.
+                const uint noSize = 1, noMove = 2, noActivate = 16;
+                SetWindowPos(Handle, -1, 0, 0, 0, 0, noSize | noMove | noActivate);
+            } else CenterToScreen();
+            if (ask) ActiveControl = stop;
         }
         F.Application.DoEvents();
         return choice;

@@ -31,7 +31,7 @@ internal static class Uninstaller
         if (!Identity.RegistersUninstallEntry || InstallRoot is not { } installRoot) return;
         try {
             if (!InstalledCopies.Inside(Me, installRoot)) return;
-            var version = StaleCopies.VersionOf(Me) ?? new Version(0, 0, 0);
+            var version = CloseRunning.VersionOf(Me) ?? new Version(0, 0, 0);
             long bytes = 0;
             foreach (var file in new DirectoryInfo(installRoot).EnumerateFiles("*", SearchOption.AllDirectories)) bytes += file.Length;
             using var key = Registry.CurrentUser.CreateSubKey(UninstallEntry.KeyPath);
@@ -69,6 +69,9 @@ internal static class Uninstaller
                     if (InstalledCopies.Inside(Me, folder.FullName)) { later.Add(folder.FullName); continue; }
                     try { folder.Delete(true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { later.Add(folder.FullName); }
                 }
+            if (Directory.Exists(Programs))
+                foreach (var file in new DirectoryInfo(Programs).EnumerateFiles().Where(f => UninstallEntry.IsRollback(f.Name)))
+                    file.Delete();
             if (later.Count > 0) RemoveAfterExit(later);
             const string stayedNote = "To finish removing pFlow, uninstall “pFlow Live Words” in Windows Settings > Apps > Installed apps.";
             string done = textServiceRemoved ? UninstallEntry.Done : stayedNote;
@@ -89,8 +92,8 @@ internal static class Uninstaller
     {
         var others = Process.GetProcessesByName(Identity.ProcessName).Where(p => p.Id != Environment.ProcessId).ToList();
         // A pFlow this account cannot look into (one running as administrator) might be the installed copy: stop rather than pull its folder away.
-        if (others.Any(p => PathOf(p) == null)) { Uninspectable = true; return false; }
-        var running = others.Where(p => UninstallEntry.RunsFrom(PathOf(p), installRoot)).ToList();
+        if (others.Any(p => CloseRunning.PathOf(p) == null)) { Uninspectable = true; return false; }
+        var running = others.Where(p => UninstallEntry.RunsFrom(CloseRunning.PathOf(p), installRoot)).ToList();
         if (running.Count == 0) return true;
         try { using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Identity.UninstallQuitSignal); foreach (var _ in running) quit.Set(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
@@ -102,7 +105,6 @@ internal static class Uninstaller
         return true;
     }
     static bool Uninspectable;
-    static string? PathOf(Process process) { try { return process.MainModule?.FileName; } catch { return null; } }
 
     /// A detached command script that removes the folders once this process has exited, trying for
     /// up to 30 s, then deletes itself. Plain batch: no delayed expansion, so a "!" in a name is safe.

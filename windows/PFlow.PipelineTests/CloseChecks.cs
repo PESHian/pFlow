@@ -38,6 +38,20 @@ static class CloseChecks
                 Check(requests == (older ? 0 : version == current ? 2 : 1), "only listeners, renew capable copies");
             }
         }
+        foreach (Version? version in new Version?[] { current, null }) {
+            long time = 0;
+            int requests = 0, questions = 0;
+            bool finished = Run(version, ms => (time += ms) >= 310000, () => requests++, stage => {
+                if (stage == Stage.Slow) questions++;
+                if (stage == Stage.Older) throw new Exception("unreadable is not older");
+                return Choice.Wait;
+            }, () => throw new Exception("forced without a choice"), () => time);
+            Check(finished && time >= 310000 && questions > 2000 && requests > 0, "wait indefinitely without forcing");
+        }
+        bool reported = false;
+        try { Run(new Version(0, 1, 15), _ => false, () => { }, _ => Choice.Force, () => { }, () => 0); }
+        catch (IOException) { reported = true; }
+        Check(reported, "failed force must reach error reporting");
         int waited = 0;
         Check(!await Ready(() => true, () => true, ms => { waited += ms; return Task.CompletedTask; }) && waited == 85000, "permanent busy");
         bool present = true;

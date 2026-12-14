@@ -92,10 +92,10 @@ function Get-PFlowFileSha256([string]$Path) {
     } finally { if($sha){$sha.Dispose()}; $stream.Dispose() }
 }
 
-function Enter-PFlowLock([string]$Name) {
+function Enter-PFlowLock([string]$Name, [int]$WaitMs=0) {
     $mutex = [Threading.Mutex]::new($false, "Local\pFlow-by-Pesh-$Name")
     try {
-        if ($mutex.WaitOne(0)) { return $mutex }
+        if ($mutex.WaitOne($WaitMs)) { return $mutex }
     } catch [Threading.AbandonedMutexException] { return $mutex }
     $mutex.Dispose()
 }

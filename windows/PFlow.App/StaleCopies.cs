@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using static PFlow.Windows.CloseRunning;
 
 namespace PFlow.Windows;
 
@@ -17,22 +18,12 @@ internal static class StaleCopies
     static string? InstallRoot => Identity.InstallRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
     static Version Mine => VersionOf(Me) ?? new Version(0, 0);
 
-    internal static Version? VersionOf(string path)
-    {
-        try {
-            if (!File.Exists(path)) return null;
-            var info = FileVersionInfo.GetVersionInfo(path);
-            return Version.TryParse(info.ProductVersion?.Split('+', '-')[0], out var product) ? product
-                : new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart);
-        } catch { return null; }
-    }
-
-    static string? PathOf(Process process) { try { return process.MainModule?.FileName; } catch { return null; } }
-
-    static List<Process> OlderCopies() => Process.GetProcessesByName(Identity.ProcessName)
-        .Where(p => p.Id != Environment.ProcessId)
-        .Where(p => { var path = PathOf(p); return InstalledCopies.OlderCopyShouldYield(path, path == null ? null : VersionOf(path), Me, Mine); })
-        .ToList();
+    static List<Process> OlderCopies() => Copies(Identity.ProcessName)
+        .Where(p => {
+            var path = PathOf(p);
+            var version = VersionOf(path);
+            return version == null || InstalledCopies.OlderCopyShouldYield(path, version, Me, Mine);
+        }).ToList();
 
     internal static bool Acquire(Mutex single, int milliseconds)
     {
@@ -44,7 +35,7 @@ internal static class StaleCopies
     {
         var older = Identity.TakesOverOtherCopies ? OlderCopies() : [];
         if (older.Count == 0) { reopen?.Invoke(); return false; }
-        return CloseRunning.End(older, setup: false) && Acquire(single, 5000);
+        return End(older, setup: false) && (Acquire(single, 5000) || Failed(false));
     }
 
     /// Opening pFlow while it already runs: the running copy is asked to open
@@ -90,7 +81,7 @@ internal static class StaleCopies
             using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, Identity.QuitSignal);
             while (true) {
                 signal.WaitOne();
-                bool newer = Process.GetProcessesByName(Identity.ProcessName).Any(p => { var path = p.Id == Environment.ProcessId ? null : PathOf(p); return path != null && (VersionOf(path) ?? new Version(0, 0)) > Mine; });
+                bool newer = Copies(Identity.ProcessName).Any(p => VersionOf(PathOf(p)) > Mine);
                 if (newer) { quit(); return; }
             }
         }) { IsBackground = true, Name = "pFlow newer copy" };

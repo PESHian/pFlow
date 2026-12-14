@@ -132,6 +132,7 @@ public static class UninstallEntry
             || IsPrevious(name) || IsRemoving(name) || Numbered(name, ".failed-");
     }
 
+    public static bool IsRollback(string name) => name.Equals(AppIdentity.Release.InstallFolder + ".rollback", StringComparison.OrdinalIgnoreCase) || Numbered(name, ".rollback-");
     public static bool IsStaging(string name) => name.Equals(AppIdentity.Release.InstallFolder + ".new", StringComparison.OrdinalIgnoreCase) || Numbered(name, ".new-");
     public static bool IsPrevious(string name) => Numbered(name, ".previous-");
     public static bool IsRemoving(string name) => Numbered(name, ".removing-");

@@ -39,7 +39,17 @@ internal static class Program
         try {
             string me = Environment.ProcessPath ?? throw new InvalidOperationException("Setup could not find its own file.");
             long zipStart = ZipStart(me) ?? throw new InvalidOperationException("This copy of pFlow Setup carries no package. Download it again.");
-            if (!EndRunningCopy(quiet, out previous)) return 1;
+            var running = CloseRunning.Copies(AppIdentity.Release.ProcessName);
+            if (running.Length > 0) {
+                if (quiet) throw new InvalidOperationException("Quit pFlow before installing. Your settings and History will be kept.");
+                var path = CloseRunning.PathOf(running[0]);
+                bool closed = CloseRunning.End(running, setup: true);
+                if (closed || running.Any(p => CloseRunning.Exited(p, 0))) previous = replacing ? app : path;
+                if (!closed) {
+                    if (previous != null) Reopen(previous);
+                    return 1;
+                }
+            }
             bool desktop = askDesktop && !quiet && MessageBox.Show("Add a pFlow shortcut on the desktop too?", Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
             window.Show(); window.Say("Unpacking pFlow…");
             Extract(me, zipStart, temp, window);
@@ -82,19 +92,6 @@ internal static class Program
     {
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) }); return true; }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException) { return false; }
-    }
-    static bool EndRunningCopy(bool quiet, out string? previous)
-    {
-        previous = null;
-        var running = Process.GetProcessesByName(AppIdentity.Release.ProcessName);
-        if (running.Length == 0) return true;
-        // Quiet (test) runs never end a copy someone is using: they stop here instead, and that copy
-        // never closed, so there is nothing to open again and nothing to say about it.
-        if (quiet) { previous = null; throw new InvalidOperationException("Quit pFlow before installing. Your settings and History will be kept."); }
-        string? path = CloseRunning.PathOf(running[0]);
-        if (!CloseRunning.End(running, setup: true)) return false;
-        previous = path;
-        return true;
     }
 
     static void Extract(string me, long zipStart, string temp, Progress window)

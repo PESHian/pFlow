@@ -20,12 +20,13 @@ function Show-PFlowRecovery([string]$Page) {
     $form.MaximizeBox=$false; $form.MinimizeBox=$false
     $body=[Windows.Forms.FlowLayoutPanel]::new()
     $body.AutoSize=$true; $body.FlowDirection='TopDown'; $body.WrapContents=$false
-    $body.Padding=[Windows.Forms.Padding]::new(16)
+    $body.Padding=[Windows.Forms.Padding]::new(18)
     $text=[Windows.Forms.Label]::new()
     $text.AutoSize=$true; $text.MaximumSize=[Drawing.Size]::new(410,0)
     $text.Text='The update did not finish, and pFlow has to be installed again. Your settings and History are still on this PC.'
     $body.Controls.Add($text)
     $buttons=[Windows.Forms.FlowLayoutPanel]::new()
+    $buttons.Margin=[Windows.Forms.Padding]::new(3,12,3,3)
     $buttons.AutoSize=$true; $buttons.WrapContents=$false
     $start=Get-PFlowDownload $Page
     if ($start) {
@@ -35,7 +36,9 @@ function Show-PFlowRecovery([string]$Page) {
     }
     $close=[Windows.Forms.Button]::new()
     $close.AutoSize=$true; $close.Text='Close'; $close.DialogResult='Cancel'
-    $buttons.Controls.Add($close); $form.CancelButton=$close
+    $buttons.Controls.Add($close)
+    foreach ($button in $buttons.Controls) { $button.Padding=[Windows.Forms.Padding]::new(8,3,8,3) }
+    $form.CancelButton=$close
     $body.Controls.Add($buttons); $form.Controls.Add($body)
     try {
         if ($form.ShowDialog() -eq 'OK' -and $start) {
@@ -63,8 +66,9 @@ try {
     $null=$old.Handle
     $models=Join-Path $expected 'models'
     if(Test-Path $models){Copy-Item -LiteralPath $models -Destination (Join-Path $data.package 'models') -Recurse}
-    $swap=Enter-PFlowLock Swap
-    if (!$swap) { Set-Content (Join-Path $job 'busy') 'busy'; exit 1 }
+    # Installer already excludes another update. Wait for startup maintenance to yield.
+    $swap=Enter-PFlowLock Swap 30000
+    if (!$swap) { throw 'The update installer was not ready.' }
     Set-Content -LiteralPath (Join-Path $job 'ready') -Value 'ready'
     $deadline=[DateTime]::UtcNow.AddMinutes(2)
     while(!$old.WaitForExit(200)) {
@@ -87,6 +91,7 @@ try {
                 if ($previous) {
                     Move-PFlowDirectory $expected ($expected+'.failed-'+[Guid]::NewGuid().ToString('N'))
                     Move-PFlowDirectory $previous $expected
+                    $previous=$null
                 }
                 $restart=Start-Process -FilePath $exe -ArgumentList '--update-failed' -PassThru
                 if (!$restart.WaitForExit(2000)) { exit 1 }
@@ -94,7 +99,7 @@ try {
             # Let Setup run while the recovery window is still open.
             $swap.ReleaseMutex(); $swap.Dispose(); $swap=$null
             $installer.ReleaseMutex(); $installer.Dispose(); $installer=$null
-            if (Test-Path -LiteralPath $exe) {
+            if (!$previous -and (Test-Path -LiteralPath $exe)) {
                 Add-Type -AssemblyName System.Windows.Forms
                 $null=[Windows.Forms.MessageBox]::Show('The update did not finish. Open pFlow from the Start menu. You can try the update again.', 'pFlow')
             } else { Show-PFlowRecovery $env:PFLOW_RELEASE_PAGE }

@@ -3,23 +3,36 @@ using F = System.Windows.Forms;
 using System.IO;
 using System.Drawing;
 using System.Drawing.Imaging;
-
+using System.Runtime.InteropServices;
 
 internal static partial class Program
 {
+
+    [DllImport("user32.dll")]
+    static extern IntPtr SetActiveWindow(IntPtr window);
 
     static int CloseWindows(string output)
     {
         F.Application.SetHighDpiMode(F.HighDpiMode.PerMonitorV2);
         F.Application.EnableVisualStyles();
         Directory.CreateDirectory(output);
+        using var editor = new F.Form();
+        editor.Show(); SetActiveWindow(editor.Handle);
         foreach (bool setup in new[] { true, false }) {
+            foreach (var stage in Enum.GetValues<ClosePolicy.Stage>()) {
+                using var closing = new CloseWindow(setup);
+                closing.Poll(stage);
+                closing.Close();
+                Check($"close cancels {setup} {stage}", closing.Poll(ClosePolicy.Stage.Slow) == ClosePolicy.Choice.Stop);
+            }
             foreach (bool older in new[] { false, true }) {
                 using var window = new CloseWindow(setup);
                 var target = setup ? "setup" : "takeover";
                 void Capture(ClosePolicy.Stage stage)
                 {
+                    SetActiveWindow(editor.Handle);
                     window.Poll(stage);
+                    Check("wait leaves editor active", editor.ContainsFocus && !window.ContainsFocus);
                     window.Refresh();
                     F.Application.DoEvents();
                     using var shot = new Bitmap(window.Width, window.Height);
@@ -40,7 +53,9 @@ internal static partial class Program
                     if (!ask) return;
                     Check(name + " one line per button", buttons[0].Top == buttons[1].Top
                         && buttons.All(b => F.TextRenderer.MeasureText(b.Text, b.Font).Width <= b.ClientSize.Width));
-                    Check(name + " safe default", window.AcceptButton == (older ? buttons[0] : buttons[1]));
+                    Check(name + " safe default", window.AcceptButton == buttons[1]);
+                    SetActiveWindow(window.Handle); F.Application.DoEvents();
+                    Check(name + " safe keyboard focus", window.ActiveControl == buttons[1] && buttons[1].Focused);
                     buttons[setup ? 1 : 0].PerformClick();
                     Check(name + " action", window.Poll(stage) == (setup ? ClosePolicy.Choice.Stop : ClosePolicy.Choice.Force));
                 }
