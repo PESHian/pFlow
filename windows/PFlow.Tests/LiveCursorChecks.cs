@@ -35,6 +35,10 @@ internal static class LiveCursorChecks
         }
         foreach (var row in terminals.GetProperty("payloads").EnumerateArray())
             Check("terminal payload", TerminalText.Payload(row.GetProperty("input").GetString()!) == row.GetProperty("paste").GetString());
+        foreach (var row in terminals.GetProperty("utf16Payloads").EnumerateArray()) {
+            string Units(string key) => new(row.GetProperty(key).EnumerateArray().Select(x => (char)x.GetInt32()).ToArray());
+            Check("terminal lone surrogate", TerminalText.Payload(Units("input")) == Units("paste"));
+        }
         foreach (var row in terminals.GetProperty("marks").EnumerateArray()) {
             var mark = TerminalText.Mark(row.GetProperty("full").GetString()!,row.GetProperty("prevCut").GetInt32());
             Check("terminal tail", mark.Text == row.GetProperty("shown").GetString() && mark.Cut == row.GetProperty("cut").GetInt32() && Encoding.UTF8.GetByteCount(mark.Text) <= 38);

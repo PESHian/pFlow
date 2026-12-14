@@ -133,13 +133,8 @@ internal sealed class PromptCard : Window
     internal void ShowWords(string text, string status, IntPtr anchor, DeliveryCard card = DeliveryCard.CopyOnly, PasteKey key = PasteKey.None)
     {
         expiry.Stop(); copied.Stop();
-        var (cardTitle, cardReason, cardHint) = InsertionPrompt.CardLines(status, card);
+        var (cardTitle, cardReason, cardHint) = InsertionPrompt.CardLines(status, card, key != PasteKey.None);
         terminal = key;
-        if (key != PasteKey.None) {
-            cardTitle = "Not put in";
-            cardReason = status;
-            cardHint = "Saved in History";
-        }
         System.Windows.Automation.AutomationProperties.SetName(copy, key == PasteKey.None ? "Copy dictated words" : "Copy the finished text");
         title.Text = cardTitle;
         reason.Text = cardReason;

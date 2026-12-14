@@ -76,19 +76,19 @@ internal sealed class LiveCursorSession : IDisposable
     }
 
     internal bool BeginTake(LiveCursorStartFacts facts, long connectionId = 0, uint contextId = 0,
-        InsertionTarget? destination = null, bool terminalQualified = false)
+        InsertionTarget? destination = null)
     {
-        bool allowed = LiveCursorPolicy.CanShowAtCursor(facts) && connectionId != 0;
-        bool live = facts.LiveEnabled && !facts.IsPassword && destination?.Remote != true;
+        bool allowed = LiveCursorPolicy.CanShowAtCursor(facts) && connectionId != 0 && destination?.Remote != true;
+        bool live = facts.LiveEnabled && !facts.IsPassword;
         bool showBackup = false;
         lock (sync) {
             target = destination;
             if (target != null && facts.IsPassword) target.PasswordSeen = true;
-            terminal = target != null && target.StartedAt != PasteKey.None;
+            terminal = target != null && target.StartedAt.Key != PasteKey.None;
             // Terminal composition requires a confirmed visible mark and a clean shell probe for this host.
             if (terminal)
-                allowed = TerminalText.Draft(live, terminalQualified, allowed, facts.IsPassword,
-                    target!.Remote, !facts.StartChecksPassed, target.StartedAt != PasteKey.Manual) == TerminalDraft.Mark;
+                allowed = TerminalText.Draft(live, target!.StartedAt.Qualified, allowed, facts.IsPassword,
+                    target.Remote, !facts.StartChecksPassed, target.StartedAt.Key != PasteKey.Manual) == TerminalDraft.Mark;
             targetConnectionId = allowed ? connectionId : 0;
             targetPid = facts.FrontPid;
             targetWindow = facts.FrontWindow;

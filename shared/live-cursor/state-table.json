@@ -14,7 +14,7 @@
     }
   },
   "terminals": {
-    "rule": "Terminal targets only. First matching veto wins. Password or remote suppresses draft and paste. Off suppresses draft only. Compose only when qualified and guarded; otherwise preview. Never commit drafts. After any mark, require confirmed empty. Only paste a nonblank payload once with the host Paste action; never Enter or retry. History keeps original text.",
+    "rule": "Terminal targets only. First matching veto wins. Password suppresses draft and paste. Remote shows preview when live is on and never pastes. Off suppresses draft only. Compose only when qualified and guarded; otherwise preview. Never commit drafts. After any mark, require confirmed empty. Only paste a nonblank payload once with the host Paste action; never Enter or retry. History keeps original text.",
     "tail": "Use tailVectors algorithm on the flattened draft with maxBytes including ellipsis and space.",
     "maxBytes": 38,
     "routes": [
@@ -24,7 +24,7 @@
       {"name":"no_guard","guard":false,"draft":"preview","pastes":1},
       {"name":"off_preview","live":false,"qualified":false,"draft":"off","pastes":1},
       {"name":"password","password":true,"draft":"off","pastes":0},
-      {"name":"remote","remote":true,"draft":"off","pastes":0},
+      {"name":"remote","remote":true,"draft":"preview","pastes":0},
       {"name":"blocked","blocked":true,"draft":"preview","pastes":0},
       {"name":"no_paste_action","key":false,"draft":"preview","pastes":0},
       {"name":"cleared","marked":true,"clear":"empty","draft":"mark","pastes":1},
@@ -37,10 +37,16 @@
       {"input":"first\r\n\r\nnext\nend\r","paste":"first  next end "},
       {"input":"a\tb\u000bc\fd\u0085e\u2028f\u2029g","paste":"a b c d e f g"},
       {"input":"a\u0000b\u0003c\u007fd\u0084e","paste":"abcde"},
-      {"input":"\u001b[31mred\u001b[0m","paste":"red"},
-      {"input":"\u001b]0;title\u0007text","paste":"text"},
+      {"input":"\u001b[31mred\u001b[0m","paste":"[31mred[0m"},
+      {"input":"\u001b]0;title\u0007text","paste":"]0;titletext"},
+      {"input":"   ","paste":null},
+      {"input":"\u001bNew york","paste":"New york"},
+      {"input":"keep \u001b]0;title and the rest","paste":"keep ]0;title and the rest"},
       {"input":"東京 🌊","paste":"東京 🌊"},
       {"input":"\r\n\u0000","paste":null}
+    ],
+    "utf16Payloads": [
+      {"input":[65,55296,66],"paste":[65,55296,66]}
     ],
     "marks": [
       {"full":"12345678901234567890123456789012345678","prevCut":0,"shown":"12345678901234567890123456789012345678","cut":0},

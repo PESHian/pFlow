@@ -69,7 +69,8 @@ public static class InsertionPrompt
         return line.Length == 0 ? "The words could not go into that box." : line;
     }
 
-    public static (string Title, string Reason, string Hint) CardLines(string status, DeliveryCard card) => card switch {
+    public static (string Title, string Reason, string Hint) CardLines(string status, DeliveryCard card, bool terminal = false) => card switch {
+        _ when terminal => ("Not put in", status, status.EndsWith(" in History.", StringComparison.Ordinal) ? "" : "Saved in History"),
         DeliveryCard.ClipboardPaste => ("Words on clipboard", Reason(status), Delivery.PressPaste),
         DeliveryCard.ClickAndPaste => ("Words on clipboard", Reason(status), Delivery.ClickAndPaste),
         _ => (Title, Reason(status), Hint)

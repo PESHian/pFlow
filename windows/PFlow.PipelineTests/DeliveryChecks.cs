@@ -171,9 +171,20 @@ internal static class DeliveryChecks
         Check(TerminalPaste.Keys(PasteKey.CtrlShiftV).SequenceEqual(new ushort[] { 17, 16, 86 }) &&
             TerminalPaste.Keys(PasteKey.ShiftInsert).SequenceEqual(new ushort[] { 16, 45 }) &&
             TerminalPaste.Keys(PasteKey.CtrlV).SequenceEqual(new ushort[] { 17, 86 }), "paste chords without Enter");
-        Check(TerminalPaste.Identify("Chrome_WidgetWin_1", "", "Code", "editor") == PasteKey.None &&
-            TerminalPaste.Identify("Chrome_WidgetWin_1", "", "chrome", "xterm-helper-textarea") == PasteKey.Manual &&
-            TerminalPaste.Identify("ConsoleWindowClass", "", "conhost", null) == PasteKey.Manual, "only verified hosts use shortcuts");
+        Check(TerminalPaste.Identify("Chrome_WidgetWin_1", "", "Code", "editor").Key == PasteKey.None &&
+            TerminalPaste.Identify("Chrome_WidgetWin_1", "", "chrome", "xterm-helper-textarea").Key == PasteKey.Manual &&
+            TerminalPaste.Identify("ConsoleWindowClass", "", "conhost", null).Key == PasteKey.Manual, "only verified hosts use shortcuts");
+        foreach (bool toTerminal in new[] { true, false }) {
+            var code = ok with { ProcessName = _ => "Code", FocusedClassName = _ => toTerminal ? "xterm-helper-textarea" : "editor" };
+            var target = new InsertionTarget("") { Probes = code,
+                StartedAt = TerminalPaste.Identify("Chrome_WidgetWin_1","","Code",toTerminal ? "editor" : "xterm-helper-textarea") };
+            var lease = new ClipboardLease();
+            ClipboardLease.NextReady = lease;
+            var pipeline = new DictationPipeline(new StateStore(Path.Combine(root,"cross"+toTerminal)),new Whisper(),new LocalTextModel());
+            await pipeline.Deliver(new("one\ntwo",null,2),2,target,IntPtr.Zero,(_,_)=>{},default);
+            Check(lease.Dispatches == 1 && lease.LastKey == (toTerminal ? "CtrlV" : "None") &&
+                lease.LastPutText == (toTerminal ? "one two" : "one\ntwo"), "VS Code release field chooses paste " + toTerminal);
+        }
         foreach (var (host, window, element, key) in new[] {
             ("WindowsTerminal","CASCADIA_HOSTING_WINDOW_CLASS","","CtrlShiftV"),
             ("mintty","mintty","","ShiftInsert"),
@@ -182,12 +193,14 @@ internal static class DeliveryChecks
             ("VSCodium","Chrome_WidgetWin_1","input xterm-helper-textarea","CtrlV"),
             ("Windsurf","Chrome_WidgetWin_1","xterm-helper-textarea","CtrlV")
         }) {
+            var route = TerminalPaste.Identify(window,window,host,element);
             var probes = ok with { ProcessName = _ => host, ClassName = _ => window, FocusedClassName = _ => element };
             var store = new StateStore(Path.Combine(root,host));
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
             const string paragraphs = "First.\r\n\r\nNext.\nDone.";
             foreach (string scenario in new[] { "send","keep","failed","timeout","leftover","secret","remote","blocked","held","menu","focus" }) {
-                var target = new InsertionTarget("") { StartedAt = Enum.Parse<PasteKey>(key), Probes = scenario switch {
+                var lines = new List<string>();
+                var target = new InsertionTarget("") { StartedAt = route, LogHook = lines.Add, Probes = scenario switch {
                     "secret" => probes with { IsStylePassword = _ => true },
                     "remote" => probes with { ClassName = hwnd => hwnd == (IntPtr)500 ? "TscShellContainerClass" : window },
                     "blocked" => probes with { TargetAboveUs = _ => true },
@@ -204,8 +217,13 @@ internal static class DeliveryChecks
                 bool sent = scenario is "send" or "keep";
                 Check(lease.Dispatches == (sent || scenario=="failed" ? 1 : 0) && (result.Prompt == null) == sent, host+" "+scenario+" one-shot");
                 Check(store.History[0].Text == paragraphs, "History retains paragraphs");
+                Check(lines.Contains("terminal=" + host) && !lines.Any(l => l.Contains("First.")) &&
+                    (sent ? lines.Contains("terminal sent=" + key) : lines.Any(l => l.Contains("refused"))), host + " terminal diagnostics " + scenario);
                 if (!sent) {
                     var card = result.Prompt!.Value;
+                    if (scenario == "blocked") Check(card.Reason == NoTypePlaces.Elevated,"administrator words");
+                    var display = InsertionPrompt.CardLines(card.Reason, card.Card, card.Terminal != PasteKey.None);
+                    Check(display.Title == "Not put in" && (display.Reason + display.Hint).Split("History").Length == 2, "History once " + scenario);
                     Check(card.Text == "First.  Next. Done.", "terminal card never copies line breaks");
                     bool hint = scenario is "blocked" or "held" or "menu" or "focus";
                     Check((TerminalPaste.Hint(card.Terminal) != null) == hint, "paste hint " + scenario);

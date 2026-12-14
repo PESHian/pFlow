@@ -82,18 +82,27 @@ internal static class LiveCursorPipelineChecks
         int passed = 0;
         void Check(string name, bool condition) { if (!condition) throw new Exception("FAIL: " + name); passed++; }
 
+        foreach (string host in new[] { "WindowsTerminal", "mintty", "Code", "Cursor", "VSCodium", "Windsurf", "conhost" }) {
+            var route = TerminalPaste.Identify("", "", host, host == "conhost" ? null : "xterm-helper-textarea");
+            var channel = new FakeLiveChannel();
+            bool preview = false;
+            using var cursor = new LiveCursorSession(channel, () => preview = true, _ => { }, () => { });
+            Check(host + " waits for qualification", route.Key != PasteKey.None && !route.Qualified && !cursor.BeginTake(CleanFacts(),10,1,new InsertionTarget("") { StartedAt = route }) && preview);
+        }
+
         foreach (string mode in new[] { "probe", "unqualified", "guard", "off", "secure", "remote", "manual" }) {
             var channel = new FakeLiveChannel();
             var target = new InsertionTarget("") {
-                StartedAt = mode == "manual" ? PasteKey.Manual : PasteKey.CtrlShiftV, Remote = mode == "remote"
+                StartedAt = mode == "remote" ? default : new("fixture", mode == "manual" ? PasteKey.Manual : PasteKey.CtrlShiftV, mode != "unqualified"),
+                Remote = mode == "remote"
             };
             bool preview = false;
             using var session = new LiveCursorSession(channel, () => preview = true, _ => preview = true, () => preview = false);
             var facts = CleanFacts() with { LiveEnabled = mode != "off", StartChecksPassed = mode != "guard", IsPassword = mode == "secure" };
-            bool showing = session.BeginTake(facts, 10, 1, target, terminalQualified: mode != "unqualified");
+            bool showing = session.BeginTake(facts, 10, 1, target);
             session.ApplyUpdate(new string('a', 200) + "\r\nNew line");
             Check("guarded terminal draft " + mode, showing == (mode == "probe")
-                && preview == (mode is "unqualified" or "guard" or "manual")
+                && preview == (mode is "unqualified" or "guard" or "manual" or "remote")
                 && (showing ? channel.LastMark == "… New line" : channel.Events.Count == 0));
             channel.EmitFocus(10, new TextServiceFocusReport(500, 100,
                 TextServiceFocusFlags.HasFocus | TextServiceFocusFlags.IsPassword | TextServiceFocusFlags.CanCompose, 2, ContextId: 1));
