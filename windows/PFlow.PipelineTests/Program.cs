@@ -2,6 +2,7 @@ global using System.Diagnostics;
 global using PFlow.Core;
 using PFlow.Windows;
 
+await TakePowerChecks.Run();
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());
 try {
     if (args.Contains("--delivery-only")) { await DeliveryChecks.Run(root); await LiveCursorPipelineChecks.Run(root); return; }

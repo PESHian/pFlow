@@ -22,6 +22,7 @@ internal sealed partial class Program : Application
     readonly TemplateNoticeGate templateNotice = new();
     SpacingWatch? spacingWatch;
     readonly TakeStart starting = new();
+    readonly TakePower takePower = new();
     long takePressed, startOver;
     double microphoneOpenMs, captureMs;
     long firstLiveAt;
@@ -179,6 +180,7 @@ internal sealed partial class Program : Application
     }
     void Set(Phase value, string? detail = null)
     {
+        takePower.Set(value, session?.Token ?? default);
         phase = value; capsule?.Set(value, detail);
         if (trayCancel != null) trayCancel.Visible = TakeControls.CanCancel(value);
         UpdatePreview();
@@ -266,13 +268,14 @@ internal sealed partial class Program : Application
                 if (!whisper.FilesPresent) throw new InvalidOperationException("Install the Whisper model in Settings first. The complete Windows package must include its engine.");
                 sessionId = operations.Start(); takePressed = at;
                 listening = new WaveRecorder(); microphoneOpenMs = Environment.TickCount64 - at;
+                session = new CancellationTokenSource(TimeSpan.FromHours(2));
+                takePower.Set(action == TriggerAction.Continuous ? Phase.Continuous : Phase.Recording, session.Token);
                 Cue(true);
                 caretSpacing.OnWindowChanged(Native.GetForegroundWindow().ToInt64());
                 // Captured first: hiding the card could activate another window, which must never become the target.
                 target = InsertionTarget.Capture(); captureMs = Environment.TickCount64 - at;
                 prompt.Dismiss();
                 InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + " live=" + LiveTextModes.Resolve(store.Preferences.LiveTextMode) + " copy=" + store.Preferences.CopyDictationToClipboard);
-                session = new CancellationTokenSource(TimeSpan.FromHours(2));
                 sessionDirectory = Path.Combine(store.DirectoryPath, "recording-" + Guid.NewGuid()); Directory.CreateDirectory(sessionDirectory);
                 string mode = takeMode = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
                 firstLiveAt = 0;
@@ -339,6 +342,7 @@ internal sealed partial class Program : Application
                     try { Diagnostics.Recorder.Event("capture.detail", DiagnosticEnvironment.Take(target)); }
                     catch (Exception error) { Diagnostics.Recorder.Event("capture.detail", new DiagField("unreadable", error.GetType().Name)); }
             } catch (Exception error) {
+                takePower.End();
                 starting.End();
                 try { listening?.Dispose(); } catch (IOException) { /* Still stopping; its audio was dropped first (WaveRecorder.Dispose). */ }
                 Cancel();
@@ -427,6 +431,7 @@ internal sealed partial class Program : Application
         } catch (OperationCanceledException) { InsertionLog.Record("take canceled"); outcome = "canceled"; Set(Phase.Canceled); }
         catch (Exception error) { InsertionLog.Record("take failed: " + InsertionLog.Reason(error)); outcome = "failed"; Failure(error); }
         finally {
+            takePower.End();
             if (ReferenceEquals(live, takeLive)) EndLive();
             active.Dispose(); cancellation.Dispose(); if (ReferenceEquals(session, cancellation)) session = null;
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
@@ -492,5 +497,5 @@ internal sealed partial class Program : Application
         while (operations.Busy) await Task.Delay(25);
         await whisper.DisposeAsync(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close(); Shutdown();
     }
-    protected override void OnExit(ExitEventArgs e) { whisper?.Abort(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
+    protected override void OnExit(ExitEventArgs e) { takePower.End(); whisper?.Abort(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
 }
