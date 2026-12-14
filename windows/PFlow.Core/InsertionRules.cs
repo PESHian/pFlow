@@ -20,17 +20,17 @@ public static class NoTypePlaces
     /// The element class of a terminal inside an app: xterm.js's input box (VS Code's terminal panel, web terminals).
     static readonly string[] TerminalElements = ["xterm-helper-textarea"];
 
-    public const string Terminal = "pFlow does not type into terminals, where a line break would run a command. Your words are in History.";
-    public const string Remote = "pFlow does not type into remote desktop or virtual machine windows. Your words are in History.";
+    public const string Terminal = "pFlow couldn't paste here safely.";
+    public const string Remote = "pFlow does not paste into remote desktop or virtual machine windows.";
     public const string Elevated = "That app runs as administrator, so Windows does not let pFlow type into it. Your words are in History.";
 
     /// The refusal for this window, its focused control, its program and the focused element's class, or null.
     public static string? Refusal(string windowClass, string focusedClass, string program, string? elementClass)
     {
         bool Has(string[] list, string? value) => value != null && list.Contains(value, StringComparer.OrdinalIgnoreCase);
+        if (Has(RemoteClasses, windowClass) || Has(RemoteClasses, focusedClass) || Has(RemotePrograms, program)) return Remote;
         if (Has(TerminalClasses, windowClass) || Has(TerminalClasses, focusedClass) || Has(TerminalPrograms, program)) return Terminal;
         if (elementClass != null && elementClass.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(part => Has(TerminalElements, part))) return Terminal;
-        if (Has(RemoteClasses, windowClass) || Has(RemoteClasses, focusedClass) || Has(RemotePrograms, program)) return Remote;
         return null;
     }
 }

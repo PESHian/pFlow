@@ -168,11 +168,59 @@ internal static class DeliveryChecks
 
         // 4. All paste-time fact reads through REAL ReadPasteFacts + DeliverTake (one probe per fact).
         var ok = OkProbes();
+        Check(TerminalPaste.Keys(PasteKey.CtrlShiftV).SequenceEqual(new ushort[] { 17, 16, 86 }) &&
+            TerminalPaste.Keys(PasteKey.ShiftInsert).SequenceEqual(new ushort[] { 16, 45 }) &&
+            TerminalPaste.Keys(PasteKey.CtrlV).SequenceEqual(new ushort[] { 17, 86 }), "paste chords without Enter");
+        Check(TerminalPaste.Identify("Chrome_WidgetWin_1", "", "Code", "editor") == PasteKey.None &&
+            TerminalPaste.Identify("Chrome_WidgetWin_1", "", "chrome", "xterm-helper-textarea") == PasteKey.Manual &&
+            TerminalPaste.Identify("ConsoleWindowClass", "", "conhost", null) == PasteKey.Manual, "only verified hosts use shortcuts");
+        foreach (var (host, window, element, key) in new[] {
+            ("WindowsTerminal","CASCADIA_HOSTING_WINDOW_CLASS","","CtrlShiftV"),
+            ("mintty","mintty","","ShiftInsert"),
+            ("Code","Chrome_WidgetWin_1","xterm-helper-textarea","CtrlV"),
+            ("Cursor","Chrome_WidgetWin_1","xterm-helper-textarea","CtrlV"),
+            ("VSCodium","Chrome_WidgetWin_1","input xterm-helper-textarea","CtrlV"),
+            ("Windsurf","Chrome_WidgetWin_1","xterm-helper-textarea","CtrlV")
+        }) {
+            var probes = ok with { ProcessName = _ => host, ClassName = _ => window, FocusedClassName = _ => element };
+            var store = new StateStore(Path.Combine(root,host));
+            var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+            const string paragraphs = "First.\r\n\r\nNext.\nDone.";
+            foreach (string scenario in new[] { "send","keep","failed","timeout","leftover","secret","remote","blocked","held","menu","focus" }) {
+                var target = new InsertionTarget("") { StartedAt = Enum.Parse<PasteKey>(key), Probes = scenario switch {
+                    "secret" => probes with { IsStylePassword = _ => true },
+                    "remote" => probes with { ClassName = hwnd => hwnd == (IntPtr)500 ? "TscShellContainerClass" : window },
+                    "blocked" => probes with { TargetAboveUs = _ => true },
+                    "focus" => probes with { GetForegroundWindow = () => (IntPtr)810 },
+                    "menu" => probes with { MenuOpen = _ => true },
+                    _ => probes
+                }, KeysStillHeld = scenario == "held" };
+                var lease = new ClipboardLease { FailDispatch = scenario == "failed" };
+                ClipboardLease.NextReady = lease;
+                ClipboardLease.KeptCopy = null;
+                store.Preferences.CopyDictationToClipboard = scenario is "keep" or "secret";
+                var result = await pipeline.Deliver(new(paragraphs,"rtf",3),3,target,IntPtr.Zero,(_,_)=>{},default,
+                    liveClear: _ => Task.FromResult(new LiveReleaseClear(false,scenario=="leftover",scenario!="timeout",1)));
+                bool sent = scenario is "send" or "keep";
+                Check(lease.Dispatches == (sent || scenario=="failed" ? 1 : 0) && (result.Prompt == null) == sent, host+" "+scenario+" one-shot");
+                Check(store.History[0].Text == paragraphs, "History retains paragraphs");
+                if (!sent) {
+                    var card = result.Prompt!.Value;
+                    Check(card.Text == "First.  Next. Done.", "terminal card never copies line breaks");
+                    bool hint = scenario is "blocked" or "held" or "menu" or "focus";
+                    Check((TerminalPaste.Hint(card.Terminal) != null) == hint, "paste hint " + scenario);
+                }
+                if (sent) {
+                    Check(lease.LastPutText=="First.  Next. Done." && lease.LastPutRtf==null && lease.LastKey==key, host+" terminal payload and key");
+                    Check(lease.Restored == (scenario=="send") && lease.Kept == (scenario=="keep"), "terminal clipboard choice");
+                } else if (scenario!="failed") Check(lease.LastPutText==null && ClipboardLease.KeptCopy==null, "refused before put "+scenario);
+            }
+        }
         var refusals = new (string Name, PasteProbes Probes, bool KeysHeld, bool NullLease, DeliveryCard ExpectedCard, bool ExpectClipboard)[] {
             ("password-uia", ok with { IsUiaPassword = _ => true }, false, false, DeliveryCard.CopyOnly, false),
             ("password-style", ok with { IsStylePassword = _ => true }, false, false, DeliveryCard.CopyOnly, false),
             ("password-msaa", ok with { IsMsaaPassword = (_, _) => true }, false, false, DeliveryCard.CopyOnly, false),
-            ("terminal", ok with { ProcessName = _ => "WindowsTerminal", ClassName = _ => "CASCADIA_HOSTING_WINDOW_CLASS" }, false, false, DeliveryCard.CopyOnly, false),
+            ("terminal", ok with { ProcessName = _ => "conhost", ClassName = _ => "ConsoleWindowClass" }, false, false, DeliveryCard.CopyOnly, false),
             ("focus", ok with { GetForegroundWindow = () => (IntPtr)999 }, false, false, DeliveryCard.ClipboardPaste, true),
             ("elevated", ok with { TargetAboveUs = _ => true }, false, false, DeliveryCard.ClipboardPaste, true),
             ("keys-held", ok, true, false, DeliveryCard.ClipboardPaste, true),
@@ -195,10 +243,10 @@ internal static class DeliveryChecks
             Check(item.ExpectClipboard ? ClipboardLease.KeptCopy == "Harbor lights." : ClipboardLease.KeptCopy == null, "refusal clipboard rule " + item.Name);
         }
 
-        // 4b. CopyDictationToClipboard on wins on password and terminal refusals; card stays CopyOnly.
+        // 4b. An explicit copy still uses one line and can never override password refusal; card stays CopyOnly.
         foreach (var (name, probes) in new (string, PasteProbes)[] {
             ("password-keep", ok with { IsUiaPassword = _ => true }),
-            ("terminal-keep", ok with { ProcessName = _ => "WindowsTerminal", ClassName = _ => "CASCADIA_HOSTING_WINDOW_CLASS" })
+            ("terminal-keep", ok with { ProcessName = _ => "conhost", ClassName = _ => "ConsoleWindowClass" })
         }) {
             var store = new StateStore(Path.Combine(root, "refusal-" + name));
             store.Preferences.CopyDictationToClipboard = true;
@@ -210,7 +258,9 @@ internal static class DeliveryChecks
             var outcome = await pipeline.Deliver(payload, 3, target, IntPtr.Zero, (_, _) => {}, default, spacing: new CaretSpacing());
             Check(outcome.Prompt is { } prompt && prompt.Card == DeliveryCard.CopyOnly, name + " keeps same card");
             Check(lease.Dispatches == 0, name + " sends zero pastes");
-            Check(ClipboardLease.KeptCopy == "Harbor lights.", name + " puts unpadded words on clipboard when setting is on");
+            if (name == "terminal-keep") Check(TerminalPaste.Hint(outcome.Prompt!.Value.Terminal)
+                == "Use the terminal’s Paste menu when it is safe.", "manual terminal paste menu");
+            Check(ClipboardLease.KeptCopy == (name == "terminal-keep" ? "Harbor lights." : null), name + " protects passwords and respects explicit Copy");
         }
 
         // 5. SendInput returning 0 (DispatchPaste throws) produces Refusal 4 card once, never retries.
@@ -490,6 +540,7 @@ namespace PFlow.Windows {
         internal static int NewReads;
         internal static string? KeptCopy;
         internal int Dispatches;
+        internal string? LastKey;
         internal string? LastPutText, LastPutRtf;
         internal bool FailDispatch, Kept, Restored, Deferred;
         internal uint InstalledSequence = 1;
@@ -499,7 +550,7 @@ namespace PFlow.Windows {
         internal static Task<ClipboardLease?> Ready(IntPtr owner, bool keep, bool typeable, ClipboardCapture<ClipboardLease>? capture, CancellationToken cancel) { LastKeep = keep; LastTypeable = typeable; return Task.FromResult(NextReady); }
         internal static void KeepCopy(IntPtr owner, string text) => KeptCopy = text;
         internal void Put(string text, string? rtf = null) { Used = this; LastPutText = text; LastPutRtf = rtf; InstalledSequence++; }
-        internal void DispatchPaste(Action? dispatched = null) { Dispatches++; if (FailDispatch) throw new InvalidOperationException("Windows blocked keyboard input."); dispatched?.Invoke(); }
+        internal void DispatchPaste(PasteKey key = PasteKey.None) { LastKey = key.ToString(); Dispatches++; if (FailDispatch) throw new InvalidOperationException("Windows blocked keyboard input."); }
         internal void KeepUnpadded(string text) { LastPutText = text; Kept = true; }
         internal void Keep() => Kept = true;
         internal void Defer(Func<bool> answers) => Deferred = true;

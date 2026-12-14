@@ -53,8 +53,9 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
         }
         UpdateHistory(entry, delivery.Status);
         state(delivery.Sent ? Phase.Inserted : Phase.Saved, delivery.Status);
-        PromptOffer? offer = !delivery.Sent && !string.IsNullOrWhiteSpace(text)
-            ? new PromptOffer(text, delivery.Status, delivery.Card ?? DeliveryCard.CopyOnly)
+        string? copy = delivery.Terminal == PasteKey.None ? text : TerminalText.Payload(text);
+        PromptOffer? offer = !delivery.Sent && !string.IsNullOrWhiteSpace(copy)
+            ? new PromptOffer(copy, delivery.Status, delivery.Card ?? DeliveryCard.CopyOnly, delivery.Terminal)
             : null;
         if (offer != null) InsertionLog.Record("card shown: " + InsertionPrompt.Reason(offer.Value.Reason));
         string? notice = notices.TakeNotice(prepared.TemplateOutcome, delivery.Sent);

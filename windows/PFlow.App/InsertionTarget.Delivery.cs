@@ -1,6 +1,38 @@
 namespace PFlow.Windows;
 
-internal readonly record struct DeliveryResult(bool Sent, string Status, DeliveryCard? Card = null);
+internal readonly record struct DeliveryResult(bool Sent, string Status, DeliveryCard? Card = null, PasteKey Terminal = PasteKey.None);
+
+internal enum PasteKey { None, Manual, CtrlV, CtrlShiftV, ShiftInsert, NoHint }
+
+internal static class TerminalPaste
+{
+    internal static PasteKey Identify(string window, string control, string app, string? element)
+    {
+        if (NoTypePlaces.Refusal(window, control, app, element) != NoTypePlaces.Terminal) return PasteKey.None;
+        if (window.Equals("CASCADIA_HOSTING_WINDOW_CLASS", StringComparison.OrdinalIgnoreCase)
+            || app.Equals("WindowsTerminal", StringComparison.OrdinalIgnoreCase)) return PasteKey.CtrlShiftV;
+        if (window.Equals("mintty", StringComparison.OrdinalIgnoreCase)
+            || app.Equals("mintty", StringComparison.OrdinalIgnoreCase)) return PasteKey.ShiftInsert;
+        if (app.ToLowerInvariant() is "code" or "cursor" or "vscodium" or "windsurf"
+            && element?.Split(' ').Contains("xterm-helper-textarea", StringComparer.OrdinalIgnoreCase) == true) return PasteKey.CtrlV;
+        return PasteKey.Manual;
+    }
+
+    internal static ushort[] Keys(PasteKey key) => key switch {
+        PasteKey.None or PasteKey.CtrlV => [0x11, 0x56],
+        PasteKey.CtrlShiftV => [0x11, 0x10, 0x56],
+        PasteKey.ShiftInsert => [0x10, 0x2D],
+        _ => throw new InvalidOperationException()
+    };
+
+    internal static string? Hint(PasteKey key) => key switch {
+        PasteKey.Manual => "Use the terminal’s Paste menu when it is safe.",
+        PasteKey.None or PasteKey.NoHint => null,
+        _ => "Check the prompt first. To paste, press " + (key switch {
+            PasteKey.CtrlShiftV => "Ctrl+Shift+V", PasteKey.ShiftInsert => "Shift+Insert", _ => "Ctrl+V"
+        }) + "."
+    };
+}
 
 internal sealed record PasteProbes(
     Func<IntPtr> GetForegroundWindow,
@@ -22,7 +54,11 @@ internal sealed record PasteProbes(
 // Kept separate so portable fixtures run the production delivery decision and paste path.
 internal sealed partial class InsertionTarget
 {
-    internal DeliveryFacts ReadPasteFacts(bool keysStillHeld, bool clipboardUnavailable, bool forceComposing = false, bool ownCompositionCleared = false)
+    internal PasteKey StartedAt { get; init; }
+    internal volatile bool PasswordSeen;
+    internal bool Remote { get; init; }
+
+    DeliveryFacts ReadPasteFacts(out PasteKey key, bool keysStillHeld, bool clipboardUnavailable, bool forceComposing = false, bool ownCompositionCleared = false)
     {
         var p = Probes;
         IntPtr front = p.GetForegroundWindow();
@@ -32,24 +68,29 @@ internal sealed partial class InsertionTarget
         bool password = SafeRead(() => p.IsUiaPassword(focused), false)
             || SafeRead(() => p.IsStylePassword(ctrl), false)
             || SafeRead(() => p.IsMsaaPassword(front, ctrl), false);
-        string? noType = SafeRead(() => NoTypePlaces.Refusal(
-            p.ClassName(front),
-            p.ClassName(ctrl),
-            p.ProcessName(frontPid),
-            SafeRead<string?>(() => p.FocusedClassName(focused), null)), null);
+        string window = SafeRead(() => p.ClassName(front), "");
+        string control = SafeRead(() => p.ClassName(ctrl), "");
+        string app = SafeRead(() => p.ProcessName(frontPid), "");
+        string? element = SafeRead<string?>(() => p.FocusedClassName(focused), null);
+        key = TerminalPaste.Identify(window, control, app, element);
+        string? noType = Remote || NoTypePlaces.Refusal(window, control, app, element) == NoTypePlaces.Remote
+            ? NoTypePlaces.Remote : null;
+        if (StartedAt != PasteKey.None && key != StartedAt) key = PasteKey.Manual;
         bool elevated = p.TargetAboveUs(frontPid);
         bool composing = forceComposing || SafeRead(() =>
             ownCompositionCleared && p.IsNonTextEditComposing != null
                 ? p.IsNonTextEditComposing(ctrl)
                 : p.IsComposing(ctrl), false);
         bool menuOpen = SafeRead(() => p.MenuOpen(front), false);
-        bool? editable = SafeRead(() => p.ReadEditable(ctrl, focused), null);
+        // In a terminal UIA's read-only document is scrollback. Still check the window is enabled.
+        var field = key is PasteKey.CtrlShiftV or PasteKey.ShiftInsert ? null : focused;
+        bool? editable = SafeRead(() => p.ReadEditable(ctrl, field), null);
         return new DeliveryFacts(
             KeyDownApp: processId,
             KeyDownWindow: foreground != IntPtr.Zero ? foreground.ToInt64() : null,
             FrontApp: frontPid,
             FrontWindow: front != IntPtr.Zero ? front.ToInt64() : null,
-            Password: password,
+            Password: password || PasswordSeen,
             TerminalOrRemoteReason: noType,
             Elevated: elevated,
             AccessibilityOff: false,
@@ -72,14 +113,36 @@ internal sealed partial class InsertionTarget
         bool keysStillHeld = await WaitForKeysUp(triggerKeyDown, cancel);
         bool forceComposing = false;
         bool ownCompositionCleared = false;
+        LiveReleaseClear cleared = default;
         if (liveClear != null) {
-            var cleared = await liveClear(cancel);
+            cleared = await liveClear(cancel);
             forceComposing = cleared.RefuseComposing;
             ownCompositionCleared = cleared.Cleared && !forceComposing;
         }
         var lease = TryTakeLease(clipboardOwner, keepClipboard);
-        var facts = ReadPasteFacts(keysStillHeld, clipboardUnavailable: lease == null, forceComposing: forceComposing, ownCompositionCleared: ownCompositionCleared);
+        var facts = ReadPasteFacts(out var key, keysStillHeld, clipboardUnavailable: lease == null, forceComposing: forceComposing, ownCompositionCleared: ownCompositionCleared);
         var decision = Delivery.Decide(facts);
+        if (key != PasteKey.None) {
+            bool safe = TerminalText.CanPaste(key != PasteKey.Manual, facts.Password, facts.TerminalOrRemoteReason != null,
+                !decision.ShouldSend, cancel.IsCancellationRequested, cleared);
+            if (safe && TerminalText.Payload(text) is { } line)
+                return await PasteOnce(lease!, line, line, null, keepClipboard, spacing, facts.FrontWindow ?? 0, cancel, key);
+
+            lease?.Dispose();
+            if (keepClipboard && !facts.Password && !facts.ClipboardUnavailable && facts.TerminalOrRemoteReason == null
+                && TerminalText.Payload(text) is { } copy) {
+                try { ClipboardLease.KeepCopy(clipboardOwner, copy); }
+                catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) { }
+            }
+            string reason = decision.Refusal switch {
+                DeliveryRefusal.Password or DeliveryRefusal.TerminalOrRemote or DeliveryRefusal.ClipboardUnavailable => decision.Status!,
+                DeliveryRefusal.KeysBlocked when !facts.KeysStillHeld => "Another app is blocking keystrokes. Your words are in History.",
+                DeliveryRefusal.FocusChanged => "Focus changed. Your text is in History.",
+                _ => NoTypePlaces.Terminal
+            };
+            return new(false, reason, DeliveryCard.CopyOnly,
+                !TerminalText.ClearConfirmed(cleared) || facts.Password || facts.TerminalOrRemoteReason != null ? PasteKey.NoHint : key);
+        }
         if (!decision.ShouldSend) {
             lease?.Dispose();
             Log("refused: " + decision.Refusal + " (" + decision.Status + ")");
@@ -112,40 +175,42 @@ internal sealed partial class InsertionTarget
         catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) { return null; }
     }
 
-    async Task<DeliveryResult> PasteOnce(ClipboardLease lease, string unpadded, string padded, string? paddedRtf, bool keepClipboard, CaretSpacing spacing, long frontWindow, CancellationToken cancel)
+    async Task<DeliveryResult> PasteOnce(ClipboardLease lease, string unpadded, string padded, string? paddedRtf, bool keepClipboard, CaretSpacing spacing, long frontWindow, CancellationToken cancel, PasteKey key = PasteKey.None)
     {
         using var clipboardLifetime = lease;
         try {
             lease.Put(padded, paddedRtf);
         } catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) {
             Log("refused: clipboard put failed (" + error.Message + ")");
-            return new DeliveryResult(false, Delivery.ClipboardStatus, DeliveryCard.CopyOnly);
+            return new DeliveryResult(false, Delivery.ClipboardStatus, DeliveryCard.CopyOnly, key);
         }
 
         ClipboardStep?.Invoke("put", lease.InstalledSequence);
         cancel.ThrowIfCancellationRequested();
         try {
-            lease.DispatchPaste();
+            lease.DispatchPaste(key);
         } catch (InvalidOperationException error) {
             if (error.Message.Contains("clipboard changed", StringComparison.OrdinalIgnoreCase)) {
                 Log("refused: clipboard changed before paste");
-                return new DeliveryResult(false, Delivery.ClipboardStatus, DeliveryCard.CopyOnly);
+                return new DeliveryResult(false, Delivery.ClipboardStatus, DeliveryCard.CopyOnly, key);
             }
             Log("refused: SendInput failed (" + error.Message + ")");
+            if (key != PasteKey.None)
+                return new(false, "Check whether your words are there before you paste.", DeliveryCard.CopyOnly, PasteKey.NoHint);
             var failed = Delivery.SendFailed(clipboardAvailable: true);
             lease.KeepUnpadded(unpadded);
             return new DeliveryResult(false, failed.Status!, failed.Card);
         }
 
         ClipboardStep?.Invoke("pasted", lease.InstalledSequence);
-        spacing.OnPasted(padded, frontWindow);
+        if (key == PasteKey.None) spacing.OnPasted(padded, frontWindow);
         Landing?.Invoke(true);
         bool busy = false;
         IntPtr app = PasteTargetWindow();
         try {
             await WaitAfterPaste(app, isBusy => busy = isBusy);
             Log("pasted" + (busy ? " (app busy; deferred restore)" : ""));
-            return new DeliveryResult(true, "Inserted");
+            return new DeliveryResult(true, key == PasteKey.None ? "Inserted" : "Pasted into the app");
         } finally {
             ClipboardStep?.Invoke("restore", lease.InstalledSequence);
             switch (ClipboardReturn.After(keepClipboard, busy)) {

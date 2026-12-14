@@ -129,10 +129,18 @@ internal sealed class PromptCard : Window
         shadow.Opacity = PeshTheme.Light(store.Preferences) ? .18 : .5;
     }
 
-    internal void ShowWords(string text, string status, IntPtr anchor, DeliveryCard card = DeliveryCard.CopyOnly)
+    PasteKey terminal;
+    internal void ShowWords(string text, string status, IntPtr anchor, DeliveryCard card = DeliveryCard.CopyOnly, PasteKey key = PasteKey.None)
     {
         expiry.Stop(); copied.Stop();
         var (cardTitle, cardReason, cardHint) = InsertionPrompt.CardLines(status, card);
+        terminal = key;
+        if (key != PasteKey.None) {
+            cardTitle = "Not put in";
+            cardReason = status;
+            cardHint = "Saved in History";
+        }
+        System.Windows.Automation.AutomationProperties.SetName(copy, key == PasteKey.None ? "Copy dictated words" : "Copy the finished text");
         title.Text = cardTitle;
         reason.Text = cardReason;
         words.Text = text;
@@ -175,7 +183,17 @@ internal sealed class PromptCard : Window
 
     void CopyWords()
     {
-        try { ClipboardLease.KeepCopy(Handle, words.Text); Copies++; Dismiss(); }
+        try {
+            ClipboardLease.KeepCopy(Handle, words.Text);
+            Copies++;
+            if (terminal == PasteKey.None) Dismiss();
+            else {
+                copied.Stop();
+                copy.Content = InsertionPrompt.Copied;
+                hint.Text = TerminalPaste.Hint(terminal) ?? hint.Text;
+                expiry.Stop(); expiry.Start();
+            }
+        }
         catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) { copy.Content = "Could not copy"; copied.Stop(); copied.Start(); }
     }
 

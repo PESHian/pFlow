@@ -13,6 +13,43 @@
       "maxAttachBounces": 3
     }
   },
+  "terminals": {
+    "rule": "Terminal targets only. First matching veto wins. Password or remote suppresses draft and paste. Off suppresses draft only. Compose only when qualified and guarded; otherwise preview. Never commit drafts. After any mark, require confirmed empty. Only paste a nonblank payload once with the host Paste action; never Enter or retry. History keeps original text.",
+    "tail": "Use tailVectors algorithm on the flattened draft with maxBytes including ellipsis and space.",
+    "maxBytes": 38,
+    "routes": [
+      {"name":"qualified","draft":"mark","pastes":1},
+      {"name":"off","live":false,"draft":"off","pastes":1},
+      {"name":"unqualified","qualified":false,"draft":"preview","pastes":1},
+      {"name":"no_guard","guard":false,"draft":"preview","pastes":1},
+      {"name":"off_preview","live":false,"qualified":false,"draft":"off","pastes":1},
+      {"name":"password","password":true,"draft":"off","pastes":0},
+      {"name":"remote","remote":true,"draft":"off","pastes":0},
+      {"name":"blocked","blocked":true,"draft":"preview","pastes":0},
+      {"name":"no_paste_action","key":false,"draft":"preview","pastes":0},
+      {"name":"cleared","marked":true,"clear":"empty","draft":"mark","pastes":1},
+      {"name":"timeout","marked":true,"clear":"timeout","draft":"mark","pastes":0},
+      {"name":"leftover","marked":true,"clear":"leftover","draft":"mark","pastes":0},
+      {"name":"cancel","cancel":true,"draft":"mark","pastes":0}
+    ],
+    "defaults": {"live":true,"qualified":true,"guard":true,"key":true,"blocked":false,"password":false,"remote":false,"cancel":false,"marked":false,"clear":"none"},
+    "payloads": [
+      {"input":"first\r\n\r\nnext\nend\r","paste":"first  next end "},
+      {"input":"a\tb\u000bc\fd\u0085e\u2028f\u2029g","paste":"a b c d e f g"},
+      {"input":"a\u0000b\u0003c\u007fd\u0084e","paste":"abcde"},
+      {"input":"\u001b[31mred\u001b[0m","paste":"red"},
+      {"input":"\u001b]0;title\u0007text","paste":"text"},
+      {"input":"東京 🌊","paste":"東京 🌊"},
+      {"input":"\r\n\u0000","paste":null}
+    ],
+    "marks": [
+      {"full":"12345678901234567890123456789012345678","prevCut":0,"shown":"12345678901234567890123456789012345678","cut":0},
+      {"full":"123456789012345678901234567890123456789","prevCut":0,"shown":"… 5678901234567890123456789","cut":14},
+      {"full":"1234567890123456789012345678901234567890","prevCut":14,"shown":"… 56789012345678901234567890","cut":14},
+      {"full":"a\r\nb\tc","prevCut":0,"shown":"a b c","cut":0},
+      {"full":"12345678901234🌊1234567890123456789012","prevCut":0,"shown":"… 1234567890123456789012","cut":18}
+    ]
+  },
   "tailFormat": "All lengths and cuts in UTF-8 bytes. full = prefixBytes copies of x + middle + suffixBytes copies of y. Nonzero cut adds U+2026 and one space.",
   "tailVectors": [
     {"name": "at_cap", "fullBytes": 3500, "prefixBytes": 0, "middle": "", "suffixBytes": 3500, "prevCut": 800, "expectedCut": 0, "shownBytes": 3500},

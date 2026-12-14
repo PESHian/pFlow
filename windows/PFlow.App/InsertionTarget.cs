@@ -34,19 +34,12 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     internal string Kind { get; }
     internal string LogName => PrivateLog.AppLabel(ApplicationName);
 
-    /// Key-down eligibility check for live words at the cursor (rule L2):
-    /// refuses terminals/remote, elevated windows, and active IME compositions.
     internal (bool StartChecksPassed, bool ImeComposing) CheckLiveCursorStart()
     {
         IntPtr ctrl = SafeRead(() => WindowCheck.FocusedControl(foreground), IntPtr.Zero);
-        string? noType = SafeRead(() => NoTypePlaces.Refusal(
-            WindowCheck.ClassName(foreground),
-            WindowCheck.ClassName(ctrl),
-            ApplicationName,
-            null), null);
         bool elevated = SafeRead(() => WindowCheck.TargetAboveUs(processId), false);
         bool imeComposing = SafeRead(() => InputComposition.InProgress(ctrl, includeTextEdit: false) != null, false);
-        return (string.IsNullOrEmpty(noType) && !elevated, imeComposing);
+        return (!Remote && !elevated, imeComposing);
     }
 
     InsertionTarget(IntPtr front, uint pid, AutomationElement? focused)
@@ -57,6 +50,11 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         ApplicationName = appName;
         ApplicationId = appName;
         TypingNote = TypingNoteFor(pid, appName);
+        string window = SafeRead(() => WindowCheck.ClassName(front), "");
+        string control = SafeRead(() => WindowCheck.ClassName(WindowCheck.FocusedControl(front)), "");
+        string? element = SafeRead(() => focused?.Current.ClassName, null);
+        StartedAt = TerminalPaste.Identify(window, control, appName, element);
+        Remote = NoTypePlaces.Refusal(window, control, appName, element) == NoTypePlaces.Remote;
         Kind = focused != null ? Describe(focused) : "unreadable";
     }
 

@@ -93,7 +93,7 @@ public static class Delivery
     }
 
     public static bool ShouldKeepOnRefusal(DeliveryDecision decision, bool keepClipboard) =>
-        decision.PutWordsOnClipboard || (keepClipboard && decision.Refusal != DeliveryRefusal.ClipboardUnavailable);
+        decision.PutWordsOnClipboard || (keepClipboard && decision.Refusal is not (DeliveryRefusal.ClipboardUnavailable or DeliveryRefusal.Password));
 
     public static DeliveryDecision SendFailed(bool clipboardAvailable = true) =>
         Refuse(DeliveryRefusal.KeysBlocked, clipboardAvailable ? DeliveryCard.ClipboardPaste : DeliveryCard.CopyOnly,

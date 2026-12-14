@@ -47,7 +47,7 @@ internal static class InsertionRuleChecks
             && NoTypePlaces.Refusal("Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", "msedge", "") == null && NoTypePlaces.Refusal("OpusApp", "_WwG", "WINWORD", "_WwG") == null
             && NoTypePlaces.Refusal("HwndWrapper[PowerShell_ISE.exe;;fictional]", "", "powershell_ise", "") == null);
         Check("no-type places: every refusal goes to the Copy card", InsertionPrompt.Needed(NoTypePlaces.Terminal, false) && InsertionPrompt.Needed(NoTypePlaces.Remote, false) && InsertionPrompt.Needed(NoTypePlaces.Elevated, false)
-            && InsertionPrompt.Reason(NoTypePlaces.Terminal) == "pFlow does not type into terminals, where a line break would run a command.");
+            && InsertionPrompt.Reason(NoTypePlaces.Terminal) == "pFlow couldn't paste here safely.");
         Check("a busy clipboard refuses the paste and shows the Copy card with a plain reason", InsertionPrompt.Needed("The clipboard is busy. Your text is in History.", false)
             && InsertionPrompt.Reason("The clipboard is busy. Your text is in History.") == "Another app was holding the clipboard, so pFlow did not paste.");
 

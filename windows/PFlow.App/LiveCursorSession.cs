@@ -11,6 +11,8 @@ internal sealed class LiveCursorSession : IDisposable
     readonly ILiveTextChannel channel;
     readonly LiveCursorState state = new();
     int previousCut;
+    InsertionTarget? target;
+    bool terminal;
     readonly LiveChannelTracker tracker = new();
     readonly Dictionary<uint, bool> markEmptyBySeq = new();
     readonly object sync = new();
@@ -60,8 +62,8 @@ internal sealed class LiveCursorSession : IDisposable
         Action<string>? log = null)
     {
         this.channel = channel;
-        this.onShowPreview = onShowPreview;
-        this.onUpdatePreview = onUpdatePreview;
+        this.onShowPreview = () => { if (target?.PasswordSeen != true) onShowPreview(); };
+        this.onUpdatePreview = text => { if (target?.PasswordSeen != true) onUpdatePreview(text); };
         this.onHidePreview = onHidePreview;
         this.log = log;
         this.ackTimeoutMs = ackTimeoutMs;
@@ -73,11 +75,20 @@ internal sealed class LiveCursorSession : IDisposable
         channel.ClientDisconnected += OnClientDisconnected;
     }
 
-    internal bool BeginTake(LiveCursorStartFacts facts, long connectionId = 0, uint contextId = 0)
+    internal bool BeginTake(LiveCursorStartFacts facts, long connectionId = 0, uint contextId = 0,
+        InsertionTarget? destination = null, bool terminalQualified = false)
     {
         bool allowed = LiveCursorPolicy.CanShowAtCursor(facts) && connectionId != 0;
+        bool live = facts.LiveEnabled && !facts.IsPassword && destination?.Remote != true;
         bool showBackup = false;
         lock (sync) {
+            target = destination;
+            if (target != null && facts.IsPassword) target.PasswordSeen = true;
+            terminal = target != null && target.StartedAt != PasteKey.None;
+            // Terminal composition requires a confirmed visible mark and a clean shell probe for this host.
+            if (terminal)
+                allowed = TerminalText.Draft(live, terminalQualified, allowed, facts.IsPassword,
+                    target!.Remote, !facts.StartChecksPassed, target.StartedAt != PasteKey.Manual) == TerminalDraft.Mark;
             targetConnectionId = allowed ? connectionId : 0;
             targetPid = facts.FrontPid;
             targetWindow = facts.FrontWindow;
@@ -96,7 +107,7 @@ internal sealed class LiveCursorSession : IDisposable
             takeToken = NextTakeToken();
             tracker.BeginTake(takeToken);
 
-            var actions = state.Handle(LiveCursorEvent.KeyDown(facts.LiveEnabled, allowed));
+            var actions = state.Handle(LiveCursorEvent.KeyDown(live, allowed));
             if (actions.Contains(LiveCursorAction.SelectSource)) {
                 state.Handle(LiveCursorEvent.Attached());
                 usingCursor = true;
@@ -116,21 +127,20 @@ internal sealed class LiveCursorSession : IDisposable
         long connId = 0;
         uint seq = 0;
         ulong token = 0;
-        int utf8Bytes = System.Text.Encoding.UTF8.GetByteCount(text);
 
         lock (sync) {
             if (disposed || hookClearInProgress) return;
             lastText = text;
-            var shown = LiveCursorState.Shown(text, previousCut);
+            var shown = terminal ? TerminalText.Mark(text, previousCut) : LiveCursorState.Shown(text, previousCut);
             previousCut = shown.Cut;
             seq = tracker.EnqueueUpdate(shown.Text);
-            var actions = state.Handle(LiveCursorEvent.Update(utf8Bytes, (int)seq));
+            var actions = state.Handle(LiveCursorEvent.Update(System.Text.Encoding.UTF8.GetByteCount(shown.Text), (int)seq));
             sendMark = actions.Contains(LiveCursorAction.Mark);
             updateBackup = actions.Contains(LiveCursorAction.UpdatePreview);
             connId = targetConnectionId; token = takeToken;
             if (sendMark) {
                 updatesSent++;
-                markEmptyBySeq[seq] = text.Length == 0;
+                markEmptyBySeq[seq] = shown.Text.Length == 0;
                 ArmAckTimerLocked();
             }
         }
@@ -315,13 +325,18 @@ internal sealed class LiveCursorSession : IDisposable
         string snapshot = "";
 
         lock (sync) {
-            if (disposed || state.Phase != LiveCursorPhase.Showing || state.AwaitingReleaseClear || hookClearInProgress) return;
+            if (disposed) return;
+            if (report.HasFocus && report.IsPassword && target != null) {
+                target.PasswordSeen = true;
+                onHidePreview();
+            }
+            if (state.Phase != LiveCursorPhase.Showing || state.AwaitingReleaseClear || hookClearInProgress) return;
             bool sameConn = connId == targetConnectionId;
             bool sameWindow = targetWindow == 0 || report.WindowHandle == 0 || report.WindowHandle == targetWindow;
             bool sameContext = targetContextId == 0 || report.ContextId == 0 || report.ContextId == targetContextId;
             // A thread without keyboard focus cannot stop an active take.
             if (!sameConn && !report.HasFocus) return;
-            if (sameConn && report.HasFocus && report.ProcessId == targetPid && sameWindow && sameContext && report.CanCompose) {
+            if (sameConn && report.HasFocus && report.ProcessId == targetPid && sameWindow && sameContext && report.CanCompose && !report.IsPassword) {
                 if (targetContextId == 0 && report.ContextId != 0) targetContextId = report.ContextId;
                 return;
             }
