@@ -59,12 +59,22 @@ public sealed class ListenerStore(string data, string models)
         return true;
     }
     public bool Present(ListenerPack pack) => pack.Files.All(file => Length(Safe(Path.Combine(Folder(pack),file.FileName))) == file.Bytes);
+    public bool HasLegacy(ListenerPack pack)
+    {
+        foreach (var source in Sources(pack)) {
+            try { File.GetAttributes(Path.Combine(source, pack.Files[0].FileName)); return true; }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { }
+        }
+        return false;
+    }
+    IEnumerable<string> Sources(ListenerPack pack) => new[] { data, models }.Select(parent =>
+        pack.Id == SpeechListeners.Whisper ? parent : Path.Combine(parent, pack.Folder));
+
     // The caller may still use a verified legacy source if saving it failed.
     public async Task<string?> Legacy(ListenerPack pack, CancellationToken token)
     {
         if (pack.Id == SpeechListeners.Base) return null;
-        foreach (var parent in new[] { data, models }) {
-            string source = pack.Id == SpeechListeners.Whisper ? parent : Path.Combine(parent, pack.Folder);
+        foreach (var source in Sources(pack)) {
             try { if (await Valid(pack, source, token)) return source; }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
@@ -148,13 +158,14 @@ public sealed class ListenerStore(string data, string models)
         }
         throw new HttpRequestException(Stopped);
     }
+    internal static SocketsHttpHandler Transport() => new() { UseCookies = false, AllowAutoRedirect = false };
     public Task Download(ListenerPack pack, IProgress<long>? progress, CancellationToken token) => Download(pack, progress, token, null);
     internal async Task Download(ListenerPack pack, IProgress<long>? progress, CancellationToken token, HttpMessageHandler? handler)
     {
         string pending = Safe(Pending(pack));
         using var writer = Writer();
         Directory.CreateDirectory(pending);
-        using var http = new HttpClient(handler ?? new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false }, handler == null) { Timeout = TimeSpan.FromMinutes(2) };
+        using var http = new HttpClient(handler ?? Transport(), handler == null) { Timeout = TimeSpan.FromMinutes(2) };
         long done = 0;
         foreach (var file in pack.Files) {
             token.ThrowIfCancellationRequested();

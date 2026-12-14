@@ -57,6 +57,8 @@ static class ListenerChecks
             Require(SpeechListeners.Resolve("base") == "base" && SpeechListeners.Resolve(null) == "whisper", "Base and legacy choice");
             Require(ListenerPack.Recommend("en","X64") == ListenerPack.Parakeet && ListenerPack.Recommend("en","X86") == ListenerPack.Small &&
                 ListenerPack.Recommend("zh","Arm64") == ListenerPack.Small, "language and machine");
+            using (var transport = ListenerStore.Transport())
+                Require(!transport.AllowAutoRedirect, "only Fetch can follow redirects");
             foreach (var (hops,plain) in new[] { (5,false), (6,false), (1,true) }) {
                 var redirects = new Redirect(hops,plain,bytes);
                 var store = new ListenerStore(Path.Combine(root, "hops" + hops),root);
@@ -133,6 +135,10 @@ static class ListenerChecks
             Directory.Delete(migration.Folder(small),true);
             Require(await migration.Import(small, default) == migration.Folder(small), "personal import");
             if (!OperatingSystem.IsWindows()) {
+                string redirected = Directory.CreateDirectory(Path.Combine(root, "root-link")).FullName;
+                Directory.CreateSymbolicLink(Path.Combine(redirected, "Listeners"), Path.Combine(data, "Listeners"));
+                try { new ListenerStore(redirected, models).Present(small); throw new Exception("followed store root"); }
+                catch (IOException) { }
                 string link = Path.Combine(root, "linked");
                 Directory.CreateSymbolicLink(link,data);
                 var moved = new ListenerStore(link,link);

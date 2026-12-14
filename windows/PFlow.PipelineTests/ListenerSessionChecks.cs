@@ -2,8 +2,50 @@ namespace PFlow.Windows;
 
 internal sealed partial class ListenerSession
 {
+    ListenerSession(StateStore store, string models) : this(store, new Whisper(), () => false, _ => { })
+        => files = new ListenerStore(store.DirectoryPath, models);
+
+    static async Task CheckStartup(string root)
+    {
+        string data = Path.Combine(root, "startup"), models = Path.Combine(root,"models");
+        var store = new StateStore(data);
+        var session = new ListenerSession(store, models);
+        string Sparse(ListenerPack pack, string folder)
+        {
+            Directory.CreateDirectory(folder);
+            string file = Path.Combine(folder, pack.Files[0].FileName);
+            using var output = File.Create(file);
+            output.SetLength(pack.Files[0].Bytes);
+            return file;
+        }
+        string main = Sparse(ListenerPack.Base, models);
+        string small = Sparse(ListenerPack.Small, session.files.Folder(ListenerPack.Small));
+        // Stand-in worker accepts the candidates. Any separate verifier will hit the exclusive handles.
+        using (File.Open(main, FileMode.Open, FileAccess.Read, FileShare.None))
+        using (File.Open(small, FileMode.Open, FileAccess.Read, FileShare.None)) {
+            store.Preferences.SpeechListener = SpeechListeners.Base;
+            await session.Scan();
+            if (session.Active != ListenerPack.Base || session.Deferred || session.Ready(ListenerPack.Small))
+                throw new Exception("startup inspected an inactive pack or rehashed Base");
+            store.Preferences.SpeechListener = SpeechListeners.Whisper;
+            await session.Scan();
+            if (session.Active != ListenerPack.Small || session.Deferred)
+                throw new Exception("startup imported or rehashed stored Small");
+        }
+        File.Delete(small);
+        Sparse(ListenerPack.Small, data);
+        var again = new ListenerSession(store, models) { Active = ListenerPack.Base };
+        again.ready.Add(ListenerPack.Base, models);
+        await again.Scan(true);
+        if (!again.Damaged.Contains(ListenerPack.Small)) throw new Exception("unchecked bad legacy copy");
+        using var locked = File.Create(small);
+        await again.Scan(true);
+        if (again.Deferred) throw new Exception("Settings checked the damaged pack twice");
+    }
+
     internal static async Task CheckChoices(string root)
     {
+        await CheckStartup(root);
         string data = Path.Combine(root,"remove");
         var old = new ListenerStore(data,root);
         Directory.CreateDirectory(old.Folder(ListenerPack.Small));

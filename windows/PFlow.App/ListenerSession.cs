@@ -78,7 +78,8 @@ internal sealed partial class ListenerSession(StateStore store, Whisper initial,
                     var path = !inspect && files.Present(pack) ? files.Folder(pack) :
                         await Task.Run(() => files.Import(pack, lifetime.Token));
                     if (path != null) ready.Add(pack,path);
-                    else if (pack.Files.Any(f => File.Exists(Path.Combine(files.Folder(pack), f.FileName)))) Damaged.Add(pack);
+                    else if (pack.Files.Any(f => File.Exists(Path.Combine(files.Folder(pack), f.FileName))) ||
+                        (pack != ListenerPack.Base && files.HasLegacy(pack))) Damaged.Add(pack);
                 } catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) {
                     Deferred = true;
                     var fallback = await Task.Run(() => files.Legacy(pack, lifetime.Token));
