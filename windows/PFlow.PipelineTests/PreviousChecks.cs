@@ -65,6 +65,48 @@ static class PreviousChecks
             Check(Backups().Length == 2, "creation tie");
         }
         File.WriteAllText(record, Path.GetFileName(keep));
+        string Stage() => "pFlow.new-" + Guid.NewGuid().ToString("N");
+        var legacyStage = Make("pFlow.new");
+        var marked = Directory.CreateDirectory(Path.Combine(programs, Stage())).FullName;
+        File.WriteAllText(Path.Combine(marked, "staging-version.txt"), "2026.1.55|arm64");
+        File.WriteAllText(Path.Combine(marked, "pFlow.dll"), "partial");
+        var blocked = Make(Stage());
+        using (var entered = new ManualResetEventSlim())
+        using (var close = new ManualResetEventSlim()) {
+            var installer = new Thread(() => {
+                using var held = InstallLock.Enter(InstallLock.Swap)!;
+                entered.Set(); close.Wait();
+            });
+            installer.Start(); entered.Wait();
+            try {
+                Sweep();
+                Check(Directory.Exists(blocked) && Directory.Exists(legacyStage) && Directory.Exists(marked), "no cleanup during swap");
+            } finally { close.Set(); installer.Join(); }
+        }
+        using (var abandoned = new Mutex(false, InstallLock.Swap)) {
+            var installer = new Thread(() => abandoned.WaitOne());
+            installer.Start(); installer.Join();
+            Sweep();
+            Check(!Directory.Exists(legacyStage) && !Directory.Exists(blocked) && !Directory.Exists(marked), "abandoned swap and interrupted stages");
+        }
+        var unknownStage = Make(Stage());
+        File.WriteAllText(Path.Combine(unknownStage, "private.txt"), "keep");
+        var lookalike = Make("pFlow.new-bad");
+        var unmarked = Make("pFlow.new");
+        File.Delete(Path.Combine(unmarked, "pFlow.exe"));
+        var linked = Path.Combine(programs, Stage());
+        Link(linked, unknownStage);
+        Sweep();
+        Check(Directory.Exists(linked) && Directory.Exists(lookalike) && Directory.Exists(unmarked)
+            && files.All(f => File.Exists(Path.Combine(unknownStage, f))), "unknownStage, junction, unmarked and lookalike stages");
+        Directory.Delete(linked);
+        File.Delete(record);
+        File.WriteAllText(app + ".rollback", Path.GetFileName(keep));
+        var later = Make();
+        Sweep();
+        Check(Directory.Exists(keep) && !Directory.Exists(later), "durable rollback after a missing app folder");
+        File.Delete(app + ".rollback");
+        File.WriteAllText(record, Path.GetFileName(keep));
         var incomplete = Make();
         File.Delete(Path.Combine(incomplete, files[1]));
         Sweep();

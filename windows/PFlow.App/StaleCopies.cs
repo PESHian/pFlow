@@ -40,19 +40,11 @@ internal static class StaleCopies
         catch (AbandonedMutexException) { return true; } // The exiting owner left us the lock.
     }
 
-    /// Called when another copy holds the single-instance mutex. An older
-    /// copy is asked to quit (copies from 0.1.18 on listen; earlier ones are
-    /// closed) and the mutex is taken over. False when the other copy is this
-    /// version or newer: then this launch simply ends, as before.
-    internal static bool TakeOverFromOlderCopy(Mutex single)
+    internal static bool TakeOverFromOlderCopy(Mutex single, Action? reopen = null)
     {
-        if (!Identity.TakesOverOtherCopies) return false;
-        var older = OlderCopies();
-        if (older.Count == 0) return false;
-        using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Identity.QuitSignal)) foreach (var _ in older) quit.Set();
-        if (Acquire(single, 4000)) return true;
-        foreach (var process in older) { try { if (!process.HasExited) { process.Kill(); process.WaitForExit(5000); } } catch { /* already gone or not ours to end */ } }
-        return Acquire(single, 5000);
+        var older = Identity.TakesOverOtherCopies ? OlderCopies() : [];
+        if (older.Count == 0) { reopen?.Invoke(); return false; }
+        return CloseRunning.End(older, setup: false) && Acquire(single, 5000);
     }
 
     /// Opening pFlow while it already runs: the running copy is asked to open
@@ -70,7 +62,7 @@ internal static class StaleCopies
     /// uninstaller is really running (it holds AppIdentity.UninstallingLock); a stray signal is ignored.
     internal static void ListenForUninstall(Action quit) => Listen(Identity.UninstallQuitSignal, () => { if (UninstallerRunning()) quit(); }, "pFlow uninstall quit");
 
-    static bool UninstallerRunning()
+    internal static bool UninstallerRunning()
     {
         try { using var held = Mutex.OpenExisting(Identity.UninstallingLock); return true; }
         catch (Exception error) when (error is WaitHandleCannotBeOpenedException or UnauthorizedAccessException or IOException) { return false; }

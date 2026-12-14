@@ -6,6 +6,9 @@ if (args is ["--inventory", var stage, var version, ..]) {
     PackageInventory.Check(stage, Version.Parse(version), args.ElementAtOrDefault(3));
     return;
 }
+if (args is ["--closing-fixture", var phase]) { await CloseChecks.Fixture(phase); return; }
+if (args is ["--closing-processes"]) { await CloseChecks.Processes(); return; }
+await CloseChecks.RunChecks();
 await TakePowerChecks.Run();
 await PFlow.Windows.Program.CheckQuit();
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());

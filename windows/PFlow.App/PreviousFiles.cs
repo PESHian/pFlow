@@ -3,7 +3,6 @@ using System.Reflection.PortableExecutable;
 namespace PFlow.Windows;
 
 // Only a layout verified at packaging may authorize a deletion.
-// Each new version stores its differences from the fixed legacy layout.
 internal static class PreviousFiles
 {
     internal static HashSet<string>? For(string exe, bool removing)

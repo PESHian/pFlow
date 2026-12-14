@@ -2,7 +2,6 @@ using PFlow.Windows;
 
 internal static class PackageInventory
 {
-    // Append differences from the fixed legacy layout. Never rewrite a shipped entry.
     internal static void Check(string stage, Version version, string? append)
     {
         var lines = new List<string> { "@" + version };

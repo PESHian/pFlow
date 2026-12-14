@@ -51,7 +51,7 @@ internal sealed partial class Program : Application
         var app = new Program();
         // An older copy left by an install elsewhere gives way; a copy of this version or newer stays,
         // and opening pFlow again (desktop or Start shortcut) opens that copy's Settings.
-        if (!StaleCopies.Acquire(app.single, 0) && !StaleCopies.TakeOverFromOlderCopy(app.single)) { StaleCopies.AskRunningCopyToOpenSettings(); return 0; }
+        if (!StaleCopies.Acquire(app.single, 0) && !StaleCopies.TakeOverFromOlderCopy(app.single, StaleCopies.AskRunningCopyToOpenSettings)) return 0;
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         app.DispatcherUnhandledException += (_, e) => { e.Handled = true; app.Failure(e.Exception); };
         app.Startup += (_, _) => app.Start(args);
@@ -158,7 +158,9 @@ internal sealed partial class Program : Application
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { InsertionLog.Record("notice not saved: " + error.GetType().Name); }
             }
             // Once per start: where pFlow is and how to dictate. Goes away on its own.
-            prompt.ShowNotice(StartNotice.Body(KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))), StartNotice.Settings, TimeSpan.FromSeconds(12));
+            prompt.ShowNotice(args.Contains("--update-failed")
+                ? "The update did not finish. pFlow is still working as before. You can try the update again."
+                : StartNotice.Body(KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))), StartNotice.Settings, TimeSpan.FromSeconds(12));
             if (ThisCopy.Identity.IsRelease) PreviousInstalls.AfterStart(() => quitting || recorder != null || operations.Busy, InsertionLog.Record);
         } catch (Exception error) { MessageBox.Show(error.Message, "pFlow could not start"); Quit(); }
     }
@@ -488,13 +490,12 @@ internal sealed partial class Program : Application
         settings.Closed += (_, _) => settings = null; settings.Show();
     }
     void OpenHistory() { OpenSettings(); settings?.OpenHistoryPage(); }
-    /// The uninstaller asked: quit as soon as no take (recording, recognizing, inserting) and no clipboard
-    /// restore is under way, so a take in progress still reaches the app and History (the uninstaller waits
-    /// up to 90 s and never ends pFlow by force).
+    // Setup, a newer copy and uninstall all ask through the same event.
+    // A timeout leaves the take alone. Quit's teardown deadline starts only once safe.
     async void QuitForUninstall()
     {
-        for (int i = 0; i < 170 && (recorder != null || operations.Busy || phase == Phase.Inserting || ClipboardLease.Waiting); i++) await Task.Delay(500);
-        Quit();
+        if (await ClosePolicy.Ready(() => starting.Starting || recorder != null || operations.Busy ||
+            phase == Phase.Inserting || ClipboardLease.Waiting || updateApplying, StaleCopies.UninstallerRunning, Task.Delay)) Quit();
     }
     async void Quit()
     {

@@ -52,6 +52,9 @@ internal static class UpdateChecks
             if (name is "valid" or "Mac foreign host") Check(name + " valid Windows offer", ReleaseUpdates.Read(data, signature, "windows-x64", "0.1.10")?.Version == "0.1.11");
             else Refuses(name, () => ReleaseUpdates.Read(data, signature, "windows-x64", "0.1.10"));
             if (name == "valid") {
+                var verified = ReleaseUpdates.Read(data, signature, "windows-x64", "0.1.10")!;
+                Check("signed offer opens its release tag", ReleaseUpdates.ReleasePage(verified) == "https://github.com/PESHian/pFlow/releases/tag/fictional-fixture");
+                Check("no release page from a reconstructed offer", ReleaseUpdates.ReleasePage(verified with { }) == null);
                 Check("equal version is current", ReleaseUpdates.Read(data, signature, "windows-x64", "0.1.11") == null);
                 Check("newer installed version cannot downgrade", ReleaseUpdates.Read(data, signature, "windows-x64", "1.0.0") == null);
                 Check("unpublished processor has no update", ReleaseUpdates.Read(data, signature, "windows-x86", "0.1.10") == null);

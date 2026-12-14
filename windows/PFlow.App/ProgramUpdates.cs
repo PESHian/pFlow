@@ -41,11 +41,20 @@ internal sealed partial class Program
             using var self = Process.GetCurrentProcess();
             var plan = new { package, destination = installed, version = offer.Version, processId = self.Id, startedTicks = self.StartTime.ToUniversalTime().Ticks };
             string planFile = Path.Combine(job, "plan.json"); File.WriteAllText(planFile, JsonSerializer.Serialize(plan));
-            helper = Process.Start(UpdateInstallerStartInfo(job, planFile)) ?? throw new IOException("The update installer could not start.");
+            var start = UpdateInstallerStartInfo(job, planFile);
+            start.Environment["PFLOW_RELEASE_PAGE"] = ReleaseUpdates.ReleasePage(offer) ?? "";
+            helper = Process.Start(start) ?? throw new IOException("The update installer could not start.");
             long deadline = Environment.TickCount64 + 60000;
             while (!File.Exists(Path.Combine(job, "ready"))) {
                 cancel.ThrowIfCancellationRequested();
-                if (helper.HasExited || Environment.TickCount64 > deadline) throw new IOException("The update installer was not ready. Your installed app was not changed.");
+                bool exited = helper.HasExited;
+                if (File.Exists(Path.Combine(job, "busy"))) {
+                    try { Directory.Delete(job, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    updateWindow?.Close();
+                    prompt.ShowNotice(InstallLock.Busy, StartNotice.Settings, TimeSpan.FromSeconds(12));
+                    return;
+                }
+                if (exited || Environment.TickCount64 > deadline) throw new IOException("The update installer was not ready. Your installed app was not changed.");
                 await Task.Delay(100, cancel);
             }
             cancel.ThrowIfCancellationRequested();

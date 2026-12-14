@@ -1,0 +1,54 @@
+using PFlow.Windows;
+using F = System.Windows.Forms;
+using System.IO;
+using System.Drawing;
+using System.Drawing.Imaging;
+
+
+internal static partial class Program
+{
+
+    static int CloseWindows(string output)
+    {
+        F.Application.SetHighDpiMode(F.HighDpiMode.PerMonitorV2);
+        F.Application.EnableVisualStyles();
+        Directory.CreateDirectory(output);
+        foreach (bool setup in new[] { true, false }) {
+            foreach (bool older in new[] { false, true }) {
+                using var window = new CloseWindow(setup);
+                var target = setup ? "setup" : "takeover";
+                void Capture(ClosePolicy.Stage stage)
+                {
+                    window.Poll(stage);
+                    window.Refresh();
+                    F.Application.DoEvents();
+                    using var shot = new Bitmap(window.Width, window.Height);
+                    window.DrawToBitmap(shot, new Rectangle(Point.Empty, window.Size));
+                    Check("window capture", Enumerable.Range(0, shot.Height).Any(y => Enumerable.Range(0, shot.Width)
+                        .Any(x => shot.GetPixel(x, y) != shot.GetPixel(0, 0))));
+                    int scale = window.DeviceDpi * 100 / 96;
+                    var name = $"{target}-{stage}-{scale}";
+                    shot.Save(Path.Combine(output, name + ".png"), ImageFormat.Png);
+                    var body = window.Controls[0];
+                    var buttons = body.Controls[2].Controls.Cast<F.Button>().ToArray();
+                    bool ask = stage != ClosePolicy.Stage.Waiting;
+                    Check(name + " title and actions", window.Text == (setup ? "pFlow Setup" : "pFlow")
+                        && buttons.All(b => b.Visible == ask) && buttons[0].Text == "Close pFlow now"
+                        && buttons[1].Text == (setup ? "Stop installing" : "Not now"));
+                    Check(name + " fits", window.ClientRectangle.Contains(body.Bounds)
+                        && body.Controls.Cast<F.Control>().Where(c => c.Visible).All(c => body.ClientRectangle.Contains(c.Bounds)));
+                    if (!ask) return;
+                    Check(name + " one line per button", buttons[0].Top == buttons[1].Top
+                        && buttons.All(b => F.TextRenderer.MeasureText(b.Text, b.Font).Width <= b.ClientSize.Width));
+                    Check(name + " safe default", window.AcceptButton == (older ? buttons[0] : buttons[1]));
+                    buttons[setup ? 1 : 0].PerformClick();
+                    Check(name + " action", window.Poll(stage) == (setup ? ClosePolicy.Choice.Stop : ClosePolicy.Choice.Force));
+                }
+                if (!older) Capture(ClosePolicy.Stage.Waiting);
+                Capture(older ? ClosePolicy.Stage.Older : ClosePolicy.Stage.Slow);
+            }
+        }
+        Console.WriteLine($"{passed} close-window checks passed");
+        return 0;
+    }
+}

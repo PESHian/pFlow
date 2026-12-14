@@ -1,0 +1,41 @@
+namespace PFlow.Windows;
+
+// Shared by Setup and the newer copy. The running app already understands
+// the uninstall quit request. Only the separate uninstall command removes anything.
+internal static class ClosePolicy
+{
+    internal enum Stage { Waiting, Slow, Older }
+    internal enum Choice { Wait, Stop, Force }
+
+    internal static bool Run(Version? version, Func<int, bool> exited, Action request, Func<Stage, Choice> show,
+        Action force, Func<long> now)
+    {
+        bool listens = version >= new Version(0, 1, 20);
+        long start = now(), next = start;
+        while (!exited(0)) {
+            long elapsed = now() - start;
+            if (listens && now() >= next) {
+                request();
+                // A .55 receiver stops waiting after 85 seconds. Keep watching and
+                // renew the request while the person has chosen to wait.
+                next = version >= new Version(2026, 1, 55) ? now() + 90000 : long.MaxValue;
+            }
+            if (!listens || elapsed >= 1000) {
+                var answer = show(!listens ? Stage.Older : elapsed < 90000 ? Stage.Waiting : Stage.Slow);
+                if (answer == Choice.Stop) return false;
+                if (answer == Choice.Force) {
+                    if (!exited(0)) force();
+                    return exited(5000);
+                }
+            }
+            if (exited(100)) return true;
+        }
+        return true;
+    }
+
+    internal static async Task<bool> Ready(Func<bool> busy, Func<bool> requested, Func<int, Task> delay)
+    {
+        for (int i = 0; i < 170 && busy() && requested(); i++) await delay(500);
+        return requested() && !busy();
+    }
+}

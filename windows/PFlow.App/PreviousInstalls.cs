@@ -44,13 +44,16 @@ internal static class PreviousInstalls
         if (!string.Equals(me, Path.Combine(install, "pFlow.exe"), StringComparison.OrdinalIgnoreCase)) return;
         for (var dir = parent; dir != null; dir = dir.Parent) Ordinary(dir.FullName);
         Ordinary(install);
+        using var transaction = InstallLock.Enter(InstallLock.Swap);
+        if (transaction == null) return;
         string record = Path.Combine(install, "previous-install.txt");
         string? keep = null;
-        if (File.Exists(record)) {
-            Ordinary(record);
-            if (new FileInfo(record).Length > 80) return;
-            keep = File.ReadAllText(record).TrimEnd('\r', '\n');
-            if (!UninstallEntry.IsPrevious(keep)) return;
+        foreach (string file in new[] { record, install + ".rollback" }) {
+            if (!File.Exists(file)) continue;
+            Ordinary(file);
+            if (new FileInfo(file).Length > 80) continue;
+            string name = File.ReadAllText(file).TrimEnd('\r', '\n');
+            if (UninstallEntry.IsPrevious(name) && Directory.Exists(Path.Combine(programs, name))) { keep = name; break; }
         }
         var dirs = parent.GetDirectories();
         var previous = dirs.Where(d => UninstallEntry.IsPrevious(d.Name)).ToArray();
@@ -59,11 +62,12 @@ internal static class PreviousInstalls
         foreach (var dir in dirs) {
             if (busy()) return;
             bool removing = UninstallEntry.IsRemoving(dir.Name);
-            if (!removing && (!UninstallEntry.IsPrevious(dir.Name) ||
+            bool staging = UninstallEntry.IsStaging(dir.Name);
+            if (!removing && !staging && (!UninstallEntry.IsPrevious(dir.Name) ||
                 (recorded ? dir.Name.Equals(keep, StringComparison.OrdinalIgnoreCase) : dir.CreationTimeUtc == latest))) continue;
             try {
                 string path = dir.FullName;
-                var first = Inspect(path, removing, inventory);
+                var first = Inspect(path, removing || staging, inventory);
                 if (running(path, first.Keys) || busy()) continue;
                 if (!removing) {
                     string target = Path.Combine(parent.FullName, "pFlow.removing-" + Guid.NewGuid().ToString("N"));
@@ -74,7 +78,7 @@ internal static class PreviousInstalls
                 if (!first.SequenceEqual(final) || running(path, final.Keys)) continue;
                 // Never recurse into anything discovered later. Delete the version witness last,
                 // so an interrupted removal can still be checked against its original catalogue.
-                foreach (string name in final.Keys.OrderBy(n => n == "pFlow.exe").ThenByDescending(n => n.Length)) {
+                foreach (string name in final.Keys.OrderBy(n => n == Marker ? 2 : n == "pFlow.exe" ? 1 : 0).ThenByDescending(n => n.Length)) {
                     if (busy()) return;
                     string entry = Path.Combine(path, name);
                     for (var p = entry; p != null; p = Path.GetDirectoryName(p)) Ordinary(p);
@@ -92,14 +96,26 @@ internal static class PreviousInstalls
         }
     }
 
+    const string Marker = "staging-version.txt";
+
     static SortedDictionary<string, (long Size, long Time)> Inspect(string path, bool removing, Func<string, bool, HashSet<string>?> inventory)
     {
         var entries = new SortedDictionary<string, (long Size, long Time)>(StringComparer.Ordinal);
         Ordinary(path);
         string exe = Path.Combine(path, "pFlow.exe");
-        if (removing && !Directory.EnumerateFileSystemEntries(path).Any()) return entries;
-        Ordinary(exe);
-        var files = inventory(exe, removing) ?? throw new IOException();
+        if (UninstallEntry.IsRemoving(Path.GetFileName(path)) && !Directory.EnumerateFileSystemEntries(path).Any()) return entries;
+        string marker = Path.Combine(path, Marker);
+        HashSet<string> files;
+        if (removing && File.Exists(marker)) {
+            Ordinary(marker);
+            if (new FileInfo(marker).Length > 64 || File.ReadAllText(marker).Split('|') is not [var number, var arch])
+                throw new IOException();
+            files = PreviousFiles.For(Version.Parse(number), arch) ?? throw new IOException();
+            files.Add(Marker);
+        } else {
+            Ordinary(exe);
+            files = inventory(exe, removing) ?? throw new IOException();
+        }
         var dirs = files.SelectMany(name => name.Select((c, i) => c == '/' ? name[..i] : null).OfType<string>()).ToHashSet();
         void Visit(DirectoryInfo folder)
         {

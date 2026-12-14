@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Source, [string]$SharedModelDirectory, [switch]$DesktopShortcut)
+param([Parameter(Mandatory=$true)][string]$Source, [string]$SharedModelDirectory, [switch]$DesktopShortcut, [ref]$Swapped)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\WindowsArchitecture.ps1"
 Assert-PFlowArchitecture $Source
@@ -6,10 +6,16 @@ $destination = Join-Path $env:LOCALAPPDATA 'Programs\pFlow'
 $running = Get-Process pFlow -ErrorAction SilentlyContinue | Where-Object { [PFlowNativeSystemInfo]::ProcessPath($_.Id) -eq "$destination\pFlow.exe" }
 if ($running) { throw 'Quit pFlow before updating it. Your settings and History will be kept.' }
 if (!(Test-Path "$Source\pFlow.exe") -or !(Test-Path "$Source\engine\whisper-cli.exe") -or !(Test-Path "$Source\engine\pflow-whisper.exe")) { throw 'The portable package is incomplete.' }
-$staging = "$destination.new"
-if (Test-Path $staging) { throw 'An earlier installation is unfinished. Keep that folder and check it before installing again.' }
-New-Item -ItemType Directory -Force $staging | Out-Null
+$swap = Enter-PFlowLock Swap
+if (!$swap) { throw 'pFlow is already being installed. Wait for it to finish, then try again.' }
 try {
+$staging = "$destination.new-$([Guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Force (Split-Path $destination -Parent) | Out-Null
+New-Item -ItemType Directory -Path $staging | Out-Null
+$v = [Diagnostics.FileVersionInfo]::GetVersionInfo("$Source\pFlow.exe")
+$machine = @{x86='i386';x64='amd64';arm64='arm64'}[(Get-PFlowArchitecture)]
+$marker = "$staging\staging-version.txt"
+[IO.File]::WriteAllText($marker, "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart)|$machine")
 Get-ChildItem -LiteralPath $Source -Force | Copy-Item -Destination $staging -Recurse -Force
 if ($SharedModelDirectory) {
     $model = Join-Path $SharedModelDirectory 'ggml-small.bin'
@@ -31,20 +37,24 @@ if ($SharedModelDirectory) {
         if (Test-Path -LiteralPath $parakeet) { Copy-Item -LiteralPath $parakeet -Destination "$staging\models\parakeet-v3-int8" -Recurse }
     }
 }
-} catch {
-    Remove-Item -LiteralPath $staging -Recurse -Force
-    throw
-}
+[IO.File]::Delete($marker)
 $previous = $null
 try {
     if (Test-Path $destination) {
         $previous = "$destination.previous-$([Guid]::NewGuid().ToString('N'))"
-        Move-Item -LiteralPath $destination -Destination $previous
-        Set-Content -LiteralPath (Join-Path $staging "previous-install.txt") -Value ([IO.Path]::GetFileName($previous)) -Encoding ASCII
+        $leaf = [IO.Path]::GetFileName($previous)
+        [IO.File]::WriteAllText("$staging\previous-install.txt", $leaf)
+        $record = "$destination.rollback"
+        $temp = "$record-$([Guid]::NewGuid().ToString('N'))"
+        [IO.File]::WriteAllText($temp, $leaf)
+        if ([IO.File]::Exists($record)) { [IO.File]::Replace($temp,$record,[NullString]::Value) }
+        else { [IO.File]::Move($temp,$record) }
+        Move-PFlowDirectory $destination $previous
     }
-    Move-Item -LiteralPath $staging -Destination $destination
+    Move-PFlowDirectory $staging $destination
+    if ($Swapped) { $Swapped.Value = $previous }
 } catch {
-    if ($previous -and !(Test-Path $destination)) { Move-Item -LiteralPath $previous -Destination $destination }
+    if ($previous -and !(Test-Path $destination) -and (Test-Path $previous)) { Move-PFlowDirectory $previous $destination }
     throw
 }
 $shell = New-Object -ComObject WScript.Shell
@@ -65,3 +75,4 @@ public static class PFlowShellIconRefresh { [DllImport("shell32.dll")] public st
 '@
 }
 [PFlowShellIconRefresh]::SHChangeNotify(0x08000000,0,[IntPtr]::Zero,[IntPtr]::Zero)
+} finally { $swap.ReleaseMutex(); $swap.Dispose() }

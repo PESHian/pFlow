@@ -91,3 +91,22 @@ function Get-PFlowFileSha256([string]$Path) {
         return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()
     } finally { if($sha){$sha.Dispose()}; $stream.Dispose() }
 }
+
+function Enter-PFlowLock([string]$Name) {
+    $mutex = [Threading.Mutex]::new($false, "Local\pFlow-by-Pesh-$Name")
+    try {
+        if ($mutex.WaitOne(0)) { return $mutex }
+    } catch [Threading.AbandonedMutexException] { return $mutex }
+    $mutex.Dispose()
+}
+
+function Move-PFlowDirectory([string]$From, [string]$To) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try { [IO.Directory]::Move($From, $To); return }
+        catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($timer.ElapsedMilliseconds -ge 4000) { throw }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+}
