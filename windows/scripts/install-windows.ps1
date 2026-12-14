@@ -52,11 +52,18 @@ if ($SharedModelDirectory) {
     Copy-Item -LiteralPath "$SharedModelDirectory\ggml-base-q5_1.bin" -Destination "$staging\models"
 }
 $kind = if ($SharedModelDirectory) { 'setup' } else { 'update' }
-$check = Start-Process -FilePath "$staging\pFlow.exe" -ArgumentList '--keep-listeners',$kind -PassThru -NoNewWindow
-$null = $check.Handle
-$check.WaitForExit()
-if ($check.ExitCode -eq 1) { throw 'The speech model is incomplete or damaged. Your installed app was not changed.' }
-if ($check.ExitCode -ne 0) { throw "pFlow couldn't keep your listeners. Free up space and run Setup again." }
+try {
+    $check = Start-Process -FilePath "$staging\pFlow.exe" -ArgumentList '--keep-listeners',$kind -PassThru -NoNewWindow
+    $null = $check.Handle
+    $check.WaitForExit()
+    $code = $check.ExitCode
+} catch { $code = 2 }
+if ($code -ne 0) {
+    try { [IO.Directory]::Delete($staging, $true) } catch { }
+    if ($code -eq 1) { throw 'The speech model is incomplete or damaged. Your installed app was not changed.' }
+    if ($code -eq 3) { throw "pFlow couldn't keep your listeners. Free up space and run Setup again." }
+    throw "pFlow couldn't keep your listeners. Your installed app was not changed. Restart your PC and run Setup again."
+}
 [IO.File]::Delete($marker)
 $previous = $null
 try {

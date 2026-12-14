@@ -70,8 +70,12 @@ public sealed class ListenerStore(string data, string models)
             foreach (var pack in new[] { ListenerPack.Small, ListenerPack.Parakeet })
                 if (HasLegacy(pack)) await Import(pack, default, strict: true);
             return 0;
-        } catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return 2; }
+        } catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return InstallFailure(e); }
     }
+    // HRESULT_FROM_WIN32(ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL). Other failures need a different remedy.
+    internal static int InstallFailure(Exception error) => error is IOException &&
+        (uint)error.HResult is 0x80070070 or 0x80070027 ? 3 : 2;
+
     public bool HasLegacy(ListenerPack pack)
     {
         foreach (var source in Sources(pack)) {

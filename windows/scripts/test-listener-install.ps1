@@ -14,6 +14,9 @@ if($setup -lt 0 -or $done -le $check -or $done -gt $script.IndexOf('Move-PFlowDi
 $verify=[scriptblock]::Create($script.Substring($setup,$done-$setup))
 function Start-Process($FilePath,$ArgumentList,[switch]$PassThru,[switch]$NoNewWindow) {
     if($FilePath -ne "$staging\pFlow.exe" -or ($ArgumentList -join ' ') -ne "--keep-listeners $expectedKind"){throw 'Wrong check'}
+    # Simulate the staging path disappearing before cleanup. The original error must survive.
+    if($code -eq 98){[IO.Directory]::Delete($staging,$true)}
+    if($code -eq 99){throw 'Cannot start'}
     $process=[pscustomobject]@{ExitCode=$code;Handle=1}
     $process|Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {$script:waited=$true}
     return $process
@@ -34,13 +37,24 @@ try {
     }
     foreach($expectedKind in 'setup','update'){
         $SharedModelDirectory=if($expectedKind -eq 'setup'){"$expected/models"}
-        foreach($code in 0,1,2,3) {
+        $other="pFlow couldn't keep your listeners. Your installed app was not changed. Restart your PC and run Setup again."
+        $sibling=New-Item -ItemType Directory -Path (Join-Path $root "$expectedKind-other")
+        foreach($code in 0,1,2,3,-1,98,99) {
             $staging=Join-Path $root "$expectedKind-$code"
+            New-Item -ItemType Directory -Path $staging | Out-Null
+            Set-Content -LiteralPath "$staging/pFlow.exe" 'fixture'
             $script:waited=$false
-            $failed=$false
-            try { & $verify } catch { $failed=$true }
-            if(!$script:waited -or ($failed -ne ($code -ne 0))){throw "Wrong pre-swap result $expectedKind $code"}
-            if($SharedModelDirectory -and (@(Get-ChildItem "$staging/models" -Force).Count -ne 1 -or !(Test-Path "$staging/models/ggml-base-q5_1.bin"))){throw 'Setup must stage only Base'}
+            $message=$null
+            try { & $verify } catch { $message=$_.Exception.Message }
+            $want=switch($code) {
+                0 { $null }
+                1 { 'The speech model is incomplete or damaged. Your installed app was not changed.' }
+                3 { "pFlow couldn't keep your listeners. Free up space and run Setup again." }
+                default { $other }
+            }
+            if($message -cne $want -or $script:waited -ne ($code -ne 99)){throw "Wrong pre-swap result $expectedKind $code ($message)"}
+            if((Test-Path -LiteralPath $staging) -ne ($code -eq 0) -or !(Test-Path -LiteralPath $sibling.FullName)){throw "Wrong staging cleanup $expectedKind $code"}
+            if(!$code -and $SharedModelDirectory -and (@(Get-ChildItem "$staging/models" -Force).Count -ne 1 -or !(Test-Path "$staging/models/ggml-base-q5_1.bin"))){throw 'Setup must stage only Base'}
         }
     }
     Write-Output 'PASS: update carries only Base, or Small alone on a legacy install'

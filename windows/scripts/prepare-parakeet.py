@@ -6,8 +6,6 @@ p = argparse.ArgumentParser()
 p.add_argument('--dotnet', default='dotnet')
 p.add_argument('--architecture', choices=['x64', 'arm64'], required=True)
 p.add_argument('--payload', type=Path, required=True)
-p.add_argument('--shared-models', type=Path, help=argparse.SUPPRESS)
-p.add_argument('--cache', type=Path, help=argparse.SUPPRESS)
 a = p.parse_args(); root = Path(__file__).resolve().parents[1]
 def sha(path):
     with path.open('rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()

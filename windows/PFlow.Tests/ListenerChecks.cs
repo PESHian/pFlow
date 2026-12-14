@@ -57,6 +57,9 @@ static class ListenerChecks
             Require(SpeechListeners.Resolve("base") == "base" && SpeechListeners.Resolve(null) == "whisper", "Base and legacy choice");
             Require(ListenerPack.Recommend("en","X64") == ListenerPack.Parakeet && ListenerPack.Recommend("en","X86") == ListenerPack.Small &&
                 ListenerPack.Recommend("zh","Arm64") == ListenerPack.Small, "language and machine");
+            foreach (int code in new[] { 112, 39, 32, 5, 112 + 65536 })
+                Require(ListenerStore.InstallFailure(new IOException("fixture", unchecked((int)0x80070000) + code))
+                    == (code is 112 or 39 ? 3 : 2), "disk full classification " + code);
             using (var transport = ListenerStore.Transport())
                 Require(!transport.AllowAutoRedirect, "only Fetch can follow redirects");
             foreach (var (hops,plain) in new[] { (5,false), (6,false), (1,true) }) {
@@ -122,6 +125,10 @@ static class ListenerChecks
                 File.WriteAllText(Path.Combine(scratch,"Listeners"),"blocked");
                 Require(await actual.PrepareInstall(setup, false) == 2, "lost old listeners on write failure");
                 File.Delete(Path.Combine(scratch,"Listeners"));
+                string unreadable = Path.Combine(scratch, SpeechModels.Small.FileName);
+                using (File.Open(unreadable, FileMode.Create, FileAccess.Write, FileShare.None))
+                    Require(await actual.PrepareInstall(setup, false) == 2 && !actual.Present(ListenerPack.Small), "unreadable old listener must block swap");
+                File.Delete(unreadable);
                 string writer = Path.Combine(Directory.CreateDirectory(Path.Combine(scratch,"Listeners")).FullName, ".writer");
                 using (File.Open(writer, FileMode.Create, FileAccess.Write, FileShare.None))
                     Require(await actual.PrepareInstall(setup, false) == 2 && !actual.Present(ListenerPack.Small), "installer bypassed store writer");

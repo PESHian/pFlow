@@ -47,16 +47,8 @@ internal sealed partial class Program : Application
     {
         // Children inherit this mode: a missing optional GPU DLL must never open a Windows error box.
         NativeErrorDialogs.Suppress();
-        if (args is ["--keep-listeners", "setup" or "update"]) {
-            // Match the same per-user paths as install-windows and uninstall, including redirected install tests.
-            var local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-            var stage = new DirectoryInfo(AppContext.BaseDirectory);
-            if (local == null || ThisCopy.Identity.InstallRoot(local) is not { } installed ||
-                !UninstallEntry.IsStaging(stage.Name) ||
-                !string.Equals(stage.Parent?.FullName, Path.GetDirectoryName(installed), StringComparison.OrdinalIgnoreCase)) return 2;
-            var files = new ListenerStore(ThisCopy.Identity.DataDirectory(local), Path.Combine(installed, "models"));
-            return files.PrepareInstall(Path.Combine(AppContext.BaseDirectory, "models"), args[1] == "update").GetAwaiter().GetResult();
-        }
+        if (args is ["--keep-listeners", "setup" or "update"])
+            return KeepListeners(ThisCopy.Identity, Environment.GetEnvironmentVariable("LOCALAPPDATA"), AppContext.BaseDirectory, args[1] == "update");
         if (InstalledCopies.RunsFromPackage(Environment.ProcessPath ?? "")) { MessageBox.Show("Install pFlow first: double-click pFlow Setup.", "pFlow by Pesh"); return 0; }
         if (args.Contains(UninstallEntry.UninstallSwitch)) return Uninstaller.Run(args.Contains("--quiet"));
         var app = new Program();
@@ -78,7 +70,7 @@ internal sealed partial class Program : Application
     async Task StartListeners()
     {
         await listeners.Scan();
-        if (ThisCopy.Identity.IsRelease && !quitting && !listeners.Deferred && listeners.Active != null)
+        if (ThisCopy.Identity.IsRelease && !quitting && listeners.Active != null)
             PreviousInstalls.AfterStart(() => quitting || recorder != null || operations.Busy, InsertionLog.Record);
     }
 

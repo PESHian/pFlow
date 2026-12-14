@@ -20,11 +20,15 @@ internal sealed partial class ListenerSession
         }
         string main = Sparse(ListenerPack.Base, models);
         string small = Sparse(ListenerPack.Small, session.files.Folder(ListenerPack.Small));
+        string parakeet = Sparse(ListenerPack.Parakeet, session.files.Folder(ListenerPack.Parakeet));
         // Stand-in worker accepts the candidates. Any separate verifier will hit the exclusive handles.
+        using (File.Open(parakeet, FileMode.Open, FileAccess.Read, FileShare.None))
         using (File.Open(main, FileMode.Open, FileAccess.Read, FileShare.None))
         using (File.Open(small, FileMode.Open, FileAccess.Read, FileShare.None)) {
             store.Preferences.SpeechListener = SpeechListeners.Base;
             await session.Scan();
+            if (session.Deferred || session.Ready(ListenerPack.Parakeet) || session.Damaged.Contains(ListenerPack.Parakeet))
+                throw new Exception("startup inspected unchosen Parakeet");
             if (session.Active != ListenerPack.Base || session.Deferred || session.Ready(ListenerPack.Small))
                 throw new Exception("startup inspected an inactive pack or rehashed Base");
             store.Preferences.SpeechListener = SpeechListeners.Whisper;
@@ -32,6 +36,7 @@ internal sealed partial class ListenerSession
             if (session.Active != ListenerPack.Small || session.Deferred)
                 throw new Exception("startup imported or rehashed stored Small");
         }
+        File.Delete(parakeet);
         File.Delete(small);
         Sparse(ListenerPack.Small, data);
         var again = new ListenerSession(store, models) { Active = ListenerPack.Base };
@@ -64,6 +69,12 @@ internal sealed partial class ListenerSession
 
     internal static async Task CheckChoices(string root)
     {
+        string stage = AppIdentity.Release.InstallRoot(root) + ".new-" + Guid.NewGuid().ToString("N");
+        int CheckStage(string path) => Program.KeepListeners(AppIdentity.Release, root, path, false);
+        // Only a real staging path reaches the missing Base check.
+        if (CheckStage(stage) != 1 || CheckStage(Path.Combine(root, Path.GetFileName(stage))) != 2 ||
+            CheckStage(stage + "-other") != 2 || CheckStage(AppIdentity.Release.InstallRoot(root)!) != 2)
+            throw new Exception("listener import outside staging");
         await CheckStartup(root);
         string data = Path.Combine(root,"remove");
         var old = new ListenerStore(data,root);
