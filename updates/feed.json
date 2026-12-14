@@ -2,10 +2,10 @@
   "schema": 1,
   "targets": {
     "mac-arm64": {
-      "version": "0.3.25",
-      "url": "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.11.30.1/pFlow-Mac-0.3.25-testing.dmg",
-      "sha256": "827a32e1839d5fa0f455cfb73e674e772082c0f45e78de6c278dd40502762333",
-      "bytes": 10734102
+      "version": "2026.3.28",
+      "url": "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.12.13.1/pFlow-Mac-2026.3.28-testing.dmg",
+      "sha256": "2218f3dc0137fed41d9debacdf4bcbe97c4740aa065fd492f6f52aa837ce9485",
+      "bytes": 10780711
     },
     "windows-arm64": {
       "bytes": 92541245,
