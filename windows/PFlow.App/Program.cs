@@ -36,7 +36,6 @@ internal sealed partial class Program : Application
     CancellationTokenSource? session, stopDelay;
     string? sessionDirectory;
     Phase phase = Phase.Idle;
-    bool quitting;
     readonly OperationGate operations = new();
     long sessionId;
     // The Live text mode the current take read when it began.
@@ -492,11 +491,14 @@ internal sealed partial class Program : Application
     }
     async void Quit()
     {
-        if (quitting) return;
         if (phase == Phase.Inserting || ClipboardLease.Waiting) { Notify("pFlow is restoring your clipboard. Quit when insertion ends."); return; }
-        quitting = true; Cancel();
+        await QuitOnce();
+    }
+    async Task TearDown()
+    {
+        Cancel();
         while (operations.Busy) await Task.Delay(25);
-        await whisper.DisposeAsync(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close(); Shutdown();
+        await whisper.DisposeAsync(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close();
     }
     protected override void OnExit(ExitEventArgs e) { takePower.End(); whisper?.Abort(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
 }
