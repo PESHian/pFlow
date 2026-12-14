@@ -1,11 +1,12 @@
 {
-  "rule": "The card opens only for a complete recording if you have neither cancelled nor quit and at least one listener tried and all failed to finish the whole recording (even an empty answer counts as finishing).",
+  "rule": "The retry card opens only if the recording is complete, at least one listener tried and all failed to finish the whole recording (an empty answer counts as finishing), and it stays closed if you cancelled, quit or pFlow kept the words it showed while you talked.",
   "cases": [
     {"name": "Whisper words", "listeners": [{"listener": "whisper", "result": "words"}], "card": false},
     {"name": "tap", "listeners": [{"listener": "whisper", "result": "empty"}], "card": false},
     {"name": "breath", "listeners": [{"listener": "whisper", "result": "empty"}], "card": false},
     {"name": "quiet take", "listeners": [{"listener": "whisper", "result": "empty"}], "card": false},
-    {"name": "Whisper error", "listeners": [{"listener": "whisper", "result": "error"}], "card": true},
+    {"name": "Whisper error without live words", "listeners": [{"listener": "whisper", "result": "error"}], "card": true},
+    {"name": "Whisper error with live words kept", "listeners": [{"listener": "whisper", "result": "error"}], "liveWordsKept": true, "card": false},
     {"name": "lost worker retry answers", "listeners": [{"listener": "whisper", "result": "error"}, {"listener": "whisper", "result": "words"}], "card": false},
     {"name": "lost worker retry empty", "listeners": [{"listener": "whisper", "result": "error"}, {"listener": "whisper", "result": "empty"}], "card": false},
     {"name": "GPU empty then CPU error", "listeners": [{"listener": "whisperGpu", "result": "empty"}, {"listener": "whisper", "result": "error"}], "card": false},

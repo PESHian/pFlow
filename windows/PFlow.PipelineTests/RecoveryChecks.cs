@@ -18,7 +18,7 @@ static class RecoveryChecks
 
     sealed record Table(string Rule, Case[] Cases);
     sealed record Case(string Name, Reply[] Listeners, bool Card, bool Cancelled = false,
-        bool CaptureIncomplete = false, bool Quit = false);
+        bool CaptureIncomplete = false, bool Quit = false, bool LiveWordsKept = false);
     sealed record Reply(string Listener, string Result, string[]? Pieces = null);
 
     static Case[] SharedCases()
@@ -105,8 +105,18 @@ static class RecoveryChecks
         var pipeline = new DictationPipeline(store, worker, new LocalTextModel());
         bool words = false;
         try {
-            var result = await pipeline.Prepare("audio.wav", 32, root, (_,_) => {}, cancel.Token);
-            words = result.Text.Contains("Useful words");
+            if (test.LiveWordsKept) {
+                int before = store.History.Count;
+                const string draft = "Partial words";
+                var live = await pipeline.Run("audio.wav", 32, new InsertionTarget(""), root,
+                    IntPtr.Zero, (_,_) => {}, cancel.Token, draft);
+                Require(finals.AllFailed && live.Prompt is { Text: draft, Card: DeliveryCard.CopyOnly, Reason: LiveTake.KeptStatus });
+                Require(store.History.Count == before + 1 &&
+                    store.History[0] is { Text: draft, InsertionStatus: LiveTake.KeptStatus });
+            } else {
+                var result = await pipeline.Prepare("audio.wav", 32, root, (_,_) => {}, cancel.Token);
+                words = result.Text.Contains("Useful words");
+            }
         } catch (OperationCanceledException) when (test.Cancelled) { }
         catch (RecognitionFailure error) {
             Require(!test.Cancelled);
@@ -138,10 +148,6 @@ static class RecoveryChecks
         foreach (var test in cases) Check(await RunCase(test, store, root) == test.Card, test.Name);
         Console.WriteLine($"shared failed-recording cases: {cases.Length} PASS");
 
-        engine.Final = async _ => (await engine.Finals.Whisper<int>(() => throw new IOException())).Text;
-        var live = await pipeline.Run("audio.wav", 2, new InsertionTarget(""), root, IntPtr.Zero,
-            (_,_) => {}, default, "Partial words");
-        Check(live.Prompt?.Text == "Partial words", "preserve live words");
         store.Preferences.Cleanup = false;
         store.Preferences.CopyDictationToClipboard = true;
         store.Preferences.Language = "en";
