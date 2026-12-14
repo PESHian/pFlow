@@ -17,6 +17,8 @@ if ($Setup) {
         $env:LOCALAPPDATA=Join-Path $fixture 'Local';$env:APPDATA=Join-Path $fixture 'Roaming'
         New-Item -ItemType Directory -Force $env:LOCALAPPDATA,$env:APPDATA | Out-Null
         $running=@(Get-Process pFlow -ErrorAction SilentlyContinue)
+        $desktopFile=[Environment]::GetFolderPath('Desktop')+'\pFlow by Pesh.lnk'
+        $desktopBefore=if(Test-Path $desktopFile){(Get-FileHash $desktopFile).Hash}
         $errors=Join-Path $fixture 'setup-errors.txt'
         $run=Start-Process -FilePath $Setup -ArgumentList '--quiet','--no-launch','--no-desktop' -Wait -PassThru -NoNewWindow -RedirectStandardError $errors
         if ($running.Count -gt 0) {
@@ -35,7 +37,8 @@ if ($Setup) {
         $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk")
         Check ($shortcut.TargetPath -eq "$installed\pFlow.exe") 'Setup added the Start menu shortcut'
         Check (@(Get-ChildItem $env:LOCALAPPDATA -Directory -Filter 'pFlow.setup-*').Count -eq 0) 'Setup removed its unpack folder'
-        Check (!(Test-Path ([Environment]::GetFolderPath('Desktop') + '\pFlow by Pesh.lnk')) -or $true) 'desktop shortcut only when asked (not asked here)'
+        $desktopAfter=if(Test-Path $desktopFile){(Get-FileHash $desktopFile).Hash}
+        Check ($desktopBefore -eq $desktopAfter) 'desktop shortcut only when asked (not asked here)'
         # The real uninstall against this fixture account: decoy siblings with similar names, a junction to a decoy, and
         # the data folder must survive; only pFlow's own folders, shortcut and keys go. The signed-in account's own Run
         # value, Uninstall key and desktop shortcut are saved first and put back, since the registry is not redirected.
