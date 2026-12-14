@@ -11,6 +11,10 @@ internal static partial class Program
     /// tray-{dark,light}-{100,150,200}.png beside Windows' own volume and network icons.
     static void NativeTray()
     {
+        var host = new TextServiceHost();
+        host.Dispose(); // Quit
+        host.Dispose(); // OnExit
+        Check("text service stays stopped after both shutdown paths", !host.PipeAvailable);
         _ = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown }; // pack:// URIs need the application
         Check("frame by DPI: 16 at 100%, 20 at 125%, 24 at 150%, 32 at 200%, 40 at 250%, 48 at 300%, never beyond", TrayIcon.SizeFor(96) == 16 && TrayIcon.SizeFor(120) == 20 && TrayIcon.SizeFor(144) == 24
             && TrayIcon.SizeFor(192) == 32 && TrayIcon.SizeFor(240) == 40 && TrayIcon.SizeFor(288) == 48 && TrayIcon.SizeFor(384) == 48 && TrayIcon.SizeFor(72) == 16);

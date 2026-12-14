@@ -35,6 +35,7 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
     Task? acceptLoop;
     long nextConnId;
     volatile bool pipeAvailable;
+    bool disposed;
 
     public event Action<long, TextServiceFocusReport>? FocusReceived;
     public event Action<long, TextServiceAck>? AckReceived;
@@ -334,6 +335,7 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref disposed, true)) return;
         pipeAvailable = false;
         try { wakeEvent?.Reset(); } catch { }
         try { wakeEvent?.Dispose(); } catch { }
