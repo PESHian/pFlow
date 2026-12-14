@@ -16,7 +16,7 @@ static class CloseRunning
     static Version? version;
     static long elapsed;
     static int starts;
-    static bool setup;
+    static bool setup, exitsOnStop;
     static Action<string>? input;
 
     // Only the child fixture can receive a request. No production event or installer lock is opened.
@@ -45,6 +45,7 @@ static class CloseRunning
     {
         public Choice Poll(Stage stage) {
             if (caller != setup) throw new Exception("wrong caller");
+            if (exitsOnStop) elapsed = 3000;
             input?.Invoke("stop");
             return Choice.Stop;
         }
@@ -55,26 +56,34 @@ static class CloseRunning
     internal static string PathOf(Process _) => "old.exe";
     internal static Version? VersionOf(string? path) => path == "old.exe" ? version : new Version(2026, 1, 57);
     internal static bool Failed(bool _, Action<string, string>? show = null) => throw new Exception("close failed");
+    // Mutexes are recursive, so check ownership from a different thread.
+    static bool InstallerFree()
+    {
+        bool free = false;
+        var rival = new Thread(() => {
+            using var lease = InstallLock.Enter(installerName);
+            free = lease != null;
+        });
+        rival.Start(); rival.Join();
+        return free;
+    }
+
     static bool Exited(Process process, int ms)
     {
         elapsed += ms;
-        if (ms == 95000 && setup) {
-            // Mutexes are recursive. Only a different thread proves Setup released its lock.
-            bool free = false;
-            var rival = new Thread(() => {
-                using var lease = InstallLock.Enter(installerName);
-                free = lease != null;
-            });
-            rival.Start(); rival.Join();
-            if (!free) throw new Exception("Setup kept the installer lock during watch");
-        }
+        if (ms == 95000 && setup && !InstallerFree()) throw new Exception("Setup kept the installer lock during watch");
         if (input == null) return elapsed >= 3000;
         return ms == 95000 ? process.WaitForExit(6000) : process.HasExited;
     }
 
     // Include End
 
-    static void Reopen(string _) => starts++;
+    static void Reopen(string _)
+    {
+        if (InstallerFree()) throw new Exception("Setup reopened without the installer lock");
+        starts++;
+    }
+
     static int RunSetup()
     {
         using var installer = InstallLock.Enter(installerName)!;
@@ -85,9 +94,9 @@ static class CloseRunning
         throw new Exception("install continued after Stop");
     }
 
-    internal static bool CheckStop(Version? other, bool isSetup, bool expectStart, Process? child = null)
+    internal static bool CheckStop(Version? other, bool isSetup, bool expectStart, Process? child = null, bool exitOnStop = false)
     {
-        setup = isSetup; version = other; starts = 0; elapsed = 0;
+        setup = isSetup; exitsOnStop = exitOnStop; version = other; starts = 0; elapsed = 0;
         using var standIn = child == null ? new Process() : null;
         old = child ?? standIn!;
         input = child == null ? null : child.StandardInput.WriteLine;
@@ -102,7 +111,7 @@ static class CloseRunning
             }
         }
         if (settings != (!setup && other == null)) throw new Exception("unknown copy should open Settings");
-        if ((elapsed >= 95000) != expectStart) throw new Exception($"wrong watch after Stop for {other}");
+        if ((elapsed >= 95000) != (expectStart && !exitOnStop)) throw new Exception($"wrong watch after Stop for {other}");
         return starts == (expectStart ? 1 : 0);
     }
 }

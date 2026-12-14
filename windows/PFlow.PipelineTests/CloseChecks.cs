@@ -54,6 +54,7 @@ static class CloseChecks
             Check(CloseRunning.CheckStop(version, true, legacy || version == null), $"Setup reopen after Stop {version}");
             Check(CloseRunning.CheckStop(version, false, legacy), $"takeover start after Stop {version}");
         }
+        Check(CloseRunning.CheckStop(current, true, true, exitOnStop: true), "Setup reopens a copy already gone at Stop without a watch");
         int timeout = 0;
         Check(!Watch(null, ms => { timeout = ms; return false; })!() && timeout == 95000, "stop watching after 95 seconds");
         int reopened = 0;
