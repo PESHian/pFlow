@@ -1,3 +1,4 @@
+using PFlow.Windows;
 using static PFlow.Windows.ClosePolicy;
 
 static class CloseChecks
@@ -49,15 +50,9 @@ static class CloseChecks
             Check(finished && time >= 310000 && questions > 2000 && requests == 4, "wait indefinitely without forcing");
         }
         foreach (Version? version in new Version?[] { new(0, 1, 42), new(2026, 1, 52), null, current, new(0, 1, 15) }) {
-            bool delayed = version == null || version.Build is 42 or 52;
-            foreach (bool setup in new[] { false, true }) {
-                int time = 0, starts = 0;
-                bool Exits(int ms) => (time += Math.Min(ms, 3000)) >= 3000;
-                var watch = Watch(version, Exits);
-                if (setup) Restore(watch, false, () => starts++, () => new MemoryStream());
-                else if (watch?.Invoke() == true) starts++;
-                Check(starts == (delayed ? 1 : 0) && time == (delayed ? 3000 : 0), $"delayed quit or withdrawal {version} setup={setup}");
-            }
+            bool legacy = version?.Build is 42 or 52;
+            Check(CloseRunning.CheckStop(version, true, legacy || version == null), $"Setup reopen after Stop {version}");
+            Check(CloseRunning.CheckStop(version, false, legacy), $"takeover start after Stop {version}");
         }
         int timeout = 0;
         Check(!Watch(null, ms => { timeout = ms; return false; })!() && timeout == 95000, "stop watching after 95 seconds");
@@ -111,19 +106,10 @@ static class CloseChecks
             start.ArgumentList.Add(legacy ? "legacy" : "withdraw");
             using var child = Process.Start(start)!;
             var version = legacy ? new Version(0, 1, 42) : new Version(2026, 1, 55);
-            long elapsed = 0;
-            if (Run(version, ms => { elapsed += ms; return child.HasExited; }, () => child.StandardInput.WriteLine("request"),
-                _ => Choice.Stop, () => throw new Exception("forced"), () => elapsed)) throw new Exception("cancel ignored");
-            child.StandardInput.WriteLine("stop");
-            var watch = Watch(version, ms => child.WaitForExit(Math.Min(ms, 6000)));
-            int starts = 0;
-            if (setup) Restore(watch, false, () => starts++, () => new MemoryStream());
-            else if (watch?.Invoke() == true) starts++;
-            if (starts != (legacy ? 1 : 0) || child.HasExited != legacy || (!legacy && watch != null))
-                throw new Exception("wrong application left after cancellation");
+            if (!CloseRunning.CheckStop(version, setup, legacy, child) || child.HasExited != legacy) throw new Exception("wrong application left after cancellation");
             if (!legacy) child.StandardInput.WriteLine("cleanup");
             if (!child.WaitForExit(5000) || child.ExitCode != 0) throw new Exception("child cleanup");
-            Console.WriteLine($"cancel setup={setup} legacy={legacy} starts={starts} PASS");
+            Console.WriteLine($"cancel setup={setup} legacy={legacy} PASS");
         }
         await Task.WhenAll(new[] { "recognition", "paste", "put-back" }.Select(phase => Task.Run(() => {
             var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, RedirectStandardInput = true };
