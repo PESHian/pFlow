@@ -91,6 +91,11 @@ public sealed class ParakeetPieces(Func<float[], bool, CancellationToken, Task<s
     public async Task ReadRecording(string path, CancellationToken cancel)
     {
         using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        await ReadRecording(input, cancel);
+    }
+
+    internal async Task ReadRecording(Stream input, CancellationToken cancel)
+    {
         input.Position = 44;
         var block = new byte[FinishedPiecePlanner.Rate * 2];
         while (!failed && input.Position < input.Length) {
@@ -143,7 +148,7 @@ public sealed class ParakeetPieces(Func<float[], bool, CancellationToken, Task<s
         await Recognize(tail, cancel);
         take.ThrowIfCancellationRequested();
         cancel.ThrowIfCancellationRequested();
-        if (failed || parts.Count == 0) return null;
+        if (failed) return null; // Empty is a completed answer. Only null means the pieces failed.
         Parts = parts;
         return string.Join(" ", parts);
     }

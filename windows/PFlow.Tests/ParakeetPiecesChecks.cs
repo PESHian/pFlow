@@ -29,6 +29,19 @@ static class ParakeetPiecesChecks
             await replay.ReadRecording(wav, default);
             Check(await replay.Finish(input.Length, default) != null && offset == input.Length, "replay reads exact recording in pieces");
         } finally { File.Delete(wav); }
+        // MemoryStream reads synchronously. The only reason to stop reading is the pending piece.
+        using (var audio = new MemoryStream(new byte[44 + 64 * rate * 2])) {
+            var held = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var limited = new ParakeetPieces((_, _, _) => held.Task, default);
+            var reading = limited.ReadRecording(audio, default);
+            Check(!reading.IsCompleted && audio.Position < audio.Length && limited.Cuts == 1, "wait for each piece before reading more");
+            held.SetResult("ok");
+            await reading;
+            Check(limited.Cuts == 2, "resume after worker answers");
+        }
+        var quiet = new ParakeetPieces((_, _, _) => Task.FromResult<string?>(""), default);
+        quiet.Append(new short[32 * rate]);
+        Check(await quiet.Finish(32 * rate, default) == "", "completed quiet recording is empty, not a worker failure");
         var coverage = new FinishedPiecePlanner(parakeet: true);
         coverage.Append(input);
         var piecesOut = new List<FinishedPiece>();

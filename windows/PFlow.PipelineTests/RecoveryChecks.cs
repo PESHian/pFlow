@@ -2,6 +2,19 @@ using PFlow.Windows;
 
 static class RecoveryChecks
 {
+    sealed class Clock : TimeProvider
+    {
+        internal TimeSpan Due;
+        internal Action? Fire, OnWait;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Due = dueTime;
+            Fire = () => callback(state);
+            OnWait?.Invoke();
+            return new Timer(_ => { });
+        }
+    }
+
     internal static async Task Run(string root)
     {
         var store = new StateStore(Path.Combine(root, "retry"));
@@ -18,23 +31,51 @@ static class RecoveryChecks
         void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL recovery " + name); checks++; }
 
         Check(engine.Calls == 0, "no request after cancel");
-        foreach (string mode in new[] { "empty", "empty then error", "no request", "crash", "timeout", "cancel late", "live" }) {
+        foreach (string mode in new[] { "tap", "breath", "quiet", "empty then error", "no request", "crash", "timeout",
+            "cancel late", "live", "both error", "only primary error", "GPU empty", "piece then error", "piece then words", "all pieces empty" }) {
             using var cancel = new CancellationTokenSource();
             var worker = new Whisper();
-            worker.Final = token => {
-                if (mode != "no request") worker.Finals.Attempted = true;
-                if (mode is "empty then error" or "empty") worker.Finals.Answer("");
-                if (mode == "cancel late") cancel.Cancel();
-                if (mode == "timeout") throw new OperationCanceledException();
-                throw new IOException();
-            };
+            async Task<string> Backup() {
+                if (mode == "only primary error") throw new IOException();
+                if (mode == "GPU empty") worker.Finals.GpuEmpty();
+                var reply = await worker.Finals.Whisper<int>(() => {
+                    if (mode == "cancel late") cancel.Cancel();
+                    if (mode == "timeout") throw new OperationCanceledException();
+                    if (mode is "tap" or "breath" or "quiet") return Task.FromResult((mode == "breath" ? " " : "", 0));
+                    throw new IOException();
+                });
+                return reply.Text;
+            }
+            int requests = 0;
+            async Task<string?> Request() {
+                var reply = await worker.Finals.ParakeetRequest(() => {
+                    requests++;
+                    if (mode is "both error" or "only primary error" || (mode == "piece then error" && requests > 1)) throw new IOException();
+                    return Task.FromResult((mode == "piece then words" && requests > 1 ? "Useful words" : "", 0d));
+                });
+                return reply.Text;
+            }
+            var pieces = new ParakeetPieces((_, _, _) => Request(), cancel.Token);
+            const int samples = 32 * 16000;
+            if (mode.StartsWith("piece") || mode == "all pieces empty") pieces.Append(new short[samples]);
+            worker.Final = token => mode == "no request" ? throw new IOException() : SpeechListeners.Finish(
+                mode is "empty then error" or "both error" or "only primary error" || pieces.Cuts > 0, true,
+                () => worker.Finals.Parakeet(pieces, samples, Request, _ => {}, token), Backup, _ => {}, token);
             var test = new DictationPipeline(store, worker, new LocalTextModel());
             try {
+                if (mode == "piece then words") {
+                    var good = await test.Prepare("audio.wav", 32, root, (_,_)=>{}, cancel.Token);
+                    Check(good.Text.Contains("Useful words") && requests == 2, "empty scrap never loses words");
+                    continue;
+                }
                 var live = await test.Run("audio.wav", 2, new InsertionTarget(""), root, IntPtr.Zero, (_,_)=>{},cancel.Token,
                     mode == "live" ? "Partial words" : null);
                 Check(mode == "live" && live.Prompt?.Text == "Partial words", "preserve live words");
             } catch (RecognitionFailure error) {
-                Check(error.Retryable == (mode is "timeout" or "crash") && mode != "cancel late", mode);
+                var cards = new FailedRecordings(store, (_,_) => throw new Exception());
+                if (error.Retryable) cards.Keep(FailedTake.Capture(store, new InsertionTarget(""), SpeechListeners.Base), cancel.Token);
+                Check((cards.Card != null) == (mode is "timeout" or "crash" or "both error" or "only primary error" or "piece then error") && mode != "cancel late", mode);
+                if (mode == "piece then error") Check(requests == 3, "empty then two worker failures");
             } catch (OperationCanceledException) { Check(mode == "cancel late", "late cancellation"); }
         }
         store.Preferences.Cleanup = false;
@@ -63,7 +104,7 @@ static class RecoveryChecks
         Check(queue.Keep(one, default) && queue.Keep(two, default), "two failures");
         Check(queue.Card?.Hint == "2 recordings waiting. Oldest first.", "two waiting");
         var retry = queue.TryAgain(one.Id);
-        await queue.TryAgain(one.Id);
+        Check(queue.TryAgain(one.Id).IsCompletedSuccessfully, "second try returns immediately");
         Check(calls == 1 && active?.Audio == one.Audio && queue.Card?.Trying == true, "one replay first file");
         var gate = queue.BeginCapture();
         Check(!gate.IsCompleted && queue.Card == null, "recording waits and hides");
@@ -100,13 +141,24 @@ static class RecoveryChecks
         Check(!File.Exists(two.Audio) && queue.Card?.Id == three.Id && store.History.Count == count+1, "delete during retry");
         queue.Delete(three.Id);
         Check(queue.Card == null && !File.Exists(three.Audio), "delete idle");
-        var last = New(6); queue.Keep(last, default);
-        release = new();
-        retry = queue.TryAgain(last.Id);
-        queue.End();
-        release.SetResult("Late reply");
+        var clock = new Clock();
+        var stuck = new TaskCompletionSource<DictationPipeline.Prepared>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken running = default;
+        var interrupt = new FailedRecordings(store, (_, token) => { running = token; return stuck.Task; }, clock);
+        var last = New(6);
+        interrupt.Keep(last, default);
+        retry = interrupt.TryAgain(last.Id);
+        gate = interrupt.BeginCapture();
+        Check(!gate.IsCompleted && !running.IsCancellationRequested && clock.Due == TimeSpan.FromSeconds(2), "two second handoff");
+        clock.Fire!();
+        await gate.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(running.IsCancellationRequested && !retry.IsCompleted, "capture does not wait for a stuck worker");
+        stuck.SetResult(new("Stale", null, 1));
         await retry;
-        Check(!File.Exists(last.Audio) && queue.Card == null && store.History.Count == count+1, "quit during retry");
+        interrupt.EndCapture();
+        Check(interrupt.Card is { Trying: false, Reason: "pFlow still has the recording. It is gone when you quit pFlow." }
+            && File.Exists(last.Audio) && store.History.Count == count+1, "interrupted retry is not another failure");
+        interrupt.End();
         var late = new TaskCompletionSource<DictationPipeline.Prepared>();
         var ignoring = new FailedRecordings(store, (_, _) => late.Task);
         var deleted = New(11); var next = New(12);
@@ -126,15 +178,30 @@ static class RecoveryChecks
             FailedRecordings.Sweep(store.DirectoryPath);
             Check(File.Exists(unrelated), "never sweep through a linked recording folder");
         }
+        var other = Directory.CreateDirectory(Path.Combine(store.DirectoryPath, "recording-" + Guid.NewGuid() + "-other"));
         var stale = New(7);
         _ = PFlow.Windows.Program.LoadStartupStore(store.DirectoryPath, new LocalTextModel());
+        Check(Directory.Exists(other.FullName), "leave other recording folders alone");
         Check(!File.Exists(stale.Audio) && File.Exists(Path.Combine(store.DirectoryPath, "history.json")), "crash sweep");
         foreach (bool update in new[] { false, true }) {
             var pending = New(8);
-            var exits = new FailedRecordings(store, (_,_) => throw new Exception());
+            var closed = new TaskCompletionSource<DictationPipeline.Prepared>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var exitClock = new Clock();
+            bool stopped = false;
+            var exits = new FailedRecordings(store, (_, token) => {
+                token.Register(() => stopped = true);
+                return closed.Task;
+            }, exitClock);
             exits.Keep(pending, default);
+            retry = exits.TryAgain(pending.Id);
+            exitClock.OnWait = () => {
+                Check(stopped && File.Exists(pending.Audio) && exitClock.Due == TimeSpan.FromSeconds(1), "stop before drain before delete");
+                closed.SetResult(new("Late result", null, 2));
+            };
             await PFlow.Windows.Program.ExitWithRecording(exits, update);
-            Check(exits.Card == null && !File.Exists(pending.Audio), update ? "update quit" : "sign out");
+            Check(closed.Task.IsCompleted && exits.Card == null && !File.Exists(pending.Audio), update ? "update quit" : "sign out");
+            await retry;
+            Check(store.History.Count == count+1, "no publication after exit");
         }
         var saveError = New(9);
         var retrySave = new FailedRecordings(store, (_,_) => Task.FromResult(new DictationPipeline.Prepared(
@@ -156,6 +223,10 @@ static class RecoveryChecks
         empty.Keep(spoken, default);
         await empty.TryAgain(spoken.Id);
         Check(empty.Card?.Reason.StartsWith("Still no words.") == true && File.Exists(spoken.Audio), "empty retry keeps recording");
+        var broken = new DictationPipeline(store, new Whisper { Final = _ => Task.FromResult("Plain words") },
+            new LocalTextModel { FailAvailability = true }, snapshot: spoken.Settings);
+        var plain = await broken.Prepare(spoken.Audio, 2, spoken.Folder, (_,_)=>{}, default);
+        Check(plain.Text == "Plain words" && plain.TemplateOutcome == TemplateTakeOutcome.SavedReadyFailed, "plain after cleanup error");
         empty.End();
         Console.WriteLine($"failed recording: {checks} checks PASS");
     }

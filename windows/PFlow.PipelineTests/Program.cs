@@ -131,7 +131,8 @@ namespace PFlow.Windows {
         internal bool Supported { get; init; } = true;
         internal bool Ready { get; init; } = true;
         internal bool FilesPresent => Supported && Ready;
-        internal TextModelAvailability Availability(Preferences preferences) => new(Supported, FilesPresent, preferences.UseLocalAI);
+        internal bool FailAvailability;
+        internal TextModelAvailability Availability(Preferences preferences) => FailAvailability ? throw new IOException() : new(Supported, FilesPresent, preferences.UseLocalAI);
         internal int ReportCalls;
         internal bool FailReport { get; set; }
         internal int Calls;

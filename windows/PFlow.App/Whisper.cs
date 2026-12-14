@@ -215,16 +215,16 @@ internal sealed class Whisper : IAsyncDisposable
         LastMetrics = default; await EnsureWorker(cancel); double initialization = watch.Elapsed.TotalMilliseconds;
         string prompt = TextProcessing.RecognitionPrompt(vocabulary);
         double seconds = Math.Max(0, (new FileInfo(audio).Length - 44) / 32000.0);
-        Finals.Attempted = true;
-        var accelerated = SmallFailed ? null : await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null));
-        if (!SmallFailed && gpu?.AnsweredEmpty == true) Finals.Answer("");
-        var result = accelerated ?? await worker!.Transcribe(audio, language, prompt, cancel);
-        Finals.Answer(result.Text);
-        if (accelerated == null) gpu?.CpuCompleted(result.Text);
+        var result = await Finals.Whisper<SpeechMetrics>(async () => {
+            var accelerated = SmallFailed ? null : await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null));
+            if (!SmallFailed && gpu?.AnsweredEmpty == true) Finals.GpuEmpty();
+            if (accelerated is { } answer) return answer;
+            var cpu = await worker!.Transcribe(audio, language, prompt, cancel);
+            gpu?.CpuCompleted(cpu.Text);
+            return cpu;
+        });
         LastMetrics = result.Metrics with { Reused = reused, InitializationMs = initialization };
-        string text = result.Text.Trim();
-        if (string.IsNullOrWhiteSpace(text)) throw new IOException("No speech was found. Check the microphone and try again.");
-        return TextProcessing.JoinRecognitionLines(text);
+        return TextProcessing.JoinRecognitionLines(result.Text.Trim());
     }
     internal async Task<string> TranscribePiece(float[] samples, string language, IEnumerable<string> vocabulary, CancellationToken cancel)
     {
@@ -258,7 +258,7 @@ internal sealed class Whisper : IAsyncDisposable
 
     Task<string?> FinishParakeet(string audio, CancellationToken cancel) =>
         // WaveRecorder writes a 44-byte header followed by mono 16-bit PCM.
-        ParakeetPieces.FinishRecording(Pieces, (new FileInfo(audio).Length - 44) / 2,
+        Finals.Parakeet(Pieces, (new FileInfo(audio).Length - 44) / 2,
             () => TryParakeet(ParakeetWorker.ReadWave(audio), cancel, Finals), InsertionLog.Record, cancel);
 
     async Task<string?> TryParakeet(float[] samples, CancellationToken cancel, FinalAttempts attempts, bool piece = false, bool restart = false)
@@ -284,9 +284,7 @@ internal sealed class Whisper : IAsyncDisposable
         if (parakeet == null) return null;
         try {
             parakeet.Background(piece);
-            attempts.Attempted = true;
-            var result = await parakeet.Transcribe(samples, cancel);
-            if (!piece || string.IsNullOrWhiteSpace(result.Text)) attempts.Answer(result.Text);
+            var result = await attempts.ParakeetRequest(() => parakeet.Transcribe(samples, cancel));
             LastMetrics = new(reused, initialization, result.Ms, 0, 0, 0);
             FinishedEngine = "Parakeet v3 int8 (CPU)";
             Diagnostics.Recorder.Event("parakeet.finish", new DiagField("recognitionMs", result.Ms), new DiagField("provider", "cpu"));

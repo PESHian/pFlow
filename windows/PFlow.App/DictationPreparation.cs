@@ -9,10 +9,33 @@ internal sealed class RecognitionFailure(string message, Exception? inner, bool 
 // A completed empty answer is evidence against retry, even if another listener crashes.
 internal sealed class FinalAttempts
 {
-    internal bool Attempted;
-    bool answered;
-    internal void Answer(string? text) { if (text != null) answered = true; }
-    internal bool AllFailed => Attempted && !answered;
+    bool attempted, answered;
+    internal bool AllFailed => attempted && !answered;
+
+    internal async Task<(string Text, T Metrics)> Whisper<T>(Func<Task<(string Text, T Metrics)>> request)
+    {
+        attempted = true;
+        var result = await request();
+        answered = true;
+        if (string.IsNullOrWhiteSpace(result.Text)) throw new IOException("No speech was found. Check the microphone and try again.");
+        return result;
+    }
+
+    internal void GpuEmpty() => answered = true;
+
+    internal Task<(string Text, double Ms)> ParakeetRequest(Func<Task<(string Text, double Ms)>> request)
+    {
+        attempted = true;
+        return request();
+    }
+
+    internal async Task<string?> Parakeet(ParakeetPieces? pieces, long samples, Func<Task<string?>> whole,
+        Action<string> log, CancellationToken cancel)
+    {
+        var text = await ParakeetPieces.FinishRecording(pieces, samples, whole, log, cancel);
+        if (text != null) answered = true;
+        return text;
+    }
 }
 
 // The same recognition and dictionary path runs in the app and portable wiring tests.

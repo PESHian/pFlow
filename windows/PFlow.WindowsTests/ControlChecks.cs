@@ -287,6 +287,13 @@ internal static partial class Program
                     !card.ShowActivated && !card.WordsShown && card.CopyLabel == "Try again" && buttons[1].IsVisible &&
                     (string)buttons[1].Content == "Delete recording" && card.Title_ == "pFlow couldn't turn your recording into words"
                     && (Native.GetWindowLongPtr(card.Handle, -20).ToInt64() & 0x08000000) != 0);
+                void CoverAndReturn(string label) {
+                    card.CheckFullScreen(true); Drain();
+                    Check($"{theme} full screen hides {label}", !card.IsVisible);
+                    card.CheckFullScreen(false); Drain();
+                    Check($"{theme} {label} returns", card.IsVisible && !card.IsActive);
+                }
+                CoverAndReturn("failure");
                 Press(buttons[0]);
                 Check($"{theme} second failure stays", tries == 1 && File.Exists(failed.Audio) && card.Reason.StartsWith("Still no words."));
                 card.HideForTake();
@@ -300,6 +307,7 @@ internal static partial class Program
                 Check($"{theme} retry only saves", tries == 2 && card.Title_ == "Your words are ready" && !buttons[1].IsVisible &&
                     !File.Exists(failed.Audio) && card.Words == "Fictional recovered words" && store.History.Count(x => x.Id == firstId) == 1
                     && Native.GetClipboardSequenceNumber() == before);
+                CoverAndReturn("recovered words");
                 Press(buttons[0]);
                 Check($"{theme} manual Copy", card.CopyLabel == "Copied" && Clipboard.GetText() == "Fictional recovered words");
                 card.Dismiss();

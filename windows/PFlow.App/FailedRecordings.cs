@@ -30,13 +30,15 @@ internal sealed record FailedTake(Guid Id, string Folder, Preferences Settings, 
 internal sealed record RecoveryCard(Guid Id, string Title, string Reason, string Hint, string? Words = null, bool Trying = false);
 
 // Owned by the dispatcher. The recorder has already closed the file before ownership can pass here.
-internal sealed class FailedRecordings(StateStore store, Func<FailedTake, CancellationToken, Task<DictationPipeline.Prepared>> replay)
+internal sealed class FailedRecordings(StateStore store, Func<FailedTake, CancellationToken, Task<DictationPipeline.Prepared>> replay,
+    TimeProvider? clock = null)
 {
     readonly Queue<FailedTake> waiting = new();
     const string Kept = "pFlow still has the recording. It is gone when you quit pFlow.";
     RecoveryCard? recovered;
     CancellationTokenSource? attempt;
     TaskCompletionSource? finished;
+    Task<DictationPipeline.Prepared>? work;
     int lost;
     bool again, recording, ended;
     Guid trying;
@@ -56,12 +58,14 @@ internal sealed class FailedRecordings(StateStore store, Func<FailedTake, Cancel
         }
     }
 
-    internal Task BeginCapture()
+    internal async Task BeginCapture()
     {
         recording = true;
         // HeldAudio keeps the opening ten seconds. Give an active retry a short chance to finish.
-        attempt?.CancelAfter(TimeSpan.FromSeconds(2));
-        return finished?.Task ?? Task.CompletedTask;
+        if (finished == null) return;
+        var active = attempt;
+        try { await finished.Task.WaitAsync(TimeSpan.FromSeconds(2), clock ?? TimeProvider.System); }
+        catch (TimeoutException) { if (attempt == active) active?.Cancel(); }
     }
 
     internal void EndCapture() { recording = false; Changed?.Invoke(); }
@@ -101,7 +105,8 @@ internal sealed class FailedRecordings(StateStore store, Func<FailedTake, Cancel
         var done = finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Changed?.Invoke();
         try {
-            var result = await replay(take, cancel.Token);
+            work = replay(take, cancel.Token);
+            var result = await work;
             if (ended || cancel.IsCancellationRequested || string.IsNullOrWhiteSpace(result.Text)) return;
             waiting.Dequeue();
             string status = "Saved in History";
@@ -116,9 +121,10 @@ internal sealed class FailedRecordings(StateStore store, Func<FailedTake, Cancel
                     : "pFlow couldn’t finish cleaning up your words. Copy them now.", result.Text);
         } catch (Exception) { /* No result. The original stays available. */ }
         finally {
-            again = waiting.TryPeek(out var first) && first == take;
-            if (!again) Remove(take.Folder);
-            attempt = null; finished = null; trying = default;
+            bool kept = waiting.TryPeek(out var first) && first == take;
+            again = kept && !cancel.IsCancellationRequested;
+            if (!kept) Remove(take.Folder);
+            work = null; attempt = null; finished = null; trying = default;
             done.SetResult();
             if (!ended) Changed?.Invoke();
         }
@@ -126,8 +132,12 @@ internal sealed class FailedRecordings(StateStore store, Func<FailedTake, Cancel
 
     internal void End()
     {
+        if (ended) return;
         ended = true;
         attempt?.Cancel();
+        // OnExit cannot pump the dispatcher. Only wait for the background listener to close its file.
+        if (work is { IsCompleted: false } pending)
+            Task.WhenAny(pending, Task.Delay(TimeSpan.FromSeconds(1), clock ?? TimeProvider.System)).GetAwaiter().GetResult();
         while (waiting.TryDequeue(out var take)) Remove(take.Folder);
         recovered = null;
     }

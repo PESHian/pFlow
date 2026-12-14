@@ -254,7 +254,8 @@ internal sealed partial class Program : Application
                 // Captured first: hiding the card could activate another window, which must never become the target.
                 target = InsertionTarget.Capture(); captureMs = Environment.TickCount64 - at;
                 if (failures == null) {
-                    failures = new FailedRecordings(store, (take, token) => take.Replay(store, textModel, Whisper.Installed, token));
+                    failures = new FailedRecordings(store, (take, token) =>
+                        Task.Run(() => take.Replay(store, textModel, Whisper.Installed, token), token));
                     prompt.Attach(failures);
                 }
                 currentTake = FailedTake.Capture(store, target, whisper.SelectedEngine());

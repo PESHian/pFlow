@@ -116,7 +116,7 @@ internal sealed class PromptCard : Window
         // A card left open goes away on its own (the words stay in History), and at once when a
         // full-screen app (a game, a video) is in front, so it never sits over one.
         watch = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        watch.Tick += (_, _) => { if (recovery == null && IsVisible && CardAutoHide.Hide(FullScreenInFront(Native.GetForegroundWindow()), (DateTime.UtcNow - shownAt).TotalSeconds)) Dismiss(); };
+        watch.Tick += (_, _) => CheckFullScreen(FullScreenInFront(Native.GetForegroundWindow()));
         ApplyTheme(); ApplyTextSize();
     }
 
@@ -143,6 +143,14 @@ internal sealed class PromptCard : Window
         queue.Changed += RefreshRecovery;
     }
 
+    internal void CheckFullScreen(bool full)
+    {
+        if (recovery != null) {
+            if (full && IsVisible) Hide();
+            else if (!full && !IsVisible) Reveal(IntPtr.Zero);
+        } else if (IsVisible && CardAutoHide.Hide(full, (DateTime.UtcNow - shownAt).TotalSeconds)) Dismiss();
+    }
+
     void RefreshRecovery()
     {
         if (IsVisible && recovery == null) return; // An ordinary delivery card has priority.
@@ -165,8 +173,10 @@ internal sealed class PromptCard : Window
         secondary.Content = "Delete recording";
         secondary.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
         secondary.Margin = new Thickness(10, 12, 0, 0);
-        Reveal(IntPtr.Zero);
-        watch.Stop();
+        if (FullScreenInFront(Native.GetForegroundWindow())) {
+            if (IsVisible) Hide();
+            watch.Start();
+        } else Reveal(IntPtr.Zero);
     }
 
     void Ordinary()
