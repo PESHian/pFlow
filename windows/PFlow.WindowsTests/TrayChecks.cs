@@ -11,6 +11,13 @@ internal static partial class Program
     /// tray-{dark,light}-{100,150,200}.png beside Windows' own volume and network icons.
     static void NativeTray()
     {
+        using var single = new Mutex();
+        var older = new Thread(() => single.WaitOne());
+        older.Start();
+        older.Join(); // The old copy exited without releasing its mutex.
+        Check("new copy owns abandoned instance mutex", StaleCopies.Acquire(single, 0));
+        single.ReleaseMutex();
+
         var host = new TextServiceHost();
         host.Dispose(); // Quit
         host.Dispose(); // OnExit

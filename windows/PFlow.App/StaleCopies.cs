@@ -34,6 +34,12 @@ internal static class StaleCopies
         .Where(p => { var path = PathOf(p); return InstalledCopies.OlderCopyShouldYield(path, path == null ? null : VersionOf(path), Me, Mine); })
         .ToList();
 
+    internal static bool Acquire(Mutex single, int milliseconds)
+    {
+        try { return single.WaitOne(milliseconds); }
+        catch (AbandonedMutexException) { return true; } // The exiting owner left us the lock.
+    }
+
     /// Called when another copy holds the single-instance mutex. An older
     /// copy is asked to quit (copies from 0.1.18 on listen; earlier ones are
     /// closed) and the mutex is taken over. False when the other copy is this
@@ -44,9 +50,9 @@ internal static class StaleCopies
         var older = OlderCopies();
         if (older.Count == 0) return false;
         using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Identity.QuitSignal)) foreach (var _ in older) quit.Set();
-        if (single.WaitOne(TimeSpan.FromSeconds(4))) return true;
+        if (Acquire(single, 4000)) return true;
         foreach (var process in older) { try { if (!process.HasExited) { process.Kill(); process.WaitForExit(5000); } } catch { /* already gone or not ours to end */ } }
-        return single.WaitOne(TimeSpan.FromSeconds(5));
+        return Acquire(single, 5000);
     }
 
     /// Opening pFlow while it already runs: the running copy is asked to open

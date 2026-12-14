@@ -52,7 +52,7 @@ internal sealed partial class Program : Application
         var app = new Program();
         // An older copy left by an install elsewhere gives way; a copy of this version or newer stays,
         // and opening pFlow again (desktop or Start shortcut) opens that copy's Settings.
-        if (!app.single.WaitOne(0) && !StaleCopies.TakeOverFromOlderCopy(app.single)) { StaleCopies.AskRunningCopyToOpenSettings(); return 0; }
+        if (!StaleCopies.Acquire(app.single, 0) && !StaleCopies.TakeOverFromOlderCopy(app.single)) { StaleCopies.AskRunningCopyToOpenSettings(); return 0; }
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         app.DispatcherUnhandledException += (_, e) => { e.Handled = true; app.Failure(e.Exception); };
         app.Startup += (_, _) => app.Start(args);
@@ -492,6 +492,7 @@ internal sealed partial class Program : Application
     }
     async void Quit()
     {
+        if (quitting) return;
         if (phase == Phase.Inserting || ClipboardLease.Waiting) { Notify("pFlow is restoring your clipboard. Quit when insertion ends."); return; }
         quitting = true; Cancel();
         while (operations.Busy) await Task.Delay(25);
