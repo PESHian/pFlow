@@ -1,3 +1,4 @@
+using PFlow.Core;
 using PFlow.Windows;
 
 static class PreviousChecks
@@ -15,6 +16,29 @@ static class PreviousChecks
             Check(old.Count == count + 2 && !old.Contains("sounds/sounds.json") && old.Contains("BUILD.txt"), machine);
             var current = PreviousFiles.For(new Version(2026, 1, 52), machine)!;
             Check(current.Contains("sounds/sounds.json") && !current.Contains("BUILD.txt") && !current.Contains("text-engine/ggml-rpc.dll"), machine);
+        }
+        foreach (string machine in new[] { "arm64", "amd64", "i386" }) {
+            var next = new Version(2026, 1, 60);
+            var models = "models/";
+            string root = Directory.CreateDirectory(Path.Combine(scratch, machine)).FullName;
+            string folder = Directory.CreateDirectory(Path.Combine(root, models)).FullName;
+            var normal = PreviousFiles.For(next,machine)!;
+            Check(normal.Where(p => p.StartsWith(models)).SequenceEqual([models + LiveSpeechModel.FileName]), "Base only");
+            File.WriteAllText(Path.Combine(root,"package-hashes.json"),"");
+            File.WriteAllText(Path.Combine(folder,SpeechModels.Small.FileName),"");
+            HashSet<string> Layout() => PreviousFiles.Layout(root,next,machine,false)!;
+            Check(Layout().Where(p => p.StartsWith(models)).SequenceEqual([models + SpeechModels.Small.FileName]), "legacy Small only");
+            File.WriteAllText(Path.Combine(folder,LiveSpeechModel.FileName),"");
+            Check(Layout().Count(p => p.StartsWith(models)) == 2, "legacy two Whisper models");
+            if (machine != "i386") Directory.CreateDirectory(Path.Combine(folder, ParakeetModel.Folder));
+            var carried = Layout();
+            foreach (var origin in new[] { new Version(0,1,42), new Version(2026,1,48), new Version(2026,1,52), new Version(2026,1,57) }) {
+                var expected = PreviousFiles.For(origin,machine)!.Where(p => p.StartsWith(models)).ToHashSet();
+                Check(expected.SetEquals(carried.Where(p => p.StartsWith(models))), "complete legacy models " + origin);
+                Check(expected.IsSubsetOf(PreviousFiles.For(next,machine,true)!), "interrupted carry");
+            }
+            File.Delete(Path.Combine(root,"package-hashes.json"));
+            Check(!Layout().Contains(models + SpeechModels.Small.FileName), "Setup cannot carry optional files");
         }
         Check(PreviousFiles.For(new Version(9999, 1, 1), "arm64") == null, "future");
         string programs = Directory.CreateDirectory(Path.Combine(scratch, "Programs")).FullName;

@@ -48,9 +48,10 @@ public sealed class ListenerStore(string data, string models)
     }
     async Task<bool> Matches(string path, SpeechModel file, CancellationToken token)
     {
-        if (!File.Exists(Safe(path))) return false;
-        using var input = File.OpenRead(path);
-        return input.Length == file.Bytes && Convert.ToHexString(await SHA256.HashDataAsync(input, token).ConfigureAwait(false)).Equals(file.Sha, StringComparison.OrdinalIgnoreCase);
+        try {
+            using var input = File.OpenRead(Safe(path));
+            return input.Length == file.Bytes && Convert.ToHexString(await SHA256.HashDataAsync(input, token).ConfigureAwait(false)).Equals(file.Sha, StringComparison.OrdinalIgnoreCase);
+        } catch (Exception e) when (e is DirectoryNotFoundException or FileNotFoundException) { return false; }
     }
     public async Task<bool> Valid(ListenerPack pack, string directory, CancellationToken token)
     {
@@ -59,6 +60,18 @@ public sealed class ListenerStore(string data, string models)
         return true;
     }
     public bool Present(ListenerPack pack) => pack.Files.All(file => Length(Safe(Path.Combine(Folder(pack),file.FileName))) == file.Bytes);
+    // Setup and the updater call this under the swap lock, while the source still has its original name.
+    public async Task<int> PrepareInstall(string stagedModels, bool update)
+    {
+        try {
+            if (!await Valid(ListenerPack.Base, stagedModels, default) &&
+                !(update && !File.Exists(Path.Combine(stagedModels, LiveSpeechModel.FileName)) &&
+                    await Valid(ListenerPack.Small, stagedModels, default))) return 1;
+            foreach (var pack in new[] { ListenerPack.Small, ListenerPack.Parakeet })
+                if (HasLegacy(pack)) await Import(pack, default, strict: true);
+            return 0;
+        } catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return 2; }
+    }
     public bool HasLegacy(ListenerPack pack)
     {
         foreach (var source in Sources(pack)) {
@@ -71,21 +84,21 @@ public sealed class ListenerStore(string data, string models)
         pack.Id == SpeechListeners.Whisper ? parent : Path.Combine(parent, pack.Folder));
 
     // The caller may still use a verified legacy source if saving it failed.
-    public async Task<string?> Legacy(ListenerPack pack, CancellationToken token)
+    public async Task<string?> Legacy(ListenerPack pack, CancellationToken token, bool strict = false)
     {
         if (pack.Id == SpeechListeners.Base) return null;
         foreach (var source in Sources(pack)) {
             try { if (await Valid(pack, source, token)) return source; }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            catch (Exception e) when (!strict && e is (IOException or UnauthorizedAccessException)) { }
         }
         return null;
     }
-    public async Task<string?> Import(ListenerPack pack, CancellationToken token)
+    public async Task<string?> Import(ListenerPack pack, CancellationToken token, bool strict = false)
     {
         string dest = Folder(pack);
         if (await Valid(pack, dest, token)) return dest;
         if (pack.Id == SpeechListeners.Base) return null;
-        if (await Legacy(pack, token) is { } source) {
+        if (await Legacy(pack, token, strict) is { } source) {
             using var writer = Writer();
             foreach (var file in pack.Files) {
                 string target = Path.Combine(dest, file.FileName);

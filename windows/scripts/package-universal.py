@@ -173,7 +173,10 @@ for architecture, machine in machines.items():
         assert sha(dest / name) == sha(source / name), 'Do not change tested application assemblies'
     assert not (dest / 'text-service').exists(), 'text-service helper belongs in shared/, not in per-user payloads'
 
-shutil.copytree(args.artifacts / 'shared', stage / 'shared')
+# The build cache can also contain old optional weights. Ship only the pinned offline listener.
+base = Path('shared/models/ggml-base-q5_1.bin')
+(stage / base.parent).mkdir(parents=True)
+shutil.copyfile(args.artifacts / base, stage / base)
 for architecture, machine in machines.items():
     ts_src = args.artifacts / 'shared' / 'text-service' / ('win-' + architecture)
     if not ts_src.exists():
@@ -191,18 +194,9 @@ for architecture, machine in machines.items():
     assert dependent_load_flags(stub_exe) == 0x800, f'missing LOAD_LIBRARY_SEARCH_SYSTEM32 on {stub_exe.name}'
     for dependency in imports:
         assert dependency in system_dlls or dependency.startswith(('api-ms-win-', 'ext-ms-win-')), (stub_exe.name, dependency)
-model = stage / 'shared/models/ggml-small.bin'
-assert model.stat().st_size == 487601967
-assert sha(model) == '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
-# The small live-words model (PFlow.Core LiveSpeechModel): base, 5-bit, used only for live windows.
-live_model = stage / 'shared/models/ggml-base-q5_1.bin'
+live_model = stage / base
 assert live_model.stat().st_size == 59707625
 assert sha(live_model) == '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898'
-# The runtime and all four model files are pinned in the same catalog the app verifies.
-model_catalog = (scripts.parent / 'PFlow.Core/ParakeetModel.cs').read_text()
-for name, digest, size in re.findall(r'new\("[^"]+", "([^"]+)", "([a-f0-9]{64})", (\d+)\)', model_catalog):
-    asset = stage / 'shared/models/parakeet-v3-int8' / name
-    assert asset.stat().st_size == int(size) and sha(asset) == digest, name
 for arch, key in [('x64', 'X64'), ('arm64', 'Arm64')]:
     catalog = (scripts.parent / 'PFlow.Core/ParakeetRuntime.cs').read_text().split('"' + key + '" => [')[1].split('],')[0]
     for name, digest, size in re.findall(r'new\("[^"]+", "([^"]+)", "([a-f0-9]{64})", (\d+)\)', catalog):
@@ -244,7 +238,8 @@ for path in sorted(stage.rglob('*')):
     assert path.suffix.lower() != '.wav' or path in allowed_audio, name
     assert not path.suffix.lower() in ('.pdb', '.gguf', '.cs', '.cpp', '.sqlite', '.jsonl'), name
     assert path.name.lower() not in ('settings.json', 'history.json', 'last-processing-times.json'), name
-    if path not in (model, live_model):
+    assert path == live_model or path.suffix.lower() not in ('.bin', '.onnx'), name
+    if path != live_model:
         data = path.read_bytes()
         for raw in (data, data[::2], data[1::2]):
             assert not re.search(rb'(?:/home/(?!runner/)[^/\x00\r\n ]+|/Users/[^/\x00\r\n ]+|[a-z]:[\\/]Users[\\/](?!runneradmin[\\/])[^\\/\x00\r\n ]+)', raw, re.I), name
@@ -268,7 +263,7 @@ result = {'file': archive.name, 'bytes': archive.stat().st_size, 'sha256': diges
           'unchanged_tested_assemblies': True, 'native_dependency_check': True,
           'full_crc_and_manifest': True, 'owner_paths_absent': True}
 # The 0.1.15 updater accepts at most 512 MiB ZIP / 256 MiB entry. Models remain
-# in the existing installation; Parakeet downloads separately after the update.
+# on this PC, outside the ZIP.
 for architecture in machines:
     payload = stage / 'payloads' / ('win-' + architecture)
     update_files = {p.relative_to(payload).as_posix(): p for p in payload.rglob('*') if p.is_file() and 'models' not in p.relative_to(payload).parts}

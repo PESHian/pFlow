@@ -1,3 +1,4 @@
+using PFlow.Core;
 using PFlow.Windows;
 
 internal static class PackageInventory
@@ -8,8 +9,9 @@ internal static class PackageInventory
         foreach (var (arch, machine) in new[] { ("arm64", "arm64"), ("x64", "amd64"), ("x86", "i386") }) {
             var payload = Path.Combine(stage, "payloads", "win-" + arch);
             var shared = Path.Combine(stage, "shared");
-            var actual = Files(payload, payload).Concat(Files(shared, Path.Combine(shared, "models"))
-                .Where(p => arch != "x86" || !p.StartsWith("models/parakeet-v3-int8/"))).ToHashSet();
+            var actual = Files(payload, payload).Concat(Files(shared, Path.Combine(shared, "models"))).ToHashSet();
+            if (!actual.Where(p => p.StartsWith("models/")).SequenceEqual(["models/" + LiveSpeechModel.FileName]))
+                throw new InvalidDataException("Only Whisper Base belongs in Setup");
             actual.UnionWith(["previous-install.txt", "package-hashes.json", "update-install.ps1"]);
             var known = PreviousFiles.For(version, machine);
             if (append != null) {

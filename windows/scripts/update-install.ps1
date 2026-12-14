@@ -65,7 +65,11 @@ try {
     if($old.StartTime.ToUniversalTime().Ticks -ne $data.startedTicks -or [PFlowNativeSystemInfo]::ProcessPath($old.Id) -ne (Join-Path $expected 'pFlow.exe')){throw 'The running application changed.'}
     $null=$old.Handle
     $models=Join-Path $expected 'models'
-    if(Test-Path $models){Copy-Item -LiteralPath $models -Destination (Join-Path $data.package 'models') -Recurse}
+    $carry=Join-Path $models 'ggml-base-q5_1.bin'
+    if (!(Test-Path -LiteralPath $carry)) { $carry=Join-Path $models 'ggml-small.bin' }
+    $target=Join-Path $data.package 'models'
+    New-Item -ItemType Directory -Path $target | Out-Null
+    Copy-Item -LiteralPath $carry -Destination $target
     # Installer already excludes another update. Wait for startup maintenance to yield.
     $swap=Enter-PFlowLock Swap 30000
     if (!$swap) { throw 'The update installer was not ready.' }

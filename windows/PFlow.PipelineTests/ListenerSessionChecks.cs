@@ -41,6 +41,25 @@ internal sealed partial class ListenerSession
         using var locked = File.Create(small);
         await again.Scan(true);
         if (again.Deferred) throw new Exception("Settings checked the damaged pack twice");
+
+        if (Environment.GetEnvironmentVariable("PFLOW_TEST_MODELS") is { } assets) {
+            // A first update made by the old scripts brings its manifest and all the old weights.
+            var old = new StateStore(Path.Combine(root,"carried"));
+            old.Preferences.SpeechListener = SpeechListeners.Base;
+            var carried = new ListenerSession(old, assets);
+            string manifest = Path.Combine(AppContext.BaseDirectory, "package-hashes.json");
+            using var marker = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+            await carried.Scan();
+            if (carried.Active != ListenerPack.Base || !carried.files.Present(ListenerPack.Small) ||
+                !carried.files.Present(ListenerPack.Parakeet) || carried.Deferred)
+                throw new Exception("first old update must preserve inactive listeners without switching");
+            // The next start must not hash the stored files or the legacy sources again.
+            using var held = File.Open(Path.Combine(carried.files.Folder(ListenerPack.Small), SpeechModels.Small.FileName),
+                FileMode.Open, FileAccess.Read, FileShare.None);
+            var restart = new ListenerSession(old, assets);
+            await restart.Scan();
+            if (restart.Deferred || restart.Ready(ListenerPack.Small)) throw new Exception("carried listener reimported");
+        }
     }
 
     internal static async Task CheckChoices(string root)

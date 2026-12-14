@@ -16,12 +16,15 @@ internal static partial class Program
             await model.Prewarm();
             if (await speech.Import(pack, default) == null)
                 await speech.Download(pack, new Progress<long>(p => File.WriteAllText(Path.Combine(root, "parakeet-progress.txt"), ((double)p / pack.Bytes).ToString(System.Globalization.CultureInfo.InvariantCulture))), default);
+            if (await speech.Import(ListenerPack.Small, default) == null)
+                await speech.Download(ListenerPack.Small, null, default);
             if (!await speech.Valid(pack, speech.Folder(pack), default)) throw new Exception("Parakeet verification failed");
             Console.WriteLine("PASS pinned Qwen and Parakeet downloads verified"); return 0;
         }
+        var smallFolder = await speech.Import(ListenerPack.Small, default) ?? throw new Exception("Provide the Small fixture first");
         var outputs = new Dictionary<string, object>();
         foreach (string listener in new[] { SpeechListeners.Base, SpeechListeners.Parakeet, SpeechListeners.Whisper }) {
-            await using var whisper = new Whisper(root, assets) { SelectedEngine = () => listener, ParakeetDirectory = speech.Present(pack) ? speech.Folder(pack) : null };
+            await using var whisper = new Whisper(root, assets) { SelectedEngine = () => listener, SmallDirectory = smallFolder, ParakeetDirectory = speech.Present(pack) ? speech.Folder(pack) : null };
             string raw = await whisper.Transcribe(audio, "en", [], default);
             if (listener == SpeechListeners.Base && (whisper.FinishedEngine != "Whisper Base" || Path.GetFileName(whisper.ModelPath) != LiveSpeechModel.FileName)) throw new Exception("Base did not finish");
             if (string.IsNullOrWhiteSpace(raw)) throw new Exception("Empty fictional recognition");
@@ -33,7 +36,7 @@ internal static partial class Program
         Directory.CreateDirectory(temporary);
         try {
             string small = Path.Combine(temporary, SpeechModels.Small.FileName);
-            File.Copy(Path.Combine(assets,"models",SpeechModels.Small.FileName),small);
+            File.Copy(Path.Combine(smallFolder,SpeechModels.Small.FileName),small);
             await using var restarting = new Whisper(root,assets) { SmallDirectory = temporary };
             await restarting.LoadChoice(default);
             restarting.TakeStarted();

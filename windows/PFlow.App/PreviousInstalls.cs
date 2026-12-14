@@ -110,7 +110,7 @@ internal static class PreviousInstalls
             Ordinary(marker);
             if (new FileInfo(marker).Length > 64 || File.ReadAllText(marker).Split('|') is not [var number, var arch])
                 throw new IOException();
-            files = PreviousFiles.For(Version.Parse(number), arch) ?? throw new IOException();
+            files = PreviousFiles.For(Version.Parse(number), arch, partial: true) ?? throw new IOException();
             files.Add(Marker);
         } else {
             Ordinary(exe);

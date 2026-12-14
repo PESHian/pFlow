@@ -10,8 +10,21 @@ $passed=0
 function Check([bool]$value,[string]$name){if(!$value){throw "FAIL: $name"};$script:passed++;Write-Output "PASS: $name"}
 function Wait-File([string]$path){$until=[DateTime]::UtcNow.AddSeconds(45);while(!(Test-Path $path) -and [DateTime]::UtcNow -lt $until){Start-Sleep -Milliseconds 100};if(!(Test-Path $path)){throw "Missing fixture signal: $(Split-Path $path -Leaf)"}}
 try {
+    # The old fixture only knows how to run. Add the installer check to its private build.
+    $stub=Join-Path $fixture 'UpdaterApp'
+    New-Item -ItemType Directory -Path $stub -Force | Out-Null
+    Copy-Item "$root\fixtures\UpdaterApp\*.cs","$root\fixtures\UpdaterApp\*.csproj" $stub
+    $entry=Get-Content "$stub\Program.cs" -Raw
+    $mode=@'
+if (args is ["--keep-listeners","update"]) {
+    var models = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory,"models"));
+    return models.Length == 1 && File.ReadAllText(models[0]) == "Fictional Base." ? 0 : 1;
+}
+'@
+    if (!$entry.Contains('string version =')) { throw 'Updater fixture changed' }
+    $entry.Replace('string version =',$mode+[Environment]::NewLine+"string version =") | Set-Content "$stub\Program.cs"
     foreach($version in @('0.1.10','0.1.11')){
-        dotnet publish "$root\fixtures\UpdaterApp" -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -p:Version=$version -o "$fixture\binaries\$version" > "$root\dist\stub-$version-$Architecture.log"
+        dotnet publish $stub -c Release -r $rid --self-contained true -p:RuntimeFrameworkVersion=10.0.13 -p:Version=$version -o "$fixture\binaries\$version" > "$root\dist\stub-$version-$Architecture.log"
         if($LASTEXITCODE){throw 'Could not build the controlled updater fixture.'}
     }
     foreach($scenario in @('success','legacy-cwd','cancel','corrupt','startup-failure','held-failure')) {
@@ -23,6 +36,7 @@ try {
         New-Item -ItemType Directory -Force $installed | Out-Null
         Copy-Item "$fixture\binaries\0.1.10\*" $installed -Recurse
         New-Item -ItemType Directory -Force "$installed\models","$env:LOCALAPPDATA\pFlow" | Out-Null
+        [IO.File]::WriteAllText("$installed\models\ggml-base-q5_1.bin",'Fictional Base.')
         [IO.File]::WriteAllText("$installed\models\fictional-model.txt",'Private fictional model marker.')
         [IO.File]::WriteAllText("$env:LOCALAPPDATA\pFlow\history.json",'["Fictional dictation."]')
         $history=(Get-FileHash "$env:LOCALAPPDATA\pFlow\history.json").Hash
@@ -59,7 +73,7 @@ try {
         $null=$helper.Handle  # Windows PowerShell 5.1 needs the handle before exit to read ExitCode.
         try {
             if ($cleanup) {
-                Wait-File "$package\models\fictional-model.txt"
+                Wait-File "$package\models\ggml-base-q5_1.bin"
                 Start-Sleep -Milliseconds 500
                 Check (!$helper.HasExited -and !(Test-Path "$job\busy") -and !(Test-Path "$job\ready")) 'update waits for cleanup without reporting an installer'
                 $cleanup.ReleaseMutex();$cleanup.Dispose();$cleanup=$null
@@ -90,7 +104,9 @@ try {
                 }
             }
             Check ((Get-FileHash "$env:LOCALAPPDATA\pFlow\history.json").Hash -eq $history) "$scenario keeps private fictional history"
-            Check ([IO.File]::ReadAllText("$installed\models\fictional-model.txt") -eq 'Private fictional model marker.') "$scenario keeps existing model bytes"
+            Check ([IO.File]::ReadAllText("$installed\models\ggml-base-q5_1.bin") -eq 'Fictional Base.') "$scenario keeps Base"
+            $original=if($scenario -in 'success','legacy-cwd','held-failure'){(Get-ChildItem "$installed.previous-*" -Directory).FullName}else{$installed}
+            Check ([IO.File]::ReadAllText("$original\models\fictional-model.txt") -eq 'Private fictional model marker.') "$scenario keeps existing model bytes"
         } catch {
             if(Test-Path "$job\error.txt"){Get-Content "$job\error.txt" -Tail 16}
             if(Test-Path "$job\stderr.txt"){Get-Content "$job\stderr.txt" -Tail 12}

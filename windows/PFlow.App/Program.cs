@@ -47,6 +47,16 @@ internal sealed partial class Program : Application
     {
         // Children inherit this mode: a missing optional GPU DLL must never open a Windows error box.
         NativeErrorDialogs.Suppress();
+        if (args is ["--keep-listeners", "setup" or "update"]) {
+            // Match the same per-user paths as install-windows and uninstall, including redirected install tests.
+            var local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            var stage = new DirectoryInfo(AppContext.BaseDirectory);
+            if (local == null || ThisCopy.Identity.InstallRoot(local) is not { } installed ||
+                !UninstallEntry.IsStaging(stage.Name) ||
+                !string.Equals(stage.Parent?.FullName, Path.GetDirectoryName(installed), StringComparison.OrdinalIgnoreCase)) return 2;
+            var files = new ListenerStore(ThisCopy.Identity.DataDirectory(local), Path.Combine(installed, "models"));
+            return files.PrepareInstall(Path.Combine(AppContext.BaseDirectory, "models"), args[1] == "update").GetAwaiter().GetResult();
+        }
         if (InstalledCopies.RunsFromPackage(Environment.ProcessPath ?? "")) { MessageBox.Show("Install pFlow first: double-click pFlow Setup.", "pFlow by Pesh"); return 0; }
         if (args.Contains(UninstallEntry.UninstallSwitch)) return Uninstaller.Run(args.Contains("--quiet"));
         var app = new Program();
@@ -64,6 +74,13 @@ internal sealed partial class Program : Application
             () => caretSpacing.OnClick(),
             isActivationKey,
             () => Volatile.Read(ref liveCursor)?.OnPersonInputInHook(LiveCursorState.L5ClearHoldMs));
+
+    async Task StartListeners()
+    {
+        await listeners.Scan();
+        if (ThisCopy.Identity.IsRelease && !quitting && !listeners.Deferred && listeners.Active != null)
+            PreviousInstalls.AfterStart(() => quitting || recorder != null || operations.Busy, InsertionLog.Record);
+    }
 
     void Start(string[] args)
     {
@@ -119,13 +136,12 @@ internal sealed partial class Program : Application
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(RefreshTrayIcon);
             tray.DoubleClick += (_, _) => Dispatcher.Invoke(OpenSettings);
             listeners.Switched += Notify;
-            _ = listeners.Scan();
+            _ = StartListeners();
             if (args.Contains("--settings") || listeners.Offer) OpenSettings();
             // Once per start: where pFlow is and how to dictate. Goes away on its own.
             prompt.ShowNotice(args.Contains("--update-failed")
                 ? "The update did not finish. pFlow is still working as before. You can try the update again."
                 : StartNotice.Body(KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))), StartNotice.Settings, TimeSpan.FromSeconds(12));
-            if (ThisCopy.Identity.IsRelease) PreviousInstalls.AfterStart(() => quitting || recorder != null || operations.Busy, InsertionLog.Record);
         } catch (Exception error) { MessageBox.Show(error.Message, "pFlow could not start"); Quit(); }
     }
     internal Forms.ContextMenuStrip CreateTrayMenu()

@@ -110,6 +110,25 @@ static class ListenerChecks
             if (Environment.GetEnvironmentVariable("PFLOW_TEST_MODELS") is { } assets) {
                 string scratch = Path.Combine(root, "full");
                 var actual = new ListenerStore(scratch, assets);
+                var setup = Path.Combine(root, "base");
+                Directory.CreateDirectory(setup);
+                Require(await actual.PrepareInstall(setup, false) == 1, "missing Base allowed");
+                var included = Path.Combine(setup,LiveSpeechModel.FileName);
+                File.Copy(Path.Combine(assets,LiveSpeechModel.FileName),included);
+                using (var bad = File.OpenWrite(included)) bad.WriteByte(0);
+                Require(await actual.PrepareInstall(setup, false) == 1, "same-size damaged Base allowed");
+                File.Copy(Path.Combine(assets,LiveSpeechModel.FileName),included,true);
+                Directory.CreateDirectory(scratch);
+                File.WriteAllText(Path.Combine(scratch,"Listeners"),"blocked");
+                Require(await actual.PrepareInstall(setup, false) == 2, "lost old listeners on write failure");
+                File.Delete(Path.Combine(scratch,"Listeners"));
+                string writer = Path.Combine(Directory.CreateDirectory(Path.Combine(scratch,"Listeners")).FullName, ".writer");
+                using (File.Open(writer, FileMode.Create, FileAccess.Write, FileShare.None))
+                    Require(await actual.PrepareInstall(setup, false) == 2 && !actual.Present(ListenerPack.Small), "installer bypassed store writer");
+                Require(await actual.PrepareInstall(setup, false) == 0 && actual.Present(ListenerPack.Small) && actual.Present(ListenerPack.Parakeet), "upgrade keeps both listeners");
+                File.Delete(included);
+                File.Copy(Path.Combine(assets,SpeechModels.Small.FileName),Path.Combine(setup,SpeechModels.Small.FileName));
+                Require(await actual.PrepareInstall(setup, false) == 1 && await actual.PrepareInstall(setup, true) == 0, "only updates allow Small alone");
                 foreach (var pack in new[] { ListenerPack.Base, ListenerPack.Small, ListenerPack.Parakeet }) {
                     var path = await actual.Import(pack, default);
                     Require(path == actual.Folder(pack) && await actual.Valid(pack,path,default), "packaged files " + pack.Name);

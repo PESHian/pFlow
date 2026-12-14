@@ -101,6 +101,18 @@ internal sealed partial class ListenerSession(StateStore store, Whisper initial,
                 var other = Ready(ListenerPack.Base) && Retry != ListenerPack.Base ? ListenerPack.Base : ListenerPack.Small;
                 if (Ready(other) && Retry != other) await Use(other, false);
             }
+            // Older updaters copied optional weights into the app. Preserve those after loading the active listener.
+            if (!inspect && Active != null && File.Exists(Path.Combine(AppContext.BaseDirectory, "package-hashes.json"))) {
+                foreach (var pack in new[] { ListenerPack.Small, ListenerPack.Parakeet }) {
+                    if (Ready(pack) || Damaged.Contains(pack)) continue;
+                    try {
+                        if (files.Present(pack) || !files.HasLegacy(pack)) continue;
+                        if (await Task.Run(() => files.Import(pack, lifetime.Token, strict: true)) is { } path)
+                            ready.Add(pack, path);
+                        else Damaged.Add(pack);
+                    } catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { Deferred = true; }
+                }
+            }
         } catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         finally {
             Checking = false;
