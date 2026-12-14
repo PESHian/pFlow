@@ -14,6 +14,21 @@ static class ParakeetPiecesChecks
         Array.Clear(input, 31 * rate, rate / 2);
         Array.Clear(input, 86 * rate + rate / 20, rate / 10);
         Array.Clear(input, 118 * rate, rate / 2);
+        string wav = Path.GetTempFileName();
+        try {
+            using (var output = File.Create(wav)) {
+                output.Position = 44;
+                output.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(input.AsSpan()));
+            }
+            int offset = 0;
+            var replay = new ParakeetPieces((samples, _, _) => {
+                foreach (float sample in samples)
+                    if (sample != input[offset++] / 32768f) throw new Exception("replay skipped or repeated samples");
+                return Task.FromResult<string?>("ok");
+            }, default);
+            await replay.ReadRecording(wav, default);
+            Check(await replay.Finish(input.Length, default) != null && offset == input.Length, "replay reads exact recording in pieces");
+        } finally { File.Delete(wav); }
         var coverage = new FinishedPiecePlanner(parakeet: true);
         coverage.Append(input);
         var piecesOut = new List<FinishedPiece>();

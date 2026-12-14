@@ -1,6 +1,6 @@
 namespace PFlow.Windows;
 
-internal sealed partial class DictationPipeline(StateStore store, Whisper whisper, LocalTextModel textModel, TemplateNoticeGate? templateNotice = null)
+internal sealed partial class DictationPipeline(StateStore store, Whisper whisper, LocalTextModel textModel, TemplateNoticeGate? templateNotice = null, Preferences? snapshot = null)
 {
     readonly TemplateNoticeGate notices = templateNotice ?? new TemplateNoticeGate();
     internal async Task<Result> Run(string audio, double seconds, IInsertionTarget originalTarget, string folder,
@@ -12,6 +12,7 @@ internal sealed partial class DictationPipeline(StateStore store, Whisper whispe
         Prepared prepared;
         try { prepared = await Prepare(audio, seconds, folder, state, cancel, pieces); }
         catch (RecognitionFailure error) when (LiveTake.Recoverable(liveWords) is { } kept) {
+            cancel.ThrowIfCancellationRequested();
             string status = LiveTake.KeptStatus;
             store.Add(new Transcript(Guid.NewGuid(), kept, DateTimeOffset.Now, seconds, "Windows default microphone", TextProcessing.WordCount(kept),
                 originalTarget.ApplicationName, originalTarget.ApplicationId, status));

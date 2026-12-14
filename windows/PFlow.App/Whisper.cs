@@ -142,12 +142,14 @@ internal sealed class Whisper : IAsyncDisposable
     }
     readonly object gpuLifecycle = new();
     bool takeActive;
-    internal void TakeStarted() { lock (gpuLifecycle) { takeActive = true; gpu?.TakeStarted(); } }
+    internal FinalAttempts Finals { get; private set; } = new();
+    internal void TakeStarted() { Finals = new(); lock (gpuLifecycle) { takeActive = true; gpu?.TakeStarted(); } }
     internal ParakeetPieces? BeginPieces(string language, CancellationToken token)
     {
         if (SelectedEngine() != SpeechListeners.Parakeet ||
             !ParakeetModel.Supports(language, RuntimeInformation.ProcessArchitecture.ToString())) return null;
-        return Pieces = new ParakeetPieces((samples, restart, cancel) => TryParakeet(samples, cancel, piece: true, restart: restart), token);
+        var attempts = Finals;
+        return Pieces = new ParakeetPieces((samples, restart, cancel) => TryParakeet(samples, cancel, attempts, piece: true, restart: restart), token);
     }
     internal void TakeEnded() { Pieces = null; lock (gpuLifecycle) { takeActive = false; gpu?.TakeEnded(); } }
     internal void PrepareGpu() { lock (gpuLifecycle) PrepareGpuLocked(); }
@@ -213,8 +215,11 @@ internal sealed class Whisper : IAsyncDisposable
         LastMetrics = default; await EnsureWorker(cancel); double initialization = watch.Elapsed.TotalMilliseconds;
         string prompt = TextProcessing.RecognitionPrompt(vocabulary);
         double seconds = Math.Max(0, (new FileInfo(audio).Length - 44) / 32000.0);
+        Finals.Attempted = true;
         var accelerated = SmallFailed ? null : await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null));
+        if (!SmallFailed && gpu?.AnsweredEmpty == true) Finals.Answer("");
         var result = accelerated ?? await worker!.Transcribe(audio, language, prompt, cancel);
+        Finals.Answer(result.Text);
         if (accelerated == null) gpu?.CpuCompleted(result.Text);
         LastMetrics = result.Metrics with { Reused = reused, InitializationMs = initialization };
         string text = result.Text.Trim();
@@ -254,9 +259,9 @@ internal sealed class Whisper : IAsyncDisposable
     Task<string?> FinishParakeet(string audio, CancellationToken cancel) =>
         // WaveRecorder writes a 44-byte header followed by mono 16-bit PCM.
         ParakeetPieces.FinishRecording(Pieces, (new FileInfo(audio).Length - 44) / 2,
-            () => TryParakeet(ParakeetWorker.ReadWave(audio), cancel), InsertionLog.Record, cancel);
+            () => TryParakeet(ParakeetWorker.ReadWave(audio), cancel, Finals), InsertionLog.Record, cancel);
 
-    async Task<string?> TryParakeet(float[] samples, CancellationToken cancel, bool piece = false, bool restart = false)
+    async Task<string?> TryParakeet(float[] samples, CancellationToken cancel, FinalAttempts attempts, bool piece = false, bool restart = false)
     {
         // Separate from modelLock so background work never holds up live Whisper.
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token);
@@ -266,12 +271,12 @@ internal sealed class Whisper : IAsyncDisposable
                 InsertionLog.Record("Parakeet: restarting worker and retrying piece");
                 parakeet?.Dispose(); parakeet = null;
             }
-            return await ParakeetRequest(samples, linked.Token, piece);
+            return await ParakeetRequest(samples, linked.Token, attempts, piece);
         }
         finally { parakeetLock.Release(); }
     }
 
-    async Task<string?> ParakeetRequest(float[] samples, CancellationToken cancel, bool piece)
+    async Task<string?> ParakeetRequest(float[] samples, CancellationToken cancel, FinalAttempts attempts, bool piece)
     {
         // EnsureParakeet starts a worker if none exists or it exited between requests.
         var watch = Stopwatch.StartNew(); bool reused = parakeet is { Exited: false };
@@ -279,7 +284,9 @@ internal sealed class Whisper : IAsyncDisposable
         if (parakeet == null) return null;
         try {
             parakeet.Background(piece);
+            attempts.Attempted = true;
             var result = await parakeet.Transcribe(samples, cancel);
+            if (!piece || string.IsNullOrWhiteSpace(result.Text)) attempts.Answer(result.Text);
             LastMetrics = new(reused, initialization, result.Ms, 0, 0, 0);
             FinishedEngine = "Parakeet v3 int8 (CPU)";
             Diagnostics.Recorder.Event("parakeet.finish", new DiagField("recognitionMs", result.Ms), new DiagField("provider", "cpu"));

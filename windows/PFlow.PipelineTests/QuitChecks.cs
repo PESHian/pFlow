@@ -7,6 +7,15 @@ internal sealed partial class Program
     Task TearDown() { teardowns++; return drain.Task; }
     void Shutdown() => shutdowns++;
 
+    internal static async Task ExitWithRecording(FailedRecordings queue, bool update)
+    {
+        var app = new Program { failures = queue };
+        if (update) {
+            app.drain.SetResult();
+            await app.QuitOnce();
+        } else app.EndSessions(); // sign-out reaches OnExit without the Quit handler
+    }
+
     internal static async Task CheckQuit()
     {
         var app = new Program();

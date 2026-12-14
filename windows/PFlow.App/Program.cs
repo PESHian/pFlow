@@ -36,6 +36,7 @@ internal sealed partial class Program : Application
     InsertionTarget? target;
     CancellationTokenSource? session, stopDelay;
     string? sessionDirectory;
+    FailedTake? currentTake;
     Phase phase = Phase.Idle;
     readonly OperationGate operations = new();
     long sessionId;
@@ -90,7 +91,7 @@ internal sealed partial class Program : Application
             // The diagnostic recorder's compact lines (what typing did, why it stopped) go to the log too.
             Diagnostics.Recorder.Compact = InsertionLog.Append;
             whisper = Whisper.Installed(directory, SpeechListeners.Resolve(store.Preferences.SpeechListener));
-            listeners = new ListenerSession(store, whisper, () => starting.Starting || recorder != null || operations.Busy || updateApplying,
+            listeners = new ListenerSession(store, whisper, () => starting.Starting || recorder != null || operations.Busy || failures?.Busy == true || updateApplying,
                 next => { whisper = next; next.PrepareGpu(); }) { Offer = first && store.Preferences.SpeechListener == SpeechListeners.Base };
             if (whisper.OwnCopyNote is { } ownCopy) InsertionLog.Record(ownCopy);
             try { whisper.SweepPartials(); textModel.SweepPartials(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
@@ -98,8 +99,6 @@ internal sealed partial class Program : Application
             // deleted in the background (the worker never reads them).
             _ = Task.Run(() => { try { whisper.RemoveRetiredModels(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { } });
             if (store.Preferences.UseLocalAI) _ = Task.Run(async () => { try { await textModel.Prewarm(); } catch { /* The next take verifies the file and reports it. */ } });
-            // Only our abandoned private recording folders are removed. History/settings remain.
-            foreach (var stale in Directory.EnumerateDirectories(directory, "recording-*")) Directory.Delete(stale, true);
             capsule = new Capsule(store);
             capsule.AudioLevel = () => recorder?.Level ?? 0;
             preview = new LivePreview(store) { KeepOpen = true };
@@ -222,7 +221,7 @@ internal sealed partial class Program : Application
             if (preview) player.Play(); else player.PlaySync();
         } catch (Exception) { } // A sound failure must never interrupt a take.
     }
-    void OnTrigger(TriggerAction action)
+    async void OnTrigger(TriggerAction action)
     {
         if (quitting || updateApplying || keyboard.Capturing) return;
         long at = keyboard.ActionTime > 0 ? keyboard.ActionTime : Environment.TickCount64;
@@ -254,9 +253,17 @@ internal sealed partial class Program : Application
                 caretSpacing.OnWindowChanged(Native.GetForegroundWindow().ToInt64());
                 // Captured first: hiding the card could activate another window, which must never become the target.
                 target = InsertionTarget.Capture(); captureMs = Environment.TickCount64 - at;
-                prompt.Dismiss();
+                if (failures == null) {
+                    failures = new FailedRecordings(store, (take, token) => take.Replay(store, textModel, Whisper.Installed, token));
+                    prompt.Attach(failures);
+                }
+                currentTake = FailedTake.Capture(store, target, whisper.SelectedEngine());
+                // The microphone is already open. HeldAudio buffers the beginning until the listener is free.
+                prompt.HideForTake();
+                await failures.BeginCapture();
+                if (quitting) throw new OperationCanceledException();
                 InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + " live=" + LiveTextModes.Resolve(store.Preferences.LiveTextMode) + " copy=" + store.Preferences.CopyDictationToClipboard);
-                sessionDirectory = Path.Combine(store.DirectoryPath, "recording-" + Guid.NewGuid()); Directory.CreateDirectory(sessionDirectory);
+                sessionDirectory = currentTake.Folder; Directory.CreateDirectory(sessionDirectory);
                 string mode = takeMode = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
                 firstLiveAt = 0;
                 LiveRecognizer recognizer = null!;
@@ -327,13 +334,13 @@ internal sealed partial class Program : Application
                 try { listening?.Dispose(); } catch (IOException) { /* Still stopping; its audio was dropped first (WaveRecorder.Dispose). */ }
                 Cancel();
                 if (operations.Complete(sessionId)) {
-                    session?.Dispose(); session = null; sessionId = 0;
+                    session?.Dispose(); session = null; sessionId = 0; currentTake = null; failures?.EndCapture();
                     if (sessionDirectory != null && Directory.Exists(sessionDirectory)) Directory.Delete(sessionDirectory, true);
                     sessionDirectory = null;
                 }
                 whisper.TakeEnded();
                 Diagnostics.Recorder.EndTake(new DiagField("result", "could not start"), new DiagField("reason", PrivateLog.Reason(error)));
-                Failure(error);
+                if (!quitting) Failure(error);
                 return;
             }
             AfterStart();
@@ -376,6 +383,7 @@ internal sealed partial class Program : Application
         if (recorder == null || target == null || session == null) return;
         var active = recorder; recorder = null; var originalTarget = target; var cancellation = session; string folder = sessionDirectory!; long owner = sessionId;
         var takeLive = live; var takeCursor = Volatile.Read(ref liveCursor); string? liveWords = null;
+        bool retained = false;
         double seconds = 0; bool processing = false, tooShort = false; long pressed = takePressed;
         var timing = new Dictionary<string, double> { ["releaseDelayMs"] = elapsed.Elapsed.TotalMilliseconds,
             ["microphoneOpenMs"] = microphoneOpenMs, ["captureMs"] = captureMs, ["holdMs"] = stopped - pressed };
@@ -408,14 +416,21 @@ internal sealed partial class Program : Application
             if (result.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, capsule.Handle, offer.Card, offer.Terminal);
             else { prompt.Dismiss(); if (result.Notice != null) Notify(result.Notice); }
 
+        } catch (RecognitionFailure error) when (error.Retryable) {
+            if (!quitting && !cancellation.IsCancellationRequested && owner == sessionId && currentTake != null) {
+                currentTake.Seconds = seconds;
+                retained = failures!.Keep(currentTake, cancellation.Token);
+                outcome = "failed";
+            }
+            Set(Phase.Canceled);
         } catch (OperationCanceledException) { InsertionLog.Record("take canceled"); outcome = "canceled"; Set(Phase.Canceled); }
         catch (Exception error) { InsertionLog.Record("take failed: " + InsertionLog.Reason(error)); outcome = "failed"; Failure(error); }
         finally {
             takePower.End();
             if (ReferenceEquals(live, takeLive)) EndLive();
             active.Dispose(); cancellation.Dispose(); if (ReferenceEquals(session, cancellation)) session = null;
-            if (Directory.Exists(folder)) Directory.Delete(folder, true);
-            if (operations.Complete(owner)) { sessionDirectory = null; sessionId = 0; keyboard.Reset(); }
+            if (!retained && Directory.Exists(folder)) Directory.Delete(folder, true);
+            if (operations.Complete(owner)) { currentTake = null; sessionDirectory = null; sessionId = 0; keyboard.Reset(); failures?.EndCapture(); }
             whisper.TakeEnded();
             InsertionTarget.Landing = null;
             timing["firstLiveUpdateMs"] = firstLiveAt == 0 ? -1 : firstLiveAt - pressed;
@@ -451,7 +466,7 @@ internal sealed partial class Program : Application
             sessionDirectory = null; session?.Dispose(); session = null;
             operations.Complete(sessionId); sessionId = 0;
         }
-        EndLive(); if (!operations.Busy) whisper.TakeEnded(); keyboard?.Reset(); if (phase != Phase.Inserting) Set(Phase.Canceled);
+        EndLive(); if (!operations.Busy) { currentTake = null; whisper.TakeEnded(); failures?.EndCapture(); } keyboard?.Reset(); if (phase != Phase.Inserting) Set(Phase.Canceled);
     }
     void Failure(Exception error) { Set(Phase.Failed, error.Message); Notify(error.Message); }
     void Notify(string text) { if (tray != null) { tray.BalloonTipTitle = "pFlow by Pesh"; tray.BalloonTipText = text; tray.ShowBalloonTip(6000); } }
@@ -482,5 +497,5 @@ internal sealed partial class Program : Application
         while (operations.Busy) await Task.Delay(25);
         await whisper.DisposeAsync(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close();
     }
-    protected override void OnExit(ExitEventArgs e) { quitting = true; listeners?.End(); takePower.End(); whisper?.Abort(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
+    protected override void OnExit(ExitEventArgs e) { EndSessions(); listeners?.End(); takePower.End(); whisper?.Abort(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
 }

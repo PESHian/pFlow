@@ -789,3 +789,15 @@ x64-models/parakeet-v3-int8/encoder.int8.onnx
 x64-models/parakeet-v3-int8/joiner.int8.onnx
 x64-models/parakeet-v3-int8/tokens.txt
 x86-models/ggml-small.bin
+@2026.1.62
+arm64-models/ggml-small.bin
+arm64-models/parakeet-v3-int8/decoder.int8.onnx
+arm64-models/parakeet-v3-int8/encoder.int8.onnx
+arm64-models/parakeet-v3-int8/joiner.int8.onnx
+arm64-models/parakeet-v3-int8/tokens.txt
+x64-models/ggml-small.bin
+x64-models/parakeet-v3-int8/decoder.int8.onnx
+x64-models/parakeet-v3-int8/encoder.int8.onnx
+x64-models/parakeet-v3-int8/joiner.int8.onnx
+x64-models/parakeet-v3-int8/tokens.txt
+x86-models/ggml-small.bin

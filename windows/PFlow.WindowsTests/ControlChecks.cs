@@ -269,6 +269,45 @@ internal static partial class Program
                     && card.Reason.Contains("Hold Right Ctrl") && !card.WordsShown && !card.CopyShown);
                 if (shots != null) Shoot(card, Path.Combine(shots, $"notice-{theme}.png"), theme == "light");
                 card.Dismiss(); Drain();
+
+                var firstId = Guid.NewGuid();
+                var failed = new FailedTake(firstId, Path.Combine(root, "recording-" + firstId), store.Preferences, "", "");
+                Directory.CreateDirectory(failed.Folder);
+                File.WriteAllBytes(failed.Audio, [1]);
+                int tries = 0;
+                var queue = new FailedRecordings(store, (_,_) => ++tries == 1
+                    ? Task.FromException<DictationPipeline.Prepared>(new IOException())
+                    : Task.FromResult(new DictationPipeline.Prepared("Fictional recovered words", null, 3)));
+                card.Attach(queue);
+                uint before = Native.GetClipboardSequenceNumber();
+                queue.Keep(failed, default); queue.EndCapture(); Drain();
+                var buttons = ((StackPanel)((Border)card.Card).Child).Children.OfType<StackPanel>().Single().Children.OfType<Button>().ToArray();
+                void Press(Button button) { button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Drain(); }
+                Check($"{theme} failure has only retry and delete and never activates", card.IsVisible && !card.IsActive &&
+                    !card.ShowActivated && !card.WordsShown && card.CopyLabel == "Try again" && buttons[1].IsVisible &&
+                    (string)buttons[1].Content == "Delete recording" && card.Title_ == "pFlow couldn't turn your recording into words"
+                    && (Native.GetWindowLongPtr(card.Handle, -20).ToInt64() & 0x08000000) != 0);
+                Press(buttons[0]);
+                Check($"{theme} second failure stays", tries == 1 && File.Exists(failed.Audio) && card.Reason.StartsWith("Still no words."));
+                card.HideForTake();
+                queue.BeginCapture().GetAwaiter().GetResult();
+                Check($"{theme} hidden while recording", !card.IsVisible);
+                card.ShowWords(words, Delivery.ClipboardStatus, IntPtr.Zero);
+                queue.EndCapture();
+                Check($"{theme} delivery card first", card.Words == words);
+                card.Dismiss(); Drain();
+                Press(buttons[0]);
+                Check($"{theme} retry only saves", tries == 2 && card.Title_ == "Your words are ready" && !buttons[1].IsVisible &&
+                    !File.Exists(failed.Audio) && card.Words == "Fictional recovered words" && store.History.Count(x => x.Id == firstId) == 1
+                    && Native.GetClipboardSequenceNumber() == before);
+                Press(buttons[0]);
+                Check($"{theme} manual Copy", card.CopyLabel == "Copied" && Clipboard.GetText() == "Fictional recovered words");
+                card.Dismiss();
+                var second = failed with { Id = Guid.NewGuid() };
+                Directory.CreateDirectory(second.Folder); File.WriteAllBytes(second.Audio, [2]);
+                queue.Keep(second,default); queue.EndCapture(); Drain();
+                Press(buttons[1]);
+                Check($"{theme} delete clears card and recording", !card.IsVisible && !File.Exists(second.Audio) && tries == 2);
             } finally { card.Close(); anchor.Close(); try { Clipboard.Clear(); } catch { } if (Directory.Exists(root)) Directory.Delete(root, true); }
         }
     }

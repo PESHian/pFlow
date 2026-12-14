@@ -17,6 +17,7 @@ internal sealed partial class Program
     {
         bool fresh = !Directory.Exists(directory) && !File.Exists(Path.Combine(AppContext.BaseDirectory, "previous-install.txt"));
         var loaded = new StateStore(directory);
+        FailedRecordings.Sweep(directory);
         var prefs = loaded.Preferences;
         bool save = TemplateAvailability.ClearUnavailableSaved(prefs, textModel.Availability(prefs));
         if (fresh) { prefs.SpeechListener = SpeechListeners.Base; save = true; }

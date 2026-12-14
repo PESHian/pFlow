@@ -1,7 +1,19 @@
 namespace PFlow.Windows;
 
 /// The whole-recording recognition failed; the message is the one shown to the person.
-internal sealed class RecognitionFailure(string message, Exception? inner) : IOException(message, inner);
+internal sealed class RecognitionFailure(string message, Exception? inner, bool retryable) : IOException(message, inner)
+{
+    internal bool Retryable => retryable;
+}
+
+// A completed empty answer is evidence against retry, even if another listener crashes.
+internal sealed class FinalAttempts
+{
+    internal bool Attempted;
+    bool answered;
+    internal void Answer(string? text) { if (text != null) answered = true; }
+    internal bool AllFailed => Attempted && !answered;
+}
 
 // The same recognition and dictionary path runs in the app and portable wiring tests.
 internal sealed partial class DictationPipeline
@@ -17,7 +29,9 @@ internal sealed partial class DictationPipeline
     internal readonly record struct Prepared(string Text, string? Rtf, int SpokenWords, TemplateTakeOutcome TemplateOutcome = TemplateTakeOutcome.None);
     internal async Task<Prepared> Prepare(string audio, double seconds, string folder, Action<Phase, string?> state, CancellationToken cancel, Func<CancellationToken, Task<string?>>? pieces = null)
     {
+        cancel.ThrowIfCancellationRequested();
         state(Phase.Processing, "Transcribing");
+        var preferences = snapshot ?? store.Preferences;
         string raw;
         string listener = whisper.SelectedEngine();
         using (var transcription = CancellationTokenSource.CreateLinkedTokenSource(cancel)) {
@@ -26,20 +40,24 @@ internal sealed partial class DictationPipeline
             // This outer limit only bounds the whole wait: ten times the recording plus two minutes.
             transcription.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(seconds * 10 + 120, 120, 3600)));
             try { raw = await Measure("recognitionMs", () => SpeechListeners.WholeTake(listener, pieces,
-                token => whisper.Transcribe(audio, store.Preferences.Language, store.Preferences.RecognitionTerms, token), transcription.Token)); }
-            catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new RecognitionFailure("Transcription took too long. Try a shorter recording.", null); }
-            catch (Exception error) when (error is not OperationCanceledException) { throw new RecognitionFailure(error.Message, error); }
+                token => whisper.Transcribe(audio, preferences.Language, preferences.RecognitionTerms, token), transcription.Token)); }
+            catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new RecognitionFailure("Transcription took too long. Try a shorter recording.", null, whisper.Finals.AllFailed); }
+            catch (Exception error) when (error is not OperationCanceledException) { cancel.ThrowIfCancellationRequested(); throw new RecognitionFailure(error.Message, error, whisper.Finals.AllFailed); }
         }
         string engine = listener == SpeechListeners.Parakeet ? whisper.FinishedEngine : listener == SpeechListeners.Base ? "Whisper Base" : "Whisper small";
         InsertionLog.Record(engine.StartsWith("Parakeet", StringComparison.Ordinal) ? "take listener: parakeet" : "take listener: whisper");
-        return await Shape(raw, folder, state, cancel, engine.StartsWith("Parakeet", StringComparison.Ordinal));
+        try { return await Shape(raw, folder, state, cancel, engine.StartsWith("Parakeet", StringComparison.Ordinal)); }
+        catch (Exception e) when (snapshot != null && e is not OperationCanceledException) {
+            cancel.ThrowIfCancellationRequested();
+            return new Prepared(raw, null, TextProcessing.WordCount(raw), TemplateTakeOutcome.SavedReadyFailed);
+        }
     }
     /// Dictionary, cleanup (the rule-based one: fillers, capitals and spacing), paragraphs and
     /// templates, once, on the whole take's words. The local text model only sorts sentences into a
     /// report template's sections and judges ambiguous dictionary occurrences.
     internal async Task<Prepared> Shape(string raw, string folder, Action<Phase, string?> state, CancellationToken cancel, bool parakeet = false)
     {
-        var preferences = store.Preferences;
+        var preferences = snapshot ?? store.Preferences;
         var availability = textModel.Availability(preferences);
         string recognized = USSpelling.Finish(raw, preferences.Language, preferences.DictionaryReplacements.SelectMany(x => new[] { x.Heard, x.Replacement }).Concat(preferences.RecognitionTerms));
         string text = await DictionarySpelling.Resolve(recognized, preferences.DictionaryReplacements,

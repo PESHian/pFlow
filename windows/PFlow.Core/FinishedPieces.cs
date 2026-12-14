@@ -86,6 +86,21 @@ public sealed class ParakeetPieces(Func<float[], bool, CancellationToken, Task<s
         }
     }
 
+    // Feed the same planner from the existing PCM16 WAV. Unlike the microphone, a file can wait
+    // for each queued piece so replay never outruns the worker or buffers the entire recording.
+    public async Task ReadRecording(string path, CancellationToken cancel)
+    {
+        using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        input.Position = 44;
+        var block = new byte[FinishedPiecePlanner.Rate * 2];
+        while (!failed && input.Position < input.Length) {
+            int size = (int)Math.Min(block.Length, input.Length - input.Position);
+            await input.ReadExactlyAsync(block.AsMemory(0, size), cancel);
+            Append(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(block.AsSpan(0, size)));
+            await pending;
+        }
+    }
+
     async Task Recognize(FinishedPiece piece, CancellationToken cancel)
     {
         if (failed || cancel.IsCancellationRequested || piece.Samples.Length == 0) return;

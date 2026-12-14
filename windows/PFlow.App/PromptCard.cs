@@ -83,10 +83,16 @@ internal sealed class PromptCard : Window
         copy = new Button { Content = InsertionPrompt.Copy, MinHeight = TouchButton, MinWidth = 120, FontWeight = FontWeights.SemiBold, BorderThickness = new Thickness(0), Margin = new Thickness(0, 12, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
         copy.SetResourceReference(StyleProperty, "AccentButton");
         System.Windows.Automation.AutomationProperties.SetName(copy, "Copy dictated words");
-        copy.Click += (_, _) => CopyWords();
+        copy.Click += async (_, _) => {
+            if (recovery is { Words: null } item) await failures!.TryAgain(item.Id);
+            else CopyWords();
+        };
         secondary = new Button { MinHeight = TouchButton, MinWidth = 120, Margin = new Thickness(10, 12, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
         secondary.SetResourceReference(Button.BackgroundProperty, "PeshTile");
-        secondary.Click += (_, _) => { SecondaryPressed?.Invoke(); Dismiss(); };
+        secondary.Click += (_, _) => {
+            if (recovery is { Words: null } item) failures!.Delete(item.Id);
+            else { SecondaryPressed?.Invoke(); Dismiss(); }
+        };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal }; buttons.Children.Add(copy); buttons.Children.Add(secondary);
 
         var stack = new StackPanel(); stack.Children.Add(header); stack.Children.Add(rule); stack.Children.Add(reason); stack.Children.Add(words); stack.Children.Add(hint); stack.Children.Add(buttons);
@@ -106,11 +112,11 @@ internal sealed class PromptCard : Window
         copied = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         copied.Tick += (_, _) => { copied.Stop(); copy.Content = InsertionPrompt.Copy; };
         expiry = new System.Windows.Threading.DispatcherTimer();
-        expiry.Tick += (_, _) => Dismiss();
+        expiry.Tick += (_, _) => { if (recovery == null) Dismiss(); };
         // A card left open goes away on its own (the words stay in History), and at once when a
         // full-screen app (a game, a video) is in front, so it never sits over one.
         watch = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        watch.Tick += (_, _) => { if (IsVisible && CardAutoHide.Hide(FullScreenInFront(Native.GetForegroundWindow()), (DateTime.UtcNow - shownAt).TotalSeconds)) Dismiss(); };
+        watch.Tick += (_, _) => { if (recovery == null && IsVisible && CardAutoHide.Hide(FullScreenInFront(Native.GetForegroundWindow()), (DateTime.UtcNow - shownAt).TotalSeconds)) Dismiss(); };
         ApplyTheme(); ApplyTextSize();
     }
 
@@ -129,10 +135,52 @@ internal sealed class PromptCard : Window
         shadow.Opacity = PeshTheme.Light(store.Preferences) ? .18 : .5;
     }
 
+    FailedRecordings? failures;
+    RecoveryCard? recovery;
+    internal void Attach(FailedRecordings queue)
+    {
+        failures = queue;
+        queue.Changed += RefreshRecovery;
+    }
+
+    void RefreshRecovery()
+    {
+        if (IsVisible && recovery == null) return; // An ordinary delivery card has priority.
+        if (failures?.Card is not { } item) { HideForTake(); return; }
+        expiry.Stop(); copied.Stop(); watch.Stop();
+        recovery = item;
+        terminal = PasteKey.None;
+        bool ready = item.Words != null;
+        title.TextWrapping = TextWrapping.Wrap;
+        title.Text = item.Title;
+        reason.Text = item.Reason;
+        hint.Text = item.Hint;
+        hint.Visibility = item.Hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        words.Text = item.Words ?? "";
+        words.Visibility = close.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        copy.Visibility = Visibility.Visible;
+        copy.IsEnabled = !item.Trying;
+        copy.Content = ready ? InsertionPrompt.Copy : item.Trying ? "Trying again…" : "Try again";
+        System.Windows.Automation.AutomationProperties.SetName(copy, ready ? "Copy the finished text" : (string)copy.Content);
+        secondary.Content = "Delete recording";
+        secondary.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        secondary.Margin = new Thickness(10, 12, 0, 0);
+        Reveal(IntPtr.Zero);
+        watch.Stop();
+    }
+
+    void Ordinary()
+    {
+        recovery = null;
+        copy.IsEnabled = true;
+        title.TextWrapping = TextWrapping.NoWrap;
+        close.Visibility = Visibility.Visible;
+    }
+
     PasteKey terminal;
     internal void ShowWords(string text, string status, IntPtr anchor, DeliveryCard card = DeliveryCard.CopyOnly, PasteKey key = PasteKey.None)
     {
-        expiry.Stop(); copied.Stop();
+        Ordinary(); expiry.Stop(); copied.Stop();
         var (cardTitle, cardReason, cardHint) = InsertionPrompt.CardLines(status, card, key != PasteKey.None);
         terminal = key;
         System.Windows.Automation.AutomationProperties.SetName(copy, key == PasteKey.None ? "Copy dictated words" : "Copy the finished text");
@@ -149,7 +197,7 @@ internal sealed class PromptCard : Window
     /// The start notice: where pFlow is and how to dictate; goes away on its own after `lifetime`.
     internal void ShowNotice(string body, string secondaryLabel, TimeSpan lifetime)
     {
-        expiry.Stop(); copied.Stop();
+        Ordinary(); expiry.Stop(); copied.Stop();
         title.Text = StartNotice.Title; reason.Text = body; words.Text = ""; hint.Text = "";
         words.Visibility = hint.Visibility = copy.Visibility = Visibility.Collapsed; secondary.Visibility = Visibility.Visible; secondary.Content = secondaryLabel;
         secondary.Margin = new Thickness(0, 12, 0, 0);
@@ -158,7 +206,22 @@ internal sealed class PromptCard : Window
     }
 
     /// Hides the card and lets the words go; they stay in History.
-    internal void Dismiss() { expiry.Stop(); copied.Stop(); watch.Stop(); if (IsVisible) Hide(); words.Text = ""; reason.Text = ""; }
+    internal void Dismiss()
+    {
+        if (recovery is { Words: null }) return;
+        var result = recovery;
+        HideForTake();
+        if (result != null) failures!.Dismiss(result.Id);
+        else RefreshRecovery();
+    }
+
+    internal void HideForTake()
+    {
+        expiry.Stop(); copied.Stop(); watch.Stop();
+        if (IsVisible) Hide();
+        recovery = null;
+        words.Text = ""; reason.Text = "";
+    }
 
     DateTime shownAt;
     /// True when `front` is a real full-screen window: it covers its monitor exactly with no caption and no
@@ -181,7 +244,10 @@ internal sealed class PromptCard : Window
         try {
             ClipboardLease.KeepCopy(Handle, words.Text);
             Copies++;
-            if (terminal == PasteKey.None) Dismiss();
+            if (recovery != null) {
+                copy.Content = InsertionPrompt.Copied;
+                reason.Text = recovery.Reason;
+            } else if (terminal == PasteKey.None) Dismiss();
             else {
                 copied.Stop();
                 copy.Content = InsertionPrompt.Copied;
@@ -189,7 +255,10 @@ internal sealed class PromptCard : Window
                 expiry.Stop(); expiry.Start();
             }
         }
-        catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) { copy.Content = "Could not copy"; copied.Stop(); copied.Start(); }
+        catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) {
+            if (recovery != null) { reason.Text = "Couldn't copy your words. Try again."; copy.Content = InsertionPrompt.Copy; }
+            else { copy.Content = "Could not copy"; copied.Stop(); copied.Start(); }
+        }
     }
 
     void Reveal(IntPtr anchor)
