@@ -759,3 +759,4 @@ text-engine/msvcp140_atomic_wait.dll
 text-engine/msvcp140_codecvt_ids.dll
 text-engine/mtmd.dll
 text-engine/vcruntime140_threads.dll
+@2026.1.54

@@ -64,6 +64,12 @@ internal sealed partial class Program : Application
             isActivationKey,
             () => Volatile.Read(ref liveCursor)?.OnPersonInputInHook(LiveCursorState.L5ClearHoldMs));
 
+    internal bool ShowListenerNotice(Window notice)
+    {
+        notice.ShowDialog();
+        return !quitting;
+    }
+
     void Start(string[] args)
     {
         try {
@@ -146,10 +152,8 @@ internal sealed partial class Program : Application
                     };
                     panel.Children.Add(button);
                 }
-                notice.Content = panel; notice.ShowDialog();
-                // Shutdown also closes the dialog. The choice is still unanswered
-                // and the startup card has already been closed.
-                if (quitting) return;
+                notice.Content = panel;
+                if (!ShowListenerNotice(notice)) return;
                 try { store.TakeListenerNotice(); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { InsertionLog.Record("notice not saved: " + error.GetType().Name); }
             }
@@ -503,5 +507,5 @@ internal sealed partial class Program : Application
         while (operations.Busy) await Task.Delay(25);
         await whisper.DisposeAsync(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close();
     }
-    protected override void OnExit(ExitEventArgs e) { takePower.End(); whisper?.Abort(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
+    protected override void OnExit(ExitEventArgs e) { quitting = true; takePower.End(); whisper?.Abort(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
 }

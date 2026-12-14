@@ -68,11 +68,23 @@ internal static partial class Program
         if (args.Length == 2 && args[0] == "--update-helper") return RunUpdateHelper(args[1]);
         if (args.Length > 0 && args[0] == "--architecture-speech") return ArchitectureSpeech(args[1], args[2]).GetAwaiter().GetResult();
         if (args.Length > 0 && args[0] == "--model") return ModelChecks(args[1]);
-        if (args.Length == 0 || args[0] is "--updates-only" or "--controls-only" or "--w044-delivery-only" or "--templates-only" or "--learn-keys-only" or "--insertion-only" or "--scroll-only" or "--tray-only" or "--speech-models-only" or "--s3-only" or "--s4-only" or "--clipboard-only") { try { return LaunchPrivate(args.Length > 0 ? args[0] : ""); } catch (Exception error) { Console.Error.WriteLine(error); return 1; } }
+        if (args.Length == 0 || args[0] is "--notice-only" or "--updates-only" or "--controls-only" or "--w044-delivery-only" or "--templates-only" or "--learn-keys-only" or "--insertion-only" or "--scroll-only" or "--tray-only" or "--speech-models-only" or "--s3-only" or "--s4-only" or "--clipboard-only") { try { return LaunchPrivate(args.Length > 0 ? args[0] : ""); } catch (Exception error) { Console.Error.WriteLine(error); return 1; } }
         using var reportWriter = new StreamWriter(args[1]) { AutoFlush = true }; Console.SetOut(reportWriter); Console.SetError(reportWriter);
         try {
             Check("isolated window station", ObjectName(GetProcessWindowStation()) == args[2]);
             Check("isolated desktop", ObjectName(GetThreadDesktop(GetCurrentThreadId())) == "fixture");
+            if (args.Contains("--notice-only")) {
+                var app = new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                bool? answered = null;
+                app.Startup += (_, _) => {
+                    var notice = new Window();
+                    app.Dispatcher.InvokeAsync(() => app.Shutdown());
+                    answered = app.ShowListenerNotice(notice);
+                };
+                app.Run();
+                Check("Shutdown without Quit leaves listener notice unanswered", answered == false);
+                return 0;
+            }
             if (args.Contains("--insertion-only")) { NativeInsertion(); NativeLiveTyping(); NativeReplaceEnd(); NativeRoundTwo(); Console.WriteLine($"{passed} native insertion/caret checks passed."); return 0; }
             if (args.Contains("--learn-keys-only")) { _ = Application.Current ?? new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown }; NativeHotkeys(); NativeKeyCapture(); NativeKeyRule(); Console.WriteLine($"{passed} native learned-key checks passed."); return 0; }
             if (args.Contains("--clipboard-only")) { using var owner = new HwndSource(new HwndSourceParameters("pFlow private clipboard fixture") { Width = 10, Height = 10 }); NativeClipboardPrivacy(owner.Handle); NativeDeferredClipboard(owner.Handle); NativeClipboardLatency(); Console.WriteLine($"{passed} native clipboard return checks passed."); return 0; }

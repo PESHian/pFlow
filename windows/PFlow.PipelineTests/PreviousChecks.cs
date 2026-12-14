@@ -16,11 +16,11 @@ static class PreviousChecks
             var current = PreviousFiles.For(new Version(2026, 1, 52), machine)!;
             Check(current.Contains("sounds/sounds.json") && !current.Contains("BUILD.txt") && !current.Contains("text-engine/ggml-rpc.dll"), machine);
         }
-        Check(PreviousFiles.For(new Version(2026, 1, 54), "arm64") == null, "future");
+        Check(PreviousFiles.For(new Version(9999, 1, 1), "arm64") == null, "future");
         string programs = Directory.CreateDirectory(Path.Combine(scratch, "Programs")).FullName;
         string app = Directory.CreateDirectory(Path.Combine(programs, "pFlow")).FullName;
         string exe = Path.Combine(app, "pFlow.exe"), record = Path.Combine(app, "previous-install.txt");
-        string[] files = ["pFlow.exe", "pFlow.dll", "engine/pflow-whisper.exe"];
+        string[] files = ["pFlow.exe", "pFlow.dll", "engine/pflow-whisper.exe", "a"];
         string Make(string? name = null)
         {
             string folder = Path.Combine(programs, name ?? "pFlow.previous-" + Guid.NewGuid().ToString("N"));
@@ -65,6 +65,59 @@ static class PreviousChecks
             Check(Backups().Length == 2, "creation tie");
         }
         File.WriteAllText(record, Path.GetFileName(keep));
+        var incomplete = Make();
+        File.Delete(Path.Combine(incomplete, files[1]));
+        Sweep();
+        Check(Directory.Exists(incomplete), "missing file preserves previous copy");
+
+        var shared = Make();
+        using (File.Open(Path.Combine(shared, files[1]), FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+            Sweep();
+            Check(Directory.Exists(shared), "even a shared reader prevents removal");
+        }
+        File.SetAttributes(Path.Combine(shared, files[1]), FileAttributes.ReadOnly);
+        Sweep();
+        Check(!Directory.Exists(shared) && !Directory.EnumerateDirectories(programs, "pFlow.removing-*").Any(),
+            "verified read-only file removed");
+
+        var alias = Path.Combine(scratch, "alias");
+        Link(alias, programs);
+        var guarded = Make();
+        try {
+            PreviousInstalls.Sweep(alias, Path.Combine(alias, "pFlow", "pFlow.exe"), Inventory,
+                (_, _) => false, () => false, _ => { });
+        } catch (IOException) { }
+        Directory.Delete(alias);
+        Check(Directory.Exists(guarded), "linked Programs parent");
+
+        string? removing = null;
+        void Interrupt(Func<bool> pause) => PreviousInstalls.Sweep(programs, exe, Inventory,
+            (path, _) => { if (UninstallEntry.IsRemoving(Path.GetFileName(path))) removing = path; return false; },
+            () => removing != null && pause(), _ => { });
+        Interrupt(() => !File.Exists(Path.Combine(removing!, "a")));
+        Check(removing != null && File.Exists(Path.Combine(removing, "pFlow.exe")) &&
+            !File.Exists(Path.Combine(removing, "a")), "pause between entries with executable last");
+        Sweep();
+        Check(!Directory.Exists(removing), "resume after pause");
+
+        var outside = Directory.CreateDirectory(Path.Combine(scratch, "outside")).FullName;
+        var targetFile = Path.Combine(outside, "pflow-whisper.exe");
+        File.WriteAllText(targetFile, "untouched");
+        Make();
+        removing = null;
+        bool swapped = false;
+        Interrupt(() => {
+            if (!swapped) {
+                var dir = Path.Combine(removing!, "engine");
+                Directory.Delete(dir, true);
+                Link(dir, outside);
+                swapped = true;
+            }
+            return false;
+        });
+        Check(swapped && File.Exists(targetFile), "junction planted after inspection");
+        Directory.Delete(Path.Combine(removing!, "engine"));
+        Sweep();
         var changed = Make();
         PreviousInstalls.Sweep(programs, exe, Inventory, (folder, _) => {
             if (folder == changed) File.AppendAllText(Path.Combine(folder, "pFlow.dll"), "changed");

@@ -2,9 +2,8 @@ using System.Reflection.PortableExecutable;
 
 namespace PFlow.Windows;
 
-// PreviousFiles.txt is the union of the three official Setup path lists (payload plus
-// installed models), grouped by architecture. Deltas verified against 0.1.42–47.
-// Deliberately closed: a new package layout must be reviewed before adding it here.
+// Only a layout verified at packaging may authorize a deletion.
+// Each new version stores its differences from the fixed legacy layout.
 internal static class PreviousFiles
 {
     internal static HashSet<string>? For(string exe, bool removing)
@@ -17,7 +16,7 @@ internal static class PreviousFiles
         if (paths == null || removing) return paths;
         // Two .48 test layouts shipped, before and after sound selection.
         string root = Path.GetDirectoryName(exe)!;
-        if (info.FileBuildPart == 48 && !Directory.Exists(Path.Combine(root, "sounds")))
+        if (info.FileMajorPart == 2026 && info.FileMinorPart == 1 && info.FileBuildPart == 48 && !Directory.Exists(Path.Combine(root, "sounds")))
             paths.RemoveWhere(p => p.StartsWith("sounds/", StringComparison.Ordinal));
         if (!File.Exists(Path.Combine(root, "previous-install.txt"))) paths.Remove("previous-install.txt");
         if (!File.Exists(Path.Combine(root, "package-hashes.json"))) {
@@ -30,12 +29,27 @@ internal static class PreviousFiles
     internal static HashSet<string>? For(Version version, string machine)
     {
         string? arch = machine switch { "arm64" => "arm64", "amd64" => "x64", "i386" => "x86", _ => null };
-        if (arch == null || version is not ({ Major: 0, Minor: 1, Build: >= 42 and <= 46 }
+        if (arch == null) return null;
+        var basis = new Version(2026, 1, 53);
+        if (version > basis) {
+            using var changes = Open();
+            while (changes.ReadLine() is string marker) {
+                if (marker != "@" + version) continue;
+                var result = For(basis, machine)!;
+                while (changes.ReadLine() is string line && !line.StartsWith('@')) {
+                    if (line.StartsWith(arch + "+", StringComparison.Ordinal)) result.Add(line[(arch.Length + 1)..]);
+                    if (line.StartsWith(arch + "-", StringComparison.Ordinal)) result.Remove(line[(arch.Length + 1)..]);
+                }
+                return result;
+            }
+            return null;
+        }
+        if (version is not ({ Major: 0, Minor: 1, Build: >= 42 and <= 46 }
             or { Major: 2026, Minor: 1, Build: >= 47 and <= 53 })) return null;
-        using var reader = new StreamReader(typeof(PreviousFiles).Assembly.GetManifestResourceStream("PreviousFiles.txt")!);
+        using var reader = Open();
         var paths = new HashSet<string>(StringComparer.Ordinal);
         bool include = false;
-        while (reader.ReadLine() is string line) {
+        while (reader.ReadLine() is string line && !line.StartsWith('@')) {
             if (line.StartsWith('[')) {
                 include = line == "[0.1.42-arm64-x64]" ? version.Build == 42 && arch != "x86" : line[1..^1].Split(',').Contains(arch);
             } else if (include && (version.Build >= 48 || !line.StartsWith("sounds/", StringComparison.Ordinal))) paths.Add(line);
@@ -47,4 +61,6 @@ internal static class PreviousFiles
         paths.Add("package-hashes.json");
         return paths;
     }
+
+    static StreamReader Open() => new(typeof(PreviousFiles).Assembly.GetManifestResourceStream("PreviousFiles.txt")!);
 }

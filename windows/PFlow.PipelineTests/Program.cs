@@ -2,6 +2,10 @@ global using System.Diagnostics;
 global using PFlow.Core;
 using PFlow.Windows;
 
+if (args is ["--inventory", var stage, var version, ..]) {
+    PackageInventory.Check(stage, Version.Parse(version), args.ElementAtOrDefault(3));
+    return;
+}
 await TakePowerChecks.Run();
 await PFlow.Windows.Program.CheckQuit();
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());

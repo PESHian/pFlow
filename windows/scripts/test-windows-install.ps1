@@ -41,6 +41,10 @@ if ($Setup) {
         # value, Uninstall key and desktop shortcut are saved first and put back, since the registry is not redirected.
         $programs=Join-Path $env:LOCALAPPDATA 'Programs'
         foreach($d in 'pFlowNotes','pFlow backup','decoy-target','pFlow.previous-fictional'){New-Item -ItemType Directory -Force "$programs\$d" | Out-Null; 'keep' | Set-Content "$programs\$d\keep.txt"}
+        $previous='pFlow.previous-'+[Guid]::NewGuid().ToString('N')
+        $link='pFlow.previous-'+[Guid]::NewGuid().ToString('N')
+        New-Item -ItemType Directory -Path "$programs\$previous" | Out-Null
+        New-Item -ItemType Junction -Path "$programs\$link" -Target "$programs\decoy-target" | Out-Null
         New-Item -ItemType Junction -Path "$programs\pFlow.previous-link" -Target "$programs\decoy-target" | Out-Null
         $dataDir=Join-Path $env:LOCALAPPDATA 'pFlow';New-Item -ItemType Directory -Force $dataDir | Out-Null;'{"fictional":true}' | Set-Content "$dataDir\settings.json"
         $runKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run';$savedRun=(Get-ItemProperty $runKey -ErrorAction SilentlyContinue).'pFlow by Pesh'
@@ -68,8 +72,9 @@ if ($Setup) {
             Check ($u.HasExited -and $u.ExitCode -eq 0) 'quiet uninstall finished without error'
             for($k=0;$k -lt 40 -and (Test-Path $installed);$k++){Start-Sleep 1}
             Check (!(Test-Path $installed)) 'uninstall removed the app folder'
-            Check (!(Test-Path "$programs\pFlow.previous-fictional")) 'uninstall removed a previous pFlow folder'
-            Check (!(Test-Path "$programs\pFlow.previous-link") -and (Test-Path "$programs\decoy-target\keep.txt")) 'uninstall removed only the pFlow junction, not the folder it pointed at'
+            Check ((Test-Path "$programs\pFlow.previous-fictional\keep.txt") -and (Test-Path "$programs\pFlow.previous-link")) 'uninstall ignored look-alike names'
+            Check (!(Test-Path "$programs\$previous")) 'uninstall removed a previous pFlow folder'
+            Check (!(Test-Path "$programs\$link") -and (Test-Path "$programs\decoy-target\keep.txt")) 'uninstall removed only the pFlow junction, not the folder it pointed at'
             Check ((Test-Path "$programs\pFlowNotes\keep.txt") -and (Test-Path "$programs\pFlow backup\keep.txt")) 'uninstall left sibling folders with similar names alone'
             Check (!(Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk")) 'uninstall removed the Start menu shortcut'
             Check (!(Test-Path $uninstKey)) 'uninstall removed the Installed apps row'

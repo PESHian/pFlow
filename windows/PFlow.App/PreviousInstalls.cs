@@ -79,7 +79,12 @@ internal static class PreviousInstalls
                     string entry = Path.Combine(path, name);
                     for (var p = entry; p != null; p = Path.GetDirectoryName(p)) Ordinary(p);
                     if (final[name].Size < 0) Directory.Delete(entry);
-                    else File.Delete(entry);
+                    else {
+                        var attributes = File.GetAttributes(entry);
+                        if ((attributes & FileAttributes.ReadOnly) != 0)
+                            File.SetAttributes(entry, attributes & ~FileAttributes.ReadOnly);
+                        File.Delete(entry);
+                    }
                 }
                 Directory.Delete(path);
                 log($"removed {dir.Name} entries={final.Count} bytes={final.Values.Sum(v => Math.Max(0, v.Size))}");

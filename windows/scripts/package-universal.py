@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import subprocess
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -13,6 +14,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('artifacts', type=Path)
 parser.add_argument('output', type=Path)
 parser.add_argument('--setup-stub', type=Path, help='published PFlow.Setup (win-x86, single file); makes pFlow-Setup-<version>-testing.exe')
+parser.add_argument('--add-inventory', action='store_true', help='append a new rollback layout, then rebuild all payloads')
 args = parser.parse_args()
 scripts = Path(__file__).resolve().parent
 version = ET.parse(scripts.parent / 'PFlow.App/PFlow.App.csproj').findtext('.//Version')
@@ -222,6 +224,17 @@ for arch in machines:
     for cue in cues:
         assert (folder / cue).read_bytes() == (sounds / cue).read_bytes(), cue
         allowed_audio.add(folder / cue)
+
+inventory = scripts.parent / 'PFlow.App/PreviousFiles.txt'
+command = ['dotnet', 'run', '--project', str(scripts.parent / 'PFlow.PipelineTests'), '-c', 'Release',
+           '--', '--inventory', str(stage.resolve()), version]
+if args.add_inventory:
+    subprocess.run(command + [str(inventory)], check=True)
+    raise SystemExit('Inventory added. Rebuild all payloads and package in a fresh output folder.')
+subprocess.run(command, check=True)
+for arch in machines:
+    if inventory.read_bytes() not in (stage / 'payloads' / ('win-' + arch) / 'pFlow.dll').read_bytes():
+        raise SystemExit(f'{arch} was built with a stale rollback inventory')
 
 entries = []
 for path in sorted(stage.rglob('*')):
