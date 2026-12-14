@@ -1,6 +1,8 @@
 # Run the actual preflight and final write with private paths and a stand-in for HKCU.
 $ErrorActionPreference='Stop'
 $source=Get-Content -Raw "$PSScriptRoot/install-windows.ps1"
+$setup=Get-Content -Raw "$PSScriptRoot/../PFlow.Setup/Program.cs"
+if($source -cnotmatch '(?m)^\$loginFailure="([^"]+)"' -or !$setup.Contains('const string LoginFailure = "'+$Matches[1]+'";')){throw 'Setup and ZIP login warnings differ'}
 $start=$source.IndexOf('function Test-PFlowLogin')
 $end=$source.IndexOf('$staging =')
 $finish=$source.IndexOf('if ($loginNote)')
@@ -10,6 +12,12 @@ $body=$source.Substring($start,$end-$start)+$source.Substring($finish,$source.La
 $body=$body.Replace("[Environment]::GetFolderPath('LocalApplicationData')",'$canonical').Replace("[Environment]::GetFolderPath('Desktop')",'$desktop')
 $body=$body.Replace('HKCU:', '$hive')
 if($body -match 'Registry|HKCU:'){throw 'Unexpected registry access'}
+if($source.Substring($start,$end-$start).Contains('Write-Output $loginFailure')){throw 'Login success sentence before install'}
+function Remove-LoginNote($LiteralPath) {
+    if($case -eq 'locked note'){throw 'access denied'}
+    Remove-Item -LiteralPath $LiteralPath -ErrorAction Stop
+}
+$body=$body.Replace('Remove-Item -LiteralPath $loginNote','Remove-LoginNote -LiteralPath $loginNote')
 $install=[scriptblock]::Create($body)
 function Get-ItemProperty($LiteralPath) {
     if(!(Test-Path -LiteralPath $LiteralPath)){throw 'missing key on read'}
@@ -26,7 +34,7 @@ function New-ItemProperty($LiteralPath,$Name,$Value,$PropertyType) {
 $root=Join-Path ([IO.Path]::GetTempPath()) ('pflow login '+[guid]::NewGuid())
 $local=$env:LOCALAPPDATA;$roaming=$env:APPDATA
 try {
-  foreach($case in 'fresh','no run key','update','redirected','installed','old profile','kept on','kept approved','kept disabled','kept off','installed with marker','registration','shortcut','desktop','rollback','previous','staging','on','other command','disabled','denied','write denied'){
+  foreach($case in 'fresh','no run key','linked data','locked note','update','redirected','installed','old profile','kept on','kept approved','kept disabled','kept off','installed with marker','registration','shortcut','desktop','rollback','previous','staging','on','other command','disabled','denied','write denied'){
     $env:LOCALAPPDATA=$canonical=Join-Path $root $case
     $env:APPDATA=$desktop=$canonical
     $hive=Join-Path $canonical 'hive'
@@ -39,6 +47,12 @@ try {
     New-Item -Type Directory -Path $cv -Force|Out-Null
     if($case -ne 'no run key'){New-Item -Type Directory -Path $run -Force|Out-Null}
     switch($case){
+      'linked data' {
+        New-Item -Type File "$canonical\other\login-on" -Force|Out-Null
+        $linkType=if($env:OS -eq 'Windows_NT'){'Junction'}else{'SymbolicLink'}
+        New-Item -Type $linkType -Path "$canonical\pFlow" -Target "$canonical\other"|Out-Null
+      }
+      'locked note' {New-Item -Type File "$canonical\pFlow\login-on" -Force|Out-Null}
       'update' {$SharedModelDirectory=$null}
       'redirected' {$canonical='other'}
       'installed' {New-Item -Type Directory $destination -Force|Out-Null}
@@ -62,9 +76,10 @@ try {
       'disabled' {$approved=[byte[]](3,0,0,0);New-Item -Type Directory "$cv\Explorer\StartupApproved\Run" -Force|Out-Null}
     }
     $result=& $install
+    if($case -eq 'linked data' -and !(Test-Path "$canonical\other\login-on")){throw 'Linked note deleted'}
     $expected=if($case -in 'fresh','no run key','kept on','kept approved'){"$run|pFlow by Pesh|`"$destination\pFlow.exe`"|String"}else{''}
     if(($writes -join ',').Replace('\','/') -cne $expected.Replace('\','/')){throw "FAIL: login $case"}
-    if(($case -in 'denied','write denied') -ne ($result -contains "pFlow is installed. It could not set itself to open when you log in. You can turn that on in pFlow's Settings.")){throw "FAIL: login warning $case"}
+    if(($case -in 'denied','write denied','locked note') -ne ($result -contains "pFlow is installed. It could not set itself to open when you log in. You can turn that on in pFlow's Settings.")){throw "FAIL: login warning $case"}
     if($case -eq 'kept on'){
         # Switch Off, then install and uninstall a pre-marker copy with data kept.
         $writes.Clear()

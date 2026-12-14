@@ -37,8 +37,8 @@ function Test-PFlowLogin([ref]$note) {
 $cv="HKCU:\Software\Microsoft\Windows\CurrentVersion"
 $runKey="$cv\Run"
 $loginFailure="pFlow is installed. It could not set itself to open when you log in. You can turn that on in pFlow's Settings."
-$loginNote=$null
-try { $enableLogin=Test-PFlowLogin ([ref]$loginNote) } catch { $enableLogin=$false; Write-Output $loginFailure }
+$loginNote=$null; $loginFailed=$false
+try { $enableLogin=Test-PFlowLogin ([ref]$loginNote) } catch { $enableLogin=$false; $loginFailed=$true }
 $staging = "$destination.new-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force (Split-Path $destination -Parent) | Out-Null
 New-Item -ItemType Directory -Path $staging | Out-Null
@@ -107,12 +107,13 @@ public static class PFlowShellIconRefresh { [DllImport("shell32.dll")] public st
 [PFlowShellIconRefresh]::SHChangeNotify(0x08000000,0,[IntPtr]::Zero,[IntPtr]::Zero)
 if ($loginNote) {
     try { Remove-Item -LiteralPath $loginNote -ErrorAction Stop }
-    catch { $enableLogin=$false; Write-Output $loginFailure }
+    catch { $enableLogin=$false; $loginFailed=$true }
 }
 if ($enableLogin) {
     try {
         if (!(Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -ItemType Directory | Out-Null }
         New-ItemProperty -LiteralPath $runKey -Name 'pFlow by Pesh' -PropertyType String -Value ('"' + $destination + '\pFlow.exe"') | Out-Null
-    } catch { Write-Output $loginFailure }
+    } catch { $loginFailed=$true }
 }
+if ($loginFailed) { Write-Output $loginFailure }
 } finally { $swap.ReleaseMutex(); $swap.Dispose() }

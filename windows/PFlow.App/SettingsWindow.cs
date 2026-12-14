@@ -373,7 +373,7 @@ internal sealed partial class SettingsWindow : Window
             try {
                 using var run = user.OpenSubKey(runKey);
                 bool on = run?.GetValue(name) != null;
-                bool disabled = new[] { "Run", "Run32" }.Any(folder => {
+                bool disabled = on && new[] { "Run", "Run32" }.Any(folder => {
                     using var approval = user.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\" + folder);
                     return LoginChoice.Disabled(approval?.GetValue(name));
                 });

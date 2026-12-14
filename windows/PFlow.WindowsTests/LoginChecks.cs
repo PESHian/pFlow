@@ -40,6 +40,15 @@ internal static partial class Program
             var disabled = new CheckBox();
             SettingsWindow.BindLogin(disabled, hive, text => note = text);
             Check("Windows Off wins over Run", disabled.IsChecked == false && !disabled.IsEnabled && note == "Windows has turned this off. You can turn it on in Startup apps.");
+            using var runKey = hive.OpenSubKey(current + "Run", writable: true)!;
+            runKey.DeleteValue(name);
+            var absent = new CheckBox();
+            note = null;
+            SettingsWindow.BindLogin(absent, hive, text => note = text);
+            Check("orphaned Windows Off leaves login usable", absent.IsEnabled && absent.IsChecked == false && note == null);
+            absent.IsChecked = true;
+            Check("restoring Run makes Windows Off actionable", Entry() == $"\"{Environment.ProcessPath}\"" &&
+                !absent.IsEnabled && absent.IsChecked == false && note == "Windows has turned this off. You can turn it on in Startup apps.");
         } finally { window.Close(); Registry.CurrentUser.DeleteSubKeyTree(path, false); }
     }
 }
