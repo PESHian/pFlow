@@ -1,3 +1,4 @@
+using System.Text.Json;
 using PFlow.Windows;
 
 static class RecoveryChecks
@@ -13,6 +14,108 @@ static class RecoveryChecks
             OnWait?.Invoke();
             return new Timer(_ => { });
         }
+    }
+
+    sealed record Table(string Rule, Case[] Cases);
+    sealed record Case(string Name, Reply[] Listeners, bool Card, bool Cancelled = false,
+        bool CaptureIncomplete = false, bool Quit = false);
+    sealed record Reply(string Listener, string Result, string[]? Pieces = null);
+
+    static Case[] SharedCases()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent) {
+            string path = Path.Combine(dir.FullName, "shared", "failed-recordings.json");
+            if (!File.Exists(path)) continue;
+            var table = JsonSerializer.Deserialize<Table>(File.ReadAllText(path), new JsonSerializerOptions {
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
+                UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+            });
+            if (table?.Cases is not { Length: > 0 } cases || cases.DistinctBy(c => c.Name).Count() != cases.Length)
+                throw new InvalidDataException("Missing or duplicate recovery cases");
+            return cases;
+        }
+        throw new FileNotFoundException("shared/failed-recordings.json");
+    }
+
+    static async Task<bool> RunCase(Case test, StateStore store, string root)
+    {
+        void Require(bool ok) { if (!ok) throw new InvalidDataException("Unsupported or unconsumed reply in " + test.Name); }
+        var worker = new Whisper();
+        var finals = worker.Finals;
+        var cards = new FailedRecordings(store, (_, _) => throw new Exception());
+        using var cancel = new CancellationTokenSource();
+        var replies = new Queue<Reply>(test.Listeners);
+        Require(!test.CaptureIncomplete || replies.Count == 0);
+        foreach (var r in replies) {
+            Require(r.Listener is "whisper" or "parakeet" or "whisperGpu");
+            Require(r.Result is "words" or "empty" or "error" or "timedOut");
+            if (r.Listener == "whisperGpu") Require(r.Result == "empty");
+            if (r.Pieces != null) Require(r.Listener == "parakeet" && r.Pieces.Length == 2 &&
+                r.Pieces.All(p => p is "words" or "emptyWithoutSpeech" or "error"));
+        }
+        static string Answer(string result) => result switch {
+            "words" => "Useful words", "empty" or "emptyWithoutSpeech" => "",
+            "timedOut" => throw new OperationCanceledException(), _ => throw new IOException()
+        };
+
+        string? pieceResult = null;
+        int pieceCalls = 0;
+        async Task<string?> Primary()
+        {
+            var r = replies.Dequeue();
+            int calls = 0;
+            async Task<string?> Request(string result) {
+                calls++;
+                var reply = await finals.ParakeetRequest(() => Task.FromResult((Answer(result), 0d)));
+                return reply.Text;
+            }
+            if (r.Pieces == null) return await finals.Parakeet(null, 32000, () => Request(r.Result), _ => {}, cancel.Token);
+            // A quiet 32 s file produces one cut and a tail. A failed piece fails its worker retry too.
+            var pieces = new ParakeetPieces((samples, _, _) => Request(r.Pieces[samples.Length > 10 * 16000 ? 0 : 1]), cancel.Token);
+            pieces.Append(new short[32 * 16000]);
+            var text = await finals.Parakeet(pieces, 32 * 16000, () => throw new Exception(), _ => {}, cancel.Token);
+            pieceResult = text switch { null => "error", "" => "empty", _ => "words" };
+            pieceCalls = calls;
+            return text;
+        }
+        async Task<string> Backup() {
+            if (replies.TryPeek(out var gpu) && gpu.Listener == "whisperGpu") {
+                replies.Dequeue();
+                finals.GpuEmpty();
+            }
+            while (replies.TryPeek(out var r) && r.Listener == "whisper") {
+                replies.Dequeue();
+                try {
+                    var answer = await finals.Whisper<int>(() => Task.FromResult((Answer(r.Result), 0)));
+                    return answer.Text;
+                } catch (IOException) when (r.Result == "error" && replies.Count > 0) { /* Lost-worker retry. */ }
+            }
+            throw new IOException("No worker available");
+        }
+        worker.Final = async token => {
+            try {
+                return await SpeechListeners.Finish(replies.TryPeek(out var r) && r.Listener == "parakeet",
+                    true, Primary, Backup, _ => {}, token);
+            } finally {
+                if (test.Cancelled) cancel.Cancel();
+                if (test.Quit) cards.End();
+            }
+        };
+        var pipeline = new DictationPipeline(store, worker, new LocalTextModel());
+        bool words = false;
+        try {
+            var result = await pipeline.Prepare("audio.wav", 32, root, (_,_) => {}, cancel.Token);
+            words = result.Text.Contains("Useful words");
+        } catch (OperationCanceledException) when (test.Cancelled) { }
+        catch (RecognitionFailure error) {
+            Require(!test.Cancelled);
+            if (error.Retryable) cards.Keep(FailedTake.Capture(store, new InsertionTarget(""), SpeechListeners.Base), cancel.Token);
+        }
+        Require(replies.Count == 0 && words == test.Listeners.Any(r => r.Result == "words"));
+        if (test.Listeners.FirstOrDefault() is { Pieces: not null } first)
+            Require(pieceResult == first.Result && pieceCalls == (first.Result == "error" ? 3 : 2));
+        return cards.Card != null;
     }
 
     internal static async Task Run(string root)
@@ -31,53 +134,14 @@ static class RecoveryChecks
         void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL recovery " + name); checks++; }
 
         Check(engine.Calls == 0, "no request after cancel");
-        foreach (string mode in new[] { "tap", "breath", "quiet", "empty then error", "no request", "crash", "timeout",
-            "cancel late", "live", "both error", "only primary error", "GPU empty", "piece then error", "piece then words", "all pieces empty" }) {
-            using var cancel = new CancellationTokenSource();
-            var worker = new Whisper();
-            async Task<string> Backup() {
-                if (mode == "only primary error") throw new IOException();
-                if (mode == "GPU empty") worker.Finals.GpuEmpty();
-                var reply = await worker.Finals.Whisper<int>(() => {
-                    if (mode == "cancel late") cancel.Cancel();
-                    if (mode == "timeout") throw new OperationCanceledException();
-                    if (mode is "tap" or "breath" or "quiet") return Task.FromResult((mode == "breath" ? " " : "", 0));
-                    throw new IOException();
-                });
-                return reply.Text;
-            }
-            int requests = 0;
-            async Task<string?> Request() {
-                var reply = await worker.Finals.ParakeetRequest(() => {
-                    requests++;
-                    if (mode is "both error" or "only primary error" || (mode == "piece then error" && requests > 1)) throw new IOException();
-                    return Task.FromResult((mode == "piece then words" && requests > 1 ? "Useful words" : "", 0d));
-                });
-                return reply.Text;
-            }
-            var pieces = new ParakeetPieces((_, _, _) => Request(), cancel.Token);
-            const int samples = 32 * 16000;
-            if (mode.StartsWith("piece") || mode == "all pieces empty") pieces.Append(new short[samples]);
-            worker.Final = token => mode == "no request" ? throw new IOException() : SpeechListeners.Finish(
-                mode is "empty then error" or "both error" or "only primary error" || pieces.Cuts > 0, true,
-                () => worker.Finals.Parakeet(pieces, samples, Request, _ => {}, token), Backup, _ => {}, token);
-            var test = new DictationPipeline(store, worker, new LocalTextModel());
-            try {
-                if (mode == "piece then words") {
-                    var good = await test.Prepare("audio.wav", 32, root, (_,_)=>{}, cancel.Token);
-                    Check(good.Text.Contains("Useful words") && requests == 2, "empty scrap never loses words");
-                    continue;
-                }
-                var live = await test.Run("audio.wav", 2, new InsertionTarget(""), root, IntPtr.Zero, (_,_)=>{},cancel.Token,
-                    mode == "live" ? "Partial words" : null);
-                Check(mode == "live" && live.Prompt?.Text == "Partial words", "preserve live words");
-            } catch (RecognitionFailure error) {
-                var cards = new FailedRecordings(store, (_,_) => throw new Exception());
-                if (error.Retryable) cards.Keep(FailedTake.Capture(store, new InsertionTarget(""), SpeechListeners.Base), cancel.Token);
-                Check((cards.Card != null) == (mode is "timeout" or "crash" or "both error" or "only primary error" or "piece then error") && mode != "cancel late", mode);
-                if (mode == "piece then error") Check(requests == 3, "empty then two worker failures");
-            } catch (OperationCanceledException) { Check(mode == "cancel late", "late cancellation"); }
-        }
+        var cases = SharedCases();
+        foreach (var test in cases) Check(await RunCase(test, store, root) == test.Card, test.Name);
+        Console.WriteLine($"shared failed-recording cases: {cases.Length} PASS");
+
+        engine.Final = async _ => (await engine.Finals.Whisper<int>(() => throw new IOException())).Text;
+        var live = await pipeline.Run("audio.wav", 2, new InsertionTarget(""), root, IntPtr.Zero,
+            (_,_) => {}, default, "Partial words");
+        Check(live.Prompt?.Text == "Partial words", "preserve live words");
         store.Preferences.Cleanup = false;
         store.Preferences.CopyDictationToClipboard = true;
         store.Preferences.Language = "en";

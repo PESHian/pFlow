@@ -1,0 +1,29 @@
+{
+  "rule": "The card opens only for a complete recording if you have neither cancelled nor quit and at least one listener tried and all failed to finish the whole recording (even an empty answer counts as finishing).",
+  "cases": [
+    {"name": "Whisper words", "listeners": [{"listener": "whisper", "result": "words"}], "card": false},
+    {"name": "tap", "listeners": [{"listener": "whisper", "result": "empty"}], "card": false},
+    {"name": "breath", "listeners": [{"listener": "whisper", "result": "empty"}], "card": false},
+    {"name": "quiet take", "listeners": [{"listener": "whisper", "result": "empty"}], "card": false},
+    {"name": "Whisper error", "listeners": [{"listener": "whisper", "result": "error"}], "card": true},
+    {"name": "lost worker retry answers", "listeners": [{"listener": "whisper", "result": "error"}, {"listener": "whisper", "result": "words"}], "card": false},
+    {"name": "lost worker retry empty", "listeners": [{"listener": "whisper", "result": "error"}, {"listener": "whisper", "result": "empty"}], "card": false},
+    {"name": "GPU empty then CPU error", "listeners": [{"listener": "whisperGpu", "result": "empty"}, {"listener": "whisper", "result": "error"}], "card": false},
+    {"name": "all pieces empty then Whisper error", "listeners": [{"listener": "parakeet", "result": "empty", "pieces": ["emptyWithoutSpeech", "emptyWithoutSpeech"]}, {"listener": "whisper", "result": "error"}], "card": false},
+    {"name": "empty piece then failed piece then Whisper error", "listeners": [{"listener": "parakeet", "result": "error", "pieces": ["emptyWithoutSpeech", "error"]}, {"listener": "whisper", "result": "error"}], "card": true},
+    {"name": "empty piece then failed piece then Whisper empty", "listeners": [{"listener": "parakeet", "result": "error", "pieces": ["emptyWithoutSpeech", "error"]}, {"listener": "whisper", "result": "empty"}], "card": false},
+    {"name": "empty piece then words", "listeners": [{"listener": "parakeet", "result": "words", "pieces": ["emptyWithoutSpeech", "words"]}], "card": false},
+    {"name": "words then quiet tail", "listeners": [{"listener": "parakeet", "result": "words", "pieces": ["words", "emptyWithoutSpeech"]}], "card": false},
+    {"name": "words then failed tail then Whisper error", "listeners": [{"listener": "parakeet", "result": "error", "pieces": ["words", "error"]}, {"listener": "whisper", "result": "error"}], "card": true},
+    {"name": "Parakeet error then Whisper words", "listeners": [{"listener": "parakeet", "result": "error"}, {"listener": "whisper", "result": "words"}], "card": false},
+    {"name": "Parakeet error then Whisper error", "listeners": [{"listener": "parakeet", "result": "error"}, {"listener": "whisper", "result": "error"}], "card": true},
+    {"name": "Parakeet empty then Whisper error", "listeners": [{"listener": "parakeet", "result": "empty"}, {"listener": "whisper", "result": "error"}], "card": false},
+    {"name": "Parakeet error alone", "listeners": [{"listener": "parakeet", "result": "error"}], "card": true},
+    {"name": "listener timed out", "listeners": [{"listener": "whisper", "result": "timedOut"}], "card": true},
+    {"name": "cancelled while waiting", "listeners": [{"listener": "whisper", "result": "timedOut"}], "cancelled": true, "card": false},
+    {"name": "cancelled as worker failed", "listeners": [{"listener": "whisper", "result": "error"}], "cancelled": true, "card": false},
+    {"name": "capture incomplete", "listeners": [], "captureIncomplete": true, "card": false},
+    {"name": "no listener started", "listeners": [], "card": false},
+    {"name": "quit as worker failed", "listeners": [{"listener": "whisper", "result": "error"}], "quit": true, "card": false}
+  ]
+}
