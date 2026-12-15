@@ -110,44 +110,13 @@ static class ListenerChecks
                 await again.Download(pack,null,default,new Host(bytes,"resume"));
                 Require(await again.Valid(pack,again.Folder(pack),default), "resume after restart");
             }
-            if (Environment.GetEnvironmentVariable("PFLOW_TEST_MODELS") is { } assets) {
-                string scratch = Path.Combine(root, "full");
-                var actual = new ListenerStore(scratch, assets);
-                var setup = Path.Combine(root, "base");
-                Directory.CreateDirectory(setup);
-                Require(await actual.PrepareInstall(setup, false) == 1, "missing Base allowed");
-                var included = Path.Combine(setup,LiveSpeechModel.FileName);
-                File.Copy(Path.Combine(assets,LiveSpeechModel.FileName),included);
-                using (var bad = File.OpenWrite(included)) bad.WriteByte(0);
-                Require(await actual.PrepareInstall(setup, false) == 1, "same-size damaged Base allowed");
-                File.Copy(Path.Combine(assets,LiveSpeechModel.FileName),included,true);
-                Directory.CreateDirectory(scratch);
-                File.WriteAllText(Path.Combine(scratch,"Listeners"),"blocked");
-                Require(await actual.PrepareInstall(setup, false) == 2, "lost old listeners on write failure");
-                File.Delete(Path.Combine(scratch,"Listeners"));
-                string unreadable = Path.Combine(scratch, SpeechModels.Small.FileName);
-                using (File.Open(unreadable, FileMode.Create, FileAccess.Write, FileShare.None))
-                    Require(await actual.PrepareInstall(setup, false) == 2 && !actual.Present(ListenerPack.Small), "unreadable old listener must block swap");
-                File.Delete(unreadable);
-                string writer = Path.Combine(Directory.CreateDirectory(Path.Combine(scratch,"Listeners")).FullName, ".writer");
-                using (File.Open(writer, FileMode.Create, FileAccess.Write, FileShare.None))
-                    Require(await actual.PrepareInstall(setup, false) == 2 && !actual.Present(ListenerPack.Small), "installer bypassed store writer");
-                Require(await actual.PrepareInstall(setup, false) == 0 && actual.Present(ListenerPack.Small) && actual.Present(ListenerPack.Parakeet), "upgrade keeps both listeners");
-                File.Delete(included);
-                File.Copy(Path.Combine(assets,SpeechModels.Small.FileName),Path.Combine(setup,SpeechModels.Small.FileName));
-                Require(await actual.PrepareInstall(setup, false) == 1 && await actual.PrepareInstall(setup, true) == 0, "only updates allow Small alone");
-                foreach (var pack in new[] { ListenerPack.Base, ListenerPack.Small, ListenerPack.Parakeet }) {
-                    var path = await actual.Import(pack, default);
-                    Require(path == actual.Folder(pack) && await actual.Valid(pack,path,default), "packaged files " + pack.Name);
-                    var offline = new ListenerStore(scratch, Path.Combine(root,"no-package"));
-                    if (pack != ListenerPack.Base) Require(await offline.Import(pack, default) == path, "offline " + pack.Name);
-                }
-                try { actual.DeletePartial(ListenerPack.Base); throw new Exception("deleted Base"); } catch (InvalidOperationException) { }
-                ListenerStore.RemoveForUninstall(scratch);
-                Require(!Directory.Exists(Path.Combine(scratch,"Listeners")) && actual.Present(ListenerPack.Base), "remove keeps included Base");
-                Console.WriteLine("Real Base, Small, Parakeet migration, offline reuse and uninstall PASS");
-            }
-            else Console.WriteLine("Skipped 14 real-listener checks (PFLOW_TEST_MODELS is not set).");
+            var assets = Environment.GetEnvironmentVariable("PFLOW_TEST_MODELS");
+            var checks = RealChecks(root, assets ?? "").ToArray();
+            using var report = new StringWriter();
+            await RunModels(checks, false, report);
+            Require(checks.Length > 0 && report.ToString().TrimEnd() ==
+                $"Skipped {checks.Length} real-listener checks (PFLOW_TEST_MODELS is not set).", "skipped check count");
+            await RunModels(checks, assets != null, Console.Out);
             string data = Path.Combine(root, "data"), models = Path.Combine(root, "models");
             Directory.CreateDirectory(data); Directory.CreateDirectory(models);
             var migration = new ListenerStore(data, models);
@@ -178,5 +147,76 @@ static class ListenerChecks
             }
             Console.WriteLine("Listener resume, restart, bad range, delete, corrupt, import, language PASS");
         } finally { if (Directory.Exists(root)) Directory.Delete(root,true); }
+    }
+
+    static async Task RunModels(Func<Task>[] checks, bool available, TextWriter output)
+    {
+        if (!available) {
+            output.WriteLine($"Skipped {checks.Length} real-listener checks (PFLOW_TEST_MODELS is not set).");
+            return;
+        }
+        foreach (var check in checks) await check();
+        output.WriteLine($"Real Base, Small, Parakeet migration, offline reuse and uninstall PASS ({checks.Length})");
+    }
+
+    // Enumerating this list counts the checks without reading any model files.
+    static IEnumerable<Func<Task>> RealChecks(string root, string assets)
+    {
+        string scratch = Path.Combine(root, "full"), setup = Path.Combine(root, "base");
+        var actual = new ListenerStore(scratch, assets);
+        string included = Path.Combine(setup, LiveSpeechModel.FileName);
+        yield return async () => {
+            Directory.CreateDirectory(setup);
+            Require(await actual.PrepareInstall(setup, false) == 1, "missing Base allowed");
+        };
+        yield return async () => {
+            File.Copy(Path.Combine(assets, LiveSpeechModel.FileName), included);
+            using (var bad = File.OpenWrite(included)) bad.WriteByte(0);
+            Require(await actual.PrepareInstall(setup, false) == 1, "same-size damaged Base allowed");
+        };
+        yield return async () => {
+            File.Copy(Path.Combine(assets, LiveSpeechModel.FileName), included, true);
+            Directory.CreateDirectory(scratch);
+            File.WriteAllText(Path.Combine(scratch, "Listeners"), "blocked");
+            Require(await actual.PrepareInstall(setup, false) == 2, "lost old listeners on write failure");
+            File.Delete(Path.Combine(scratch, "Listeners"));
+        };
+        yield return async () => {
+            string unreadable = Path.Combine(scratch, SpeechModels.Small.FileName);
+            using (File.Open(unreadable, FileMode.Create, FileAccess.Write, FileShare.None))
+                Require(await actual.PrepareInstall(setup, false) == 2 && !actual.Present(ListenerPack.Small), "unreadable old listener must block swap");
+            File.Delete(unreadable);
+        };
+        yield return async () => {
+            string writer = Path.Combine(Directory.CreateDirectory(Path.Combine(scratch, "Listeners")).FullName, ".writer");
+            using (File.Open(writer, FileMode.Create, FileAccess.Write, FileShare.None))
+                Require(await actual.PrepareInstall(setup, false) == 2 && !actual.Present(ListenerPack.Small), "installer bypassed store writer");
+        };
+        yield return async () => Require(await actual.PrepareInstall(setup, false) == 0 &&
+            actual.Present(ListenerPack.Small) && actual.Present(ListenerPack.Parakeet), "upgrade keeps both listeners");
+        yield return async () => {
+            File.Delete(included);
+            File.Copy(Path.Combine(assets, SpeechModels.Small.FileName), Path.Combine(setup, SpeechModels.Small.FileName));
+            Require(await actual.PrepareInstall(setup, false) == 1 && await actual.PrepareInstall(setup, true) == 0, "only updates allow Small alone");
+        };
+        foreach (var pack in new[] { ListenerPack.Base, ListenerPack.Small, ListenerPack.Parakeet }) {
+            yield return async () => {
+                var path = await actual.Import(pack, default);
+                Require(path == actual.Folder(pack) && await actual.Valid(pack, path, default), "packaged files " + pack.Name);
+            };
+            if (pack != ListenerPack.Base) yield return async () => {
+                var offline = new ListenerStore(scratch, Path.Combine(root, "no-package"));
+                Require(await offline.Import(pack, default) == actual.Folder(pack), "offline " + pack.Name);
+            };
+        }
+        yield return () => {
+            try { actual.DeletePartial(ListenerPack.Base); throw new Exception("deleted Base"); } catch (InvalidOperationException) { }
+            return Task.CompletedTask;
+        };
+        yield return () => {
+            ListenerStore.RemoveForUninstall(scratch);
+            Require(!Directory.Exists(Path.Combine(scratch, "Listeners")) && actual.Present(ListenerPack.Base), "remove keeps included Base");
+            return Task.CompletedTask;
+        };
     }
 }

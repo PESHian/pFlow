@@ -283,7 +283,6 @@ internal sealed class Whisper : IAsyncDisposable
     {
         // EnsureParakeet starts a worker if none exists or it exited between requests.
         var watch = Stopwatch.StartNew(); bool reused = parakeet is { Exited: false };
-        attempts.Starting();
         await EnsureParakeet(cancel); double initialization = watch.Elapsed.TotalMilliseconds;
         if (parakeet == null) return null;
         try {

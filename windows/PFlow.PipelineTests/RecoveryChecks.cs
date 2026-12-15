@@ -18,7 +18,7 @@ static class RecoveryChecks
 
     sealed record Table(string Rule, Case[] Cases);
     sealed record Case(string Name, Reply[] Listeners, bool Card, bool Cancelled = false,
-        bool CaptureIncomplete = false, bool Quit = false, bool LiveWordsKept = false);
+        bool CaptureIncomplete = false, bool Quit = false, bool LiveWordsKept = false, string? WindowsNotApplicable = null);
     sealed record Reply(string Listener, string Result, string[]? Pieces = null);
 
     static Case[] SharedCases()
@@ -50,8 +50,7 @@ static class RecoveryChecks
             if (r.Pieces != null) Require(r.Listener == "parakeet" && r.Pieces.Length == 2 &&
                 r.Pieces.All(p => p is "words" or "emptyWithoutSpeech" or "error"));
         }
-        // No final pass runs at all when capture is incomplete or no listener was tried.
-        if (replies.Count == 0) return finals.AllFailed;
+        Require(replies.Count > 0);
         static string Answer(string result) => result switch {
             "words" => "Useful words", "empty" or "emptyWithoutSpeech" => "",
             "timedOut" => throw new OperationCanceledException(), _ => throw new IOException()
@@ -145,8 +144,17 @@ static class RecoveryChecks
 
         Check(engine.Calls == 0, "no request after cancel");
         var cases = SharedCases();
-        foreach (var test in cases) Check(await RunCase(test, store, root) == test.Card, test.Name);
-        Console.WriteLine($"shared failed-recording cases: {cases.Length} PASS");
+        int skipped = 0;
+        foreach (var test in cases) {
+            if (test.WindowsNotApplicable is { } reason) {
+                if (test.Listeners.Length != 0 || test.Card || reason.Length == 0 ||
+                    test.Name is not ("capture incomplete" or "no listener started"))
+                    throw new InvalidDataException("Unexpected Windows exclusion " + test.Name);
+                Console.WriteLine($"Not applicable on Windows: {test.Name}. {reason}");
+                skipped++;
+            } else Check(await RunCase(test, store, root) == test.Card, test.Name);
+        }
+        Console.WriteLine($"shared failed-recording cases: {cases.Length - skipped} PASS, {skipped} not applicable");
 
         store.Preferences.Cleanup = false;
         store.Preferences.CopyDictationToClipboard = true;

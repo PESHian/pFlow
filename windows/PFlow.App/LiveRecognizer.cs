@@ -30,10 +30,10 @@ internal sealed class LiveRecognizer
     internal string SessionName => session.Session.ToString();
 
     internal LiveRecognizer(uint take, Whisper whisper, string language, Action<TranscriptUpdate> onUpdate, Action onFailure, TimeSpan? tick = null,
-        TimeSpan? windowLimit = null, IEnumerable<string>? vocabulary = null, bool liveEnabled = true, CancellationToken takeCancel = default)
+        TimeSpan? windowLimit = null, IEnumerable<string>? vocabulary = null, bool liveEnabled = true, CancellationToken takeCancel = default, Preferences? preferences = null)
     {
         this.vocabulary = RecognizePieces ? vocabulary?.ToArray() : null; this.liveEnabled = liveEnabled; this.takeCancel = takeCancel;
-        session = new LiveSession(take, clock: () => Environment.TickCount64); this.whisper = whisper; this.language = language;
+        session = new LiveSession(take, clock: () => Environment.TickCount64, preferences: preferences); this.whisper = whisper; this.language = language;
         this.onUpdate = onUpdate; this.onFailure = onFailure; this.tick = tick ?? TimeSpan.FromMilliseconds(LiveSession.CheckMs);
         this.windowLimit = windowLimit ?? TimeSpan.FromMilliseconds(LiveSession.WindowLimitMs);
     }

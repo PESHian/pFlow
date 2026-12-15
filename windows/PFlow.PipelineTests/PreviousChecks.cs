@@ -77,6 +77,13 @@ static class PreviousChecks
         Check(Backups().Length == 2, "portable copy");
         busy = true; Sweep(); busy = false;
         Check(Backups().Length == 2, "not ready");
+        bool queried = false;
+        PreviousInstalls.Sweep(programs, exe, (path, partial) => {
+            busy = true;
+            return Inventory(path, partial);
+        }, (_, _) => queried = true, () => busy, _ => { });
+        Check(busy && !queried && Directory.Exists(newer), "stop immediately after inventory when busy");
+        busy = false;
         Sweep();
         Check(Backups().SequenceEqual([keep]), "record beats a newer folder");
         foreach (bool stale in new[] { false, true }) {

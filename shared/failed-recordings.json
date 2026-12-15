@@ -27,8 +27,8 @@
     {"name": "listener timed out", "listeners": [{"listener": "whisper", "result": "timedOut"}], "card": true},
     {"name": "cancelled while waiting", "listeners": [{"listener": "whisper", "result": "timedOut"}], "cancelled": true, "card": false},
     {"name": "cancelled as worker failed", "listeners": [{"listener": "whisper", "result": "error"}], "cancelled": true, "card": false},
-    {"name": "capture incomplete", "listeners": [], "captureIncomplete": true, "card": false},
-    {"name": "no listener started", "listeners": [], "card": false},
+    {"name": "capture incomplete", "listeners": [], "captureIncomplete": true, "card": false, "windowsNotApplicable": "The recorder reports incomplete capture before the recognition pipeline runs."},
+    {"name": "no listener started", "listeners": [], "card": false, "windowsNotApplicable": "An empty recording stops at the minimum duration check. No listener is asked."},
     {"name": "quit as worker failed", "listeners": [{"listener": "whisper", "result": "error"}], "quit": true, "card": false}
   ]
 }

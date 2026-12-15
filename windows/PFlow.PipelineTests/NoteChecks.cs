@@ -10,6 +10,13 @@ internal static class NoteChecks
         store.Preferences.Cleanup = false;
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         var cases = table.RootElement.GetProperty("cases");
+        var tone = Enumerable.Range(0, 16000).Select(i => (short)(6000 * Math.Sin(i * Math.PI / 40))).ToArray();
+        string Draft(LiveSession session, string reply)
+        {
+            session.Append(tone);
+            var request = session.Next() ?? throw new Exception("missing live request");
+            return session.Complete(request, [new(0, 500, reply, 0)])!.Text;
+        }
         foreach (var row in cases.EnumerateArray()) {
             string raw = row.GetProperty("raw").GetString()!, expected = row.GetProperty("text").GetString()!;
             var prefs = new Preferences {
@@ -17,6 +24,7 @@ internal static class NoteChecks
                 DictionaryReplacements = row.TryGetProperty("replacements", out var repl) ? repl.Deserialize<List<DictionaryEntry>>(options)! : []
             };
             if (ListenerNotes.Filter(raw, prefs) != expected) throw new Exception("note case " + row);
+            if (Draft(new LiveSession(1, preferences: prefs), raw) != expected) throw new Exception("live note case " + row);
         }
         foreach (bool fallback in new[] { false, true })
         foreach (string label in new[] { "[BLANK_AUDIO]", "(guns firing)" }) {
@@ -31,6 +39,16 @@ internal static class NoteChecks
                 throw new Exception("note reached delivery");
             } catch (RecognitionFailure failure) when (!failure.Retryable && !worker.Finals.AllFailed && store.History.Count == 0) { }
         }
+        var live = new LiveSession(2);
+        if (Draft(live, "[Music]") != "" || Draft(live, "Hello [BLANK_AUDIO] there") != "Hello there")
+            throw new Exception("label reached draft");
+        var failed = new Whisper { Final = _ => Task.FromException<string>(new IOException()) };
+        var saved = await new DictationPipeline(store, failed, new LocalTextModel())
+            .Run("audio.wav", 3, new InsertionTarget(""), root, 0, (_, _) => {}, default, live.Close());
+        if (live.Text != "Hello there" || store.History.Single().Text != live.Text ||
+            saved.Prompt is not { Card: DeliveryCard.CopyOnly, Text: "Hello there" })
+            throw new Exception("live notes must not reach History or Copy");
+
         store.Preferences.DictionaryTerms = ["[WIP]"];
         var mixed = new Whisper { Final = _ => Task.FromResult("Keep [WIP] [noise] (when ready) today.") };
         var prepared = await new DictationPipeline(store, mixed, new LocalTextModel())

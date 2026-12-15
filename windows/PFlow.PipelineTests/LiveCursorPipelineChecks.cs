@@ -82,6 +82,14 @@ internal static class LiveCursorPipelineChecks
         int passed = 0;
         void Check(string name, bool condition) { if (!condition) throw new Exception("FAIL: " + name); passed++; }
 
+        int foreignReads = 0;
+        var moved = new InsertionTarget("") { ApplicationId = "Code", Probes = CleanProbes() with {
+            GetForegroundWindow = () => (IntPtr)501,
+            FocusedElement = () => { foreignReads++; return new object(); },
+            IsEditor = _ => true
+        }};
+        Check("no re-read in another window", !moved.CanMarkFirstDraft() && foreignReads == 0);
+
         using var table = System.Text.Json.JsonDocument.Parse(File.ReadAllText(SharedData.PathOf("live-cursor/state-table.json")));
         foreach (var row in table.RootElement.GetProperty("editorTerminalFocus").GetProperty("cases").EnumerateArray())
         foreach (var app in new[] { "Code", "Cursor", "Windsurf", "VSCodium" }) {
@@ -99,6 +107,8 @@ internal static class LiveCursorPipelineChecks
             bool preview = false;
             using var cursor = new LiveCursorSession(channel, () => preview = true, _ => preview = true, () => preview = false);
             Check("start before reread", cursor.BeginTake(CleanFacts(),10,1,target) && reads == 0);
+            cursor.ApplyUpdate("");
+            Check("empty update must not use the first read", reads == 0);
             cursor.ApplyUpdate("First"); cursor.ApplyUpdate("Second");
             Check(app+" first mark "+kind, reads == 1 && preview == (expected=="preview")
                 && (channel.LastMark.Length > 0) == (expected=="cursor") && target.PasswordSeen == (expected=="off"));

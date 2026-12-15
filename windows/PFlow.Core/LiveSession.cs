@@ -178,7 +178,7 @@ public sealed record LiveWindowRequest(uint Session, uint Sequence, long StartSa
 /// Results for another take, an older window, or a closed take are dropped.
 /// `clock` is milliseconds from any fixed start. Without one there is no rest
 /// between windows, which replays of recorded windows rely on.
-public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null, int ringSeconds = 20, Func<long>? clock = null)
+public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null, int ringSeconds = 20, Func<long>? clock = null, Preferences? preferences = null)
 {
     /// After each window, live recognition rests as long as that window took,
     /// so it keeps the processor busy at most half the time. A window that
@@ -200,7 +200,7 @@ public sealed class LiveSession(uint session, LiveWindowPlanner? planner = null,
     readonly LiveWindowPlanner planner = planner ?? new();
     readonly LiveAudioRing ring = new(ringSeconds);
     readonly LiveQuietLevel quiet = new(ringSeconds);
-    readonly WhisperLiveMerger merger = new();
+    readonly WhisperLiveMerger merger = new(preferences);
     long lastEndSample;
     bool settlePause;
     uint nextSequence;

@@ -270,7 +270,7 @@ internal sealed partial class Program : Application
                 LiveRecognizer recognizer = null!;
                 recognizer = new LiveRecognizer(unchecked((uint)sessionId), whisper, store.Preferences.Language,
                     update => Dispatcher.InvokeAsync(() => ShowLive(recognizer, update)), () => Dispatcher.InvokeAsync(() => LiveStopped(recognizer)),
-                    vocabulary: store.Preferences.RecognitionTerms, liveEnabled: LiveTextModes.ShowsPreview(mode), takeCancel: session.Token);
+                    vocabulary: store.Preferences.RecognitionTerms, liveEnabled: LiveTextModes.ShowsPreview(mode), takeCancel: session.Token, preferences: currentTake.Settings);
                 live = recognizer; transcript.Begin(recognizer.SessionName);
                 bool liveOn = LiveTextModes.ShowsPreview(mode);
                 var (startOk, imeComp) = target.CheckLiveCursorStart();
