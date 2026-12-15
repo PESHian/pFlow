@@ -22,6 +22,28 @@ internal static class LiveCursorChecks
             && (!constants.TryGetProperty("l5ClearHoldMs", out var l5Hold) || l5Hold.GetInt32() == LiveCursorState.L5ClearHoldMs)
             && constants.GetProperty("maxBytes").GetInt32() == LiveCursorState.DefaultMaxBytes);
 
+        var terminals = doc.RootElement.GetProperty("terminals");
+        Check("terminal mark limit", terminals.GetProperty("maxBytes").GetInt32() == TerminalText.MaxBytes);
+        foreach (var row in terminals.GetProperty("routes").EnumerateArray()) {
+            JsonElement Field(string key) => row.TryGetProperty(key, out var v) ? v : terminals.GetProperty("defaults").GetProperty(key);
+            bool Flag(string key) => Field(key).GetBoolean();
+            var draft = TerminalText.Draft(Flag("live"),Flag("qualified"),Flag("guard"),Flag("password"),Flag("remote"),Flag("blocked"),Flag("key"));
+            string? clear = Field("clear").GetString();
+            var release = new LiveReleaseClear(false, clear == "leftover", clear == "empty", Flag("marked") ? 1 : 0);
+            bool send = TerminalText.CanPaste(Flag("key"), Flag("password"), Flag("remote"), Flag("blocked"), Flag("cancel"), release);
+            Check("terminal " + Field("name"), draft.ToString().ToLowerInvariant() == Field("draft").GetString() && (send ? 1 : 0) == Field("pastes").GetInt32());
+        }
+        foreach (var row in terminals.GetProperty("payloads").EnumerateArray())
+            Check("terminal payload", TerminalText.Payload(row.GetProperty("input").GetString()!) == row.GetProperty("paste").GetString());
+        foreach (var row in terminals.GetProperty("utf16Payloads").EnumerateArray()) {
+            string Units(string key) => new(row.GetProperty(key).EnumerateArray().Select(x => (char)x.GetInt32()).ToArray());
+            Check("terminal lone surrogate", TerminalText.Payload(Units("input")) == Units("paste"));
+        }
+        foreach (var row in terminals.GetProperty("marks").EnumerateArray()) {
+            var mark = TerminalText.Mark(row.GetProperty("full").GetString()!,row.GetProperty("prevCut").GetInt32());
+            Check("terminal tail", mark.Text == row.GetProperty("shown").GetString() && mark.Cut == row.GetProperty("cut").GetInt32() && Encoding.UTF8.GetByteCount(mark.Text) <= 38);
+        }
+
         var vectors = doc.RootElement.GetProperty("tailVectors");
         Check("shared long-draft vectors present", vectors.GetArrayLength() >= 12);
         foreach (var row in vectors.EnumerateArray()) {

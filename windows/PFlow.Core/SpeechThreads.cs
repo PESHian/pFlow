@@ -32,11 +32,7 @@ public static class SpeechEngine
     }) + (liveModel ? "" : ", live words on the main model (slower; the live model file is missing or damaged)");
 }
 
-/// The small, fast Whisper model used only for live words while someone
-/// speaks (base, 5-bit). The finished text always comes from the main model,
-/// so this model never changes what is typed. It is installed next to the
-/// main model; without it, live windows run on the main model and Settings
-/// says so.
+/// Base supplies live words and can also run alone for the finished text.
 public static class LiveSpeechModel
 {
     public const string FileName = "ggml-base-q5_1.bin";

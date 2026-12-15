@@ -1,4 +1,4 @@
-param([string]$PackageRoot, [switch]$DetectionOnly, [string]$ExpectedNative, [string]$Setup)
+param([string]$PackageRoot, [switch]$DetectionOnly, [string]$ExpectedNative, [string]$Setup, [switch]$ReadOnlyRollback)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\WindowsArchitecture.ps1"
 function Check([bool]$Value,[string]$Name) { if(!$Value){throw "FAIL: $Name"}; Write-Output "PASS: $Name" }
@@ -16,7 +16,10 @@ if ($Setup) {
     try {
         $env:LOCALAPPDATA=Join-Path $fixture 'Local';$env:APPDATA=Join-Path $fixture 'Roaming'
         New-Item -ItemType Directory -Force $env:LOCALAPPDATA,$env:APPDATA | Out-Null
-        $running=@(Get-Process pFlow -ErrorAction SilentlyContinue)
+        $session=(Get-Process -Id $PID).SessionId
+        $running=@(Get-Process pFlow -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+        $desktopFile=[Environment]::GetFolderPath('Desktop')+'\pFlow by Pesh.lnk'
+        $desktopBefore=if(Test-Path $desktopFile){(Get-FileHash $desktopFile).Hash}
         $errors=Join-Path $fixture 'setup-errors.txt'
         $run=Start-Process -FilePath $Setup -ArgumentList '--quiet','--no-launch','--no-desktop' -Wait -PassThru -NoNewWindow -RedirectStandardError $errors
         if ($running.Count -gt 0) {
@@ -29,18 +32,25 @@ if ($Setup) {
         Check ($run.ExitCode -eq 0) 'pFlow Setup finished without error'
         $installed=Join-Path $env:LOCALAPPDATA 'Programs\pFlow'
         Check ((Get-PFlowExecutableArchitecture "$installed\pFlow.exe") -eq $native) 'Setup installed the native application'
-        Check ((Get-FileHash "$installed\models\ggml-small.bin").Hash -eq '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b') 'Setup installed the speech model exactly'
+        Check (@(Get-ChildItem "$installed\models" -Force).Count -eq 1) 'Base is the only included listener'
         Check ((Get-FileHash "$installed\models\ggml-base-q5_1.bin").Hash -eq '422F1AE452ADE6F30A004D7E5C6A43195E4433BC370BF23FAC9CC591F01A8898') 'Setup installed the live-words model exactly'
         Check ((Test-Path "$installed\engine\pflow-whisper.exe") -and ($native -ne 'x64' -or ((Test-Path "$installed\engine\pflow-whisper-avx2.exe") -and (Test-Path "$installed\engine\pflow-whisper-avx.exe")))) 'Setup installed the speech workers'
         $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk")
         Check ($shortcut.TargetPath -eq "$installed\pFlow.exe") 'Setup added the Start menu shortcut'
         Check (@(Get-ChildItem $env:LOCALAPPDATA -Directory -Filter 'pFlow.setup-*').Count -eq 0) 'Setup removed its unpack folder'
-        Check (!(Test-Path ([Environment]::GetFolderPath('Desktop') + '\pFlow by Pesh.lnk')) -or $true) 'desktop shortcut only when asked (not asked here)'
+        $desktopAfter=if(Test-Path $desktopFile){(Get-FileHash $desktopFile).Hash}
+        Check ($desktopBefore -eq $desktopAfter) 'desktop shortcut only when asked (not asked here)'
         # The real uninstall against this fixture account: decoy siblings with similar names, a junction to a decoy, and
         # the data folder must survive; only pFlow's own folders, shortcut and keys go. The signed-in account's own Run
         # value, Uninstall key and desktop shortcut are saved first and put back, since the registry is not redirected.
         $programs=Join-Path $env:LOCALAPPDATA 'Programs'
         foreach($d in 'pFlowNotes','pFlow backup','decoy-target','pFlow.previous-fictional'){New-Item -ItemType Directory -Force "$programs\$d" | Out-Null; 'keep' | Set-Content "$programs\$d\keep.txt"}
+        $tempRecord='pFlow.rollback-'+[Guid]::NewGuid().ToString('N')
+        foreach($name in 'pFlow.rollback',$tempRecord,'pFlow.rollback-note'){Set-Content "$programs\$name" 'fictional'}
+        $previous='pFlow.previous-'+[Guid]::NewGuid().ToString('N')
+        $link='pFlow.previous-'+[Guid]::NewGuid().ToString('N')
+        New-Item -ItemType Directory -Path "$programs\$previous" | Out-Null
+        New-Item -ItemType Junction -Path "$programs\$link" -Target "$programs\decoy-target" | Out-Null
         New-Item -ItemType Junction -Path "$programs\pFlow.previous-link" -Target "$programs\decoy-target" | Out-Null
         $dataDir=Join-Path $env:LOCALAPPDATA 'pFlow';New-Item -ItemType Directory -Force $dataDir | Out-Null;'{"fictional":true}' | Set-Content "$dataDir\settings.json"
         $runKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run';$savedRun=(Get-ItemProperty $runKey -ErrorAction SilentlyContinue).'pFlow by Pesh'
@@ -62,20 +72,38 @@ if ($Setup) {
                 Check (!$busy.HasExited) 'the busy copy was not ended by force'
                 Check ((Test-Path "$installed\pFlow.exe") -and (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk")) 'a refused uninstall removes nothing'
             } finally { if(!$busy.HasExited){Stop-Process -Id $busy.Id -Force}; Start-Sleep 1; Remove-Item "$installed\engine\pFlow.exe" -Force }
-            $u=Start-Process -FilePath "$installed\pFlow.exe" -ArgumentList '--uninstall','--quiet' -PassThru -NoNewWindow
+            # A protected record must not strand the application after its shortcuts are gone.
+            if ($ReadOnlyRollback) { (Get-Item "$programs\pFlow.rollback").IsReadOnly=$true }
+            $marker=Join-Path $dataDir 'login-on'
+            if (!(Test-Path $runKey)) { New-Item $runKey | Out-Null }
+            if ($ReadOnlyRollback) {
+                Remove-ItemProperty $runKey -Name 'pFlow by Pesh' -ErrorAction SilentlyContinue
+                New-Item -ItemType File $marker | Out-Null
+            } else {
+                Set-ItemProperty $runKey -Name 'pFlow by Pesh' -Value ('"'+$installed+'\pFlow.exe"')
+            }
+            $partial=Join-Path $fixture 'partial.txt'
+            $u=Start-Process -FilePath "$installed\pFlow.exe" -ArgumentList '--uninstall','--quiet' -PassThru -NoNewWindow -RedirectStandardError $partial
             $null=$u.Handle
             for($k=0;$k -lt 60 -and !$u.HasExited;$k++){Start-Sleep 1}
-            Check ($u.HasExited -and $u.ExitCode -eq 0) 'quiet uninstall finished without error'
+            if ($ReadOnlyRollback) {
+                Check ($u.HasExited -and $u.ExitCode -eq 1 -and (Get-Content $partial -Raw) -like '*could not be removed completely*') 'quiet uninstall reports protected record'
+            } else { Check ($u.HasExited -and $u.ExitCode -eq 0) 'quiet uninstall finished without error' }
             for($k=0;$k -lt 40 -and (Test-Path $installed);$k++){Start-Sleep 1}
             Check (!(Test-Path $installed)) 'uninstall removed the app folder'
-            Check (!(Test-Path "$programs\pFlow.previous-fictional")) 'uninstall removed a previous pFlow folder'
-            Check (!(Test-Path "$programs\pFlow.previous-link") -and (Test-Path "$programs\decoy-target\keep.txt")) 'uninstall removed only the pFlow junction, not the folder it pointed at'
+            Check ((Test-Path "$programs\pFlow.previous-fictional\keep.txt") -and (Test-Path "$programs\pFlow.previous-link")) 'uninstall ignored look-alike names'
+            Check (((Test-Path "$programs\pFlow.rollback") -eq [bool]$ReadOnlyRollback) -and !(Test-Path "$programs\$tempRecord") -and (Test-Path "$programs\pFlow.rollback-note")) 'uninstall removed only writable rollback records'
+            Check (!(Test-Path "$programs\$previous")) 'uninstall removed a previous pFlow folder'
+            Check (!(Test-Path "$programs\$link") -and (Test-Path "$programs\decoy-target\keep.txt")) 'uninstall removed only the pFlow junction, not the folder it pointed at'
             Check ((Test-Path "$programs\pFlowNotes\keep.txt") -and (Test-Path "$programs\pFlow backup\keep.txt")) 'uninstall left sibling folders with similar names alone'
             Check (!(Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk")) 'uninstall removed the Start menu shortcut'
+            Check ($null -eq (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).'pFlow by Pesh') 'uninstall removed the login entry'
+            Check ((Test-Path $marker) -eq (!$ReadOnlyRollback)) 'uninstall remembered the current login choice'
             Check (!(Test-Path $uninstKey)) 'uninstall removed the Installed apps row'
             Check (Test-Path "$dataDir\settings.json") 'quiet uninstall keeps settings and History'
         } finally {
-            if($savedRun){New-Item $runKey -Force | Out-Null;Set-ItemProperty $runKey -Name 'pFlow by Pesh' -Value $savedRun}
+            if($null -ne $savedRun){Set-ItemProperty $runKey -Name 'pFlow by Pesh' -Value $savedRun}
+            else {Remove-ItemProperty $runKey -Name 'pFlow by Pesh' -ErrorAction SilentlyContinue}
             if($savedUninst){New-Item $uninstKey -Force | Out-Null;foreach($p in $savedUninst.PSObject.Properties){if($p.Name -notlike 'PS*'){Set-ItemProperty $uninstKey -Name $p.Name -Value $p.Value}}}
             if($savedDesk){[IO.File]::WriteAllBytes($deskLink,$savedDesk)}
         }
@@ -99,7 +127,7 @@ try {
     & "$PackageRoot\install-universal.ps1" -Root $PackageRoot
     $installed=Join-Path $env:LOCALAPPDATA 'Programs\pFlow'
     Check ((Get-PFlowExecutableArchitecture "$installed\pFlow.exe") -eq $native) 'universal installation selects native application'
-    Check ((Get-FileHash "$installed\models\ggml-small.bin").Hash -eq '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b') 'shared speech model installed exactly'
+    Check (@(Get-ChildItem "$installed\models" -Force).Count -eq 1) 'Base is the only included listener'
     Check ((Get-FileHash "$installed\models\ggml-base-q5_1.bin").Hash -eq '422F1AE452ADE6F30A004D7E5C6A43195E4433BC370BF23FAC9CC591F01A8898') 'shared live-words model installed exactly'
     $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\pFlow by Pesh.lnk")
     Check ($shortcut.TargetPath -eq "$installed\pFlow.exe" -and $shortcut.IconLocation -eq "$installed\pFlow.exe,0") 'Start shortcut and speaking pig icon'

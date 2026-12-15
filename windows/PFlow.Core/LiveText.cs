@@ -138,7 +138,7 @@ public sealed record WhisperWindow(int StartMs, int EndMs, IReadOnlyList<Whisper
 /// port of the Mac `WhisperLiveMerger`; `fixtures/live-text/whisper-windows/README.md`
 /// is the specification both follow. Display only: the finished text of a take
 /// always comes from the whole-recording pass.
-public sealed class WhisperLiveMerger
+public sealed class WhisperLiveMerger(Preferences? preferences = null)
 {
     public const double NoSpeechLimit = 0.6;
     public const int SettleMs = 1_000;
@@ -162,11 +162,12 @@ public sealed class WhisperLiveMerger
         string before = Text;
         lastEndMs = window.EndMs;
         var pieces = new List<Piece>();
-        foreach (var segment in window.Segments.Where(IsSpeech)) {
+        foreach (var segment in window.Segments) {
+            string text = Speech(segment, preferences);
+            if (text.Length == 0) continue;
             int from = window.StartMs + Math.Max(0, segment.FromMs);
             int to = Math.Min(window.EndMs, window.StartMs + Math.Max(segment.FromMs, segment.ToMs));
-            string text = segment.Text.Trim();
-            if (text.Length > 0) pieces.Add(new Piece(Math.Min(from, to), to, text));
+            pieces.Add(new Piece(Math.Min(from, to), to, text));
         }
         // No later window will hear the audio before this one starts, so the
         // words already shown for it are kept as they are.
@@ -188,12 +189,13 @@ public sealed class WhisperLiveMerger
     }
 
     /// Silence and sound labels are not words.
-    public static bool IsSpeech(WhisperWindowSegment segment)
+    public static bool IsSpeech(WhisperWindowSegment segment) => Speech(segment, null).Length > 0;
+
+    static string Speech(WhisperWindowSegment segment, Preferences? preferences)
     {
-        if (!(segment.NoSpeechProbability < NoSpeechLimit)) return false;
-        string text = segment.Text.Trim();
-        if ((text.StartsWith('[') && text.EndsWith(']')) || (text.StartsWith('(') && text.EndsWith(')'))) return false;
-        return text.EnumerateRunes().Any(LiveTextUnits.IsLetterOrNumber);
+        if (!(segment.NoSpeechProbability < NoSpeechLimit)) return "";
+        string text = ListenerNotes.Filter(segment.Text, preferences);
+        return text.EnumerateRunes().Any(LiveTextUnits.IsLetterOrNumber) ? text : "";
     }
 
     static string Prefix(Piece piece, int ms)

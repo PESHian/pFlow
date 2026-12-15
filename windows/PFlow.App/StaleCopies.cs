@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using static PFlow.Windows.CloseRunning;
 
 namespace PFlow.Windows;
 
@@ -17,36 +18,26 @@ internal static class StaleCopies
     static string? InstallRoot => Identity.InstallRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
     static Version Mine => VersionOf(Me) ?? new Version(0, 0);
 
-    internal static Version? VersionOf(string path)
+    static List<Process> OlderCopies() => Copies(Identity.ProcessName)
+        .Where(p => {
+            var path = PathOf(p);
+            var version = VersionOf(path);
+            return InstalledCopies.OlderCopyShouldYield(path, version, Me, Mine);
+        }).ToList();
+
+    internal static bool Acquire(Mutex single, int milliseconds)
     {
-        try {
-            if (!File.Exists(path)) return null;
-            var info = FileVersionInfo.GetVersionInfo(path);
-            return Version.TryParse(info.ProductVersion?.Split('+', '-')[0], out var product) ? product
-                : new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart);
-        } catch { return null; }
+        try { return single.WaitOne(milliseconds); }
+        catch (AbandonedMutexException) { return true; } // The exiting owner left us the lock.
     }
 
-    static string? PathOf(Process process) { try { return process.MainModule?.FileName; } catch { return null; } }
-
-    static List<Process> OlderCopies() => Process.GetProcessesByName(Identity.ProcessName)
-        .Where(p => p.Id != Environment.ProcessId)
-        .Where(p => { var path = PathOf(p); return InstalledCopies.OlderCopyShouldYield(path, path == null ? null : VersionOf(path), Me, Mine); })
-        .ToList();
-
-    /// Called when another copy holds the single-instance mutex. An older
-    /// copy is asked to quit (copies from 0.1.18 on listen; earlier ones are
-    /// closed) and the mutex is taken over. False when the other copy is this
-    /// version or newer: then this launch simply ends, as before.
-    internal static bool TakeOverFromOlderCopy(Mutex single)
+    internal static bool TakeOverFromOlderCopy(Mutex single, Action? reopen = null)
     {
-        if (!Identity.TakesOverOtherCopies) return false;
-        var older = OlderCopies();
-        if (older.Count == 0) return false;
-        using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Identity.QuitSignal)) foreach (var _ in older) quit.Set();
-        if (single.WaitOne(TimeSpan.FromSeconds(4))) return true;
-        foreach (var process in older) { try { if (!process.HasExited) { process.Kill(); process.WaitForExit(5000); } } catch { /* already gone or not ours to end */ } }
-        return single.WaitOne(TimeSpan.FromSeconds(5));
+        var older = Identity.TakesOverOtherCopies ? OlderCopies() : [];
+        if (older.Count == 0) { reopen?.Invoke(); return false; }
+        if (!End(older, setup: false, out var watch))
+            return watch?.Invoke() == true && Acquire(single, 0);
+        return Acquire(single, 5000) || Failed(false);
     }
 
     /// Opening pFlow while it already runs: the running copy is asked to open
@@ -64,7 +55,7 @@ internal static class StaleCopies
     /// uninstaller is really running (it holds AppIdentity.UninstallingLock); a stray signal is ignored.
     internal static void ListenForUninstall(Action quit) => Listen(Identity.UninstallQuitSignal, () => { if (UninstallerRunning()) quit(); }, "pFlow uninstall quit");
 
-    static bool UninstallerRunning()
+    internal static bool UninstallerRunning()
     {
         try { using var held = Mutex.OpenExisting(Identity.UninstallingLock); return true; }
         catch (Exception error) when (error is WaitHandleCannotBeOpenedException or UnauthorizedAccessException or IOException) { return false; }
@@ -92,7 +83,7 @@ internal static class StaleCopies
             using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, Identity.QuitSignal);
             while (true) {
                 signal.WaitOne();
-                bool newer = Process.GetProcessesByName(Identity.ProcessName).Any(p => { var path = p.Id == Environment.ProcessId ? null : PathOf(p); return path != null && (VersionOf(path) ?? new Version(0, 0)) > Mine; });
+                bool newer = Copies(Identity.ProcessName).Any(p => VersionOf(PathOf(p)) > Mine);
                 if (newer) { quit(); return; }
             }
         }) { IsBackground = true, Name = "pFlow newer copy" };

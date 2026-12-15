@@ -69,7 +69,8 @@ public static class InsertionPrompt
         return line.Length == 0 ? "The words could not go into that box." : line;
     }
 
-    public static (string Title, string Reason, string Hint) CardLines(string status, DeliveryCard card) => card switch {
+    public static (string Title, string Reason, string Hint) CardLines(string status, DeliveryCard card, bool terminal = false) => card switch {
+        _ when terminal => ("Not put in", status, status.EndsWith(" in History.", StringComparison.Ordinal) ? "" : "Saved in History"),
         DeliveryCard.ClipboardPaste => ("Words on clipboard", Reason(status), Delivery.PressPaste),
         DeliveryCard.ClickAndPaste => ("Words on clipboard", Reason(status), Delivery.ClickAndPaste),
         _ => (Title, Reason(status), Hint)
@@ -128,12 +129,24 @@ public static class UninstallEntry
     public static bool OwnsFolder(string name)
     {
         string folder = AppIdentity.Release.InstallFolder!;
-        return name.Equals(folder, StringComparison.OrdinalIgnoreCase) || name.Equals(folder + ".new", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith(folder + ".previous-", StringComparison.OrdinalIgnoreCase) || name.StartsWith(folder + ".failed-", StringComparison.OrdinalIgnoreCase);
+        return name.Equals(folder, StringComparison.OrdinalIgnoreCase) || IsStaging(name)
+            || IsPrevious(name) || IsRemoving(name) || Numbered(name, ".failed-");
+    }
+
+    public static bool IsRollback(string name) => name.Equals(AppIdentity.Release.InstallFolder + ".rollback", StringComparison.OrdinalIgnoreCase) || Numbered(name, ".rollback-");
+    public static bool IsStaging(string name) => name.Equals(AppIdentity.Release.InstallFolder + ".new", StringComparison.OrdinalIgnoreCase) || Numbered(name, ".new-");
+    public static bool IsPrevious(string name) => Numbered(name, ".previous-");
+    public static bool IsRemoving(string name) => Numbered(name, ".removing-");
+
+    static bool Numbered(string name, string suffix)
+    {
+        string prefix = AppIdentity.Release.InstallFolder + suffix;
+        return name.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            && Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
     }
 
     public const string ConfirmQuestion = "Remove pFlow from this PC?";
-    public const string KeepDataQuestion = "Keep your settings and History? (Yes keeps them for a later install; No deletes them.)";
+    public const string KeepDataQuestion = "Keep your settings, History and downloaded listeners for a later install?\n\nYes keeps them on this PC. No deletes them.";
     public const string Done = "pFlow was removed.";
     /// A running copy that will not quit (it may be finishing a dictation or putting the clipboard back) is never ended by force.
     public const string CannotQuit = "pFlow is still busy, so nothing was removed. Quit pFlow from its tray icon, then run the uninstall again.";

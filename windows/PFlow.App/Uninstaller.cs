@@ -31,7 +31,7 @@ internal static class Uninstaller
         if (!Identity.RegistersUninstallEntry || InstallRoot is not { } installRoot) return;
         try {
             if (!InstalledCopies.Inside(Me, installRoot)) return;
-            var version = StaleCopies.VersionOf(Me) ?? new Version(0, 0, 0);
+            var version = CloseRunning.VersionOf(Me) ?? new Version(0, 0, 0);
             long bytes = 0;
             foreach (var file in new DirectoryInfo(installRoot).EnumerateFiles("*", SearchOption.AllDirectories)) bytes += file.Length;
             using var key = Registry.CurrentUser.CreateSubKey(UninstallEntry.KeyPath);
@@ -56,12 +56,20 @@ internal static class Uninstaller
                 if (!quiet) MessageBox.Show(why, Title, MessageBoxButton.OK, MessageBoxImage.Warning); else Console.Error.WriteLine(why);
                 return 1;
             }
-            bool textServiceRemoved = TextServiceRegistration.UnregisterElevated();
+            var removal = new Removal();
+            if (keepData) try {
+                using var run = Registry.CurrentUser.OpenSubKey(RunKey);
+                LoginChoice.Remember(DataRoot, installRoot, run?.GetValue(Identity.RunValue) as string);
+            } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { /* Keeping a preference is optional. */ }
+            if (!TextServiceRegistration.UnregisterElevated()) removal.LiveWordsStayed();
             foreach (string link in new[] { Path.Combine(Roaming, "Microsoft", "Windows", "Start Menu", "Programs", Identity.Shortcut), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), Identity.Shortcut) })
-                if (File.Exists(link)) File.Delete(link);
-            using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true)) run?.DeleteValue(Identity.RunValue, false);
-            Registry.CurrentUser.DeleteSubKeyTree(UninstallEntry.KeyPath, false);
-            if (!keepData && Directory.Exists(DataRoot)) Directory.Delete(DataRoot, true);
+                removal.Attempt(() => File.Delete(link));
+            removal.Attempt(() => {
+                using var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+                run?.DeleteValue(Identity.RunValue, false);
+            });
+            removal.Attempt(() => Registry.CurrentUser.DeleteSubKeyTree(UninstallEntry.KeyPath, false));
+            if (!keepData) removal.DeleteData(DataRoot);
             // Folders this process is not running from go now; the install folder (holding this exe) goes a moment after exit.
             var later = new List<string>();
             if (Directory.Exists(Programs))
@@ -69,12 +77,13 @@ internal static class Uninstaller
                     if (InstalledCopies.Inside(Me, folder.FullName)) { later.Add(folder.FullName); continue; }
                     try { folder.Delete(true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { later.Add(folder.FullName); }
                 }
-            if (later.Count > 0) RemoveAfterExit(later);
-            const string stayedNote = "To finish removing pFlow, uninstall “pFlow Live Words” in Windows Settings > Apps > Installed apps.";
-            string done = textServiceRemoved ? UninstallEntry.Done : stayedNote;
-            if (!quiet) MessageBox.Show(done, Title, MessageBoxButton.OK, MessageBoxImage.Information);
-            else if (!textServiceRemoved) Console.Error.WriteLine(stayedNote);
-            return textServiceRemoved ? 0 : 1;
+            if (later.Count > 0) removal.Attempt(() => RemoveAfterExit(later));
+            if (Directory.Exists(Programs))
+                foreach (var file in new DirectoryInfo(Programs).EnumerateFiles().Where(f => UninstallEntry.IsRollback(f.Name)))
+                    removal.Attempt(file.Delete);
+            if (!quiet) MessageBox.Show(removal.Message, Title, MessageBoxButton.OK, removal.Complete ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            else if (!removal.Complete) Console.Error.WriteLine(removal.Message);
+            return removal.Complete ? 0 : 1;
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
             string message = "pFlow could not be removed completely: " + PrivateLog.Scrub(error.Message);
             if (!quiet) MessageBox.Show(message, Title, MessageBoxButton.OK, MessageBoxImage.Error); else Console.Error.WriteLine(message);
@@ -87,10 +96,15 @@ internal static class Uninstaller
     /// force, so a clipboard item mid-restore is never lost. False when one is still running.
     static bool EndRunningCopies(string installRoot)
     {
-        var others = Process.GetProcessesByName(Identity.ProcessName).Where(p => p.Id != Environment.ProcessId).ToList();
-        // A pFlow this account cannot look into (one running as administrator) might be the installed copy: stop rather than pull its folder away.
-        if (others.Any(p => PathOf(p) == null)) { Uninspectable = true; return false; }
-        var running = others.Where(p => UninstallEntry.RunsFrom(PathOf(p), installRoot)).ToList();
+        var running = new List<Process>();
+        foreach (var process in Process.GetProcessesByName(Identity.ProcessName)) {
+            if (process.Id == Environment.ProcessId) continue;
+            switch (RunningCopy.Check(installRoot, process)) {
+                case FolderUse.CannotInspect: Uninspectable = true; return false;
+                case FolderUse.OtherSession: return false; // The quit event is session-local.
+                case FolderUse.Here: running.Add(process); break;
+            }
+        }
         if (running.Count == 0) return true;
         try { using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Identity.UninstallQuitSignal); foreach (var _ in running) quit.Set(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
@@ -102,7 +116,6 @@ internal static class Uninstaller
         return true;
     }
     static bool Uninspectable;
-    static string? PathOf(Process process) { try { return process.MainModule?.FileName; } catch { return null; } }
 
     /// A detached command script that removes the folders once this process has exited, trying for
     /// up to 30 s, then deletes itself. Plain batch: no delayed expansion, so a "!" in a name is safe.

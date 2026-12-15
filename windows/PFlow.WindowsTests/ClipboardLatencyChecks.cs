@@ -50,10 +50,24 @@ internal static partial class Program
                 } else {
                     Check("200 ms owner: copy ready", lease != null);
                     lease!.Put("Fictional final words");
-                    var send = ClipboardLease.SendKeys; bool pasted = false;
-                    try { ClipboardLease.SendKeys = _ => pasted = true; lease.DispatchPaste(); }
-                    finally { ClipboardLease.SendKeys = send; }
-                    Check("200 ms owner: paste dispatched", pasted);
+                    var send = ClipboardLease.SendKeys;
+                    try {
+                        foreach (var (route, chord) in new (PasteKey, ushort[])[] {
+                            (PasteKey.None, [17, 86]), (PasteKey.CtrlV, [17, 86]),
+                            (PasteKey.CtrlShiftV, [17, 16, 86]), (PasteKey.ShiftInsert, [16, 45])
+                        }) {
+                            int calls = 0;
+                            ClipboardLease.SendKeys = inputs => {
+                                calls++;
+                                var keys = inputs.Select(x => x.Data.Keyboard).ToArray();
+                                Check("200 ms owner: exact paste chord " + route,
+                                    keys.Select(k => k.Vk).SequenceEqual(chord.Concat(chord.Reverse())) &&
+                                    keys.Select((k, i) => k.Flags == ((i < chord.Length ? 0u : 2u) | (k.Vk == 45 ? 1u : 0u))).All(ok => ok));
+                            };
+                            lease.DispatchPaste(route);
+                            Check("one dispatch " + route, calls == 1);
+                        }
+                    } finally { ClipboardLease.SendKeys = send; }
                     Check("200 ms owner: final words placed", Clipboard.GetText() == "Fictional final words");
                     Check("200 ms owner: promised text restored", lease.Restore() && Clipboard.GetText() == "Fictional promised copy");
                 }

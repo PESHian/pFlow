@@ -2,9 +2,36 @@ global using System.Diagnostics;
 global using PFlow.Core;
 using PFlow.Windows;
 
+if (args is ["--inventory", var stage, var version, ..]) {
+    PackageInventory.Check(stage, Version.Parse(version), args.ElementAtOrDefault(3));
+    return;
+}
+if (args is ["--closing-fixture", var phase]) { await CloseChecks.Fixture(phase); return; }
+if (args is ["--closing-processes"]) { await CloseChecks.Processes(); return; }
+await CloseChecks.RunChecks();
 await TakePowerChecks.Run();
+await PFlow.Windows.Program.CheckQuit();
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());
 try {
+    await RecoveryChecks.Run(root);
+    await NoteChecks.Run(root);
+    await ListenerSession.CheckContract(root);
+    await ListenerSession.CheckChoices(root);
+    string data = Path.Combine(root, "login");
+    string marker = Path.Combine(data, "login-on");
+    LoginChoice.Remember(data, root, null);
+    if (!Directory.Exists(data) || File.Exists(marker)) throw new Exception("keep Off without a profile");
+    LoginChoice.Remember(data, root, "\"" + Path.Combine(root, "pFlow.exe") + "\"");
+    if (!File.Exists(marker)) throw new Exception("keep On after uninstall");
+    LoginChoice.Remember(data, root, null);
+    if (File.Exists(marker)) throw new Exception("clear stale On");
+    LoginChoice.Remember(data, root, "other.exe");
+    if (File.Exists(marker)) throw new Exception("do not claim another program");
+    if (!LoginChoice.Disabled(new byte[] { 3 }) || !LoginChoice.Disabled(new byte[] { 7 }) ||
+        LoginChoice.Disabled(new byte[] { 2 }) || LoginChoice.Disabled(null)) throw new Exception("Windows startup override");
+    Console.WriteLine("Login choices passed");
+    PreviousChecks.Run(Path.Combine(root, "retention"));
+    if (args.Contains("--retention-only")) return;
     if (args.Contains("--delivery-only")) { await DeliveryChecks.Run(root); await LiveCursorPipelineChecks.Run(root); return; }
     foreach (bool primary in new[] { true, false }) {
         var store = new StateStore(Path.Combine(root, primary.ToString()));
@@ -81,17 +108,34 @@ namespace PFlow.Windows {
 
     internal sealed class Whisper {
         internal string FinishedEngine { get; set; } = "";
+        internal ParakeetPieces? BeginPieces(string language, CancellationToken cancel) => null;
+        internal string? Audio, Language;
+        internal FinalAttempts Finals { get; } = new();
+        internal Func<CancellationToken, Task<string>>? Final;
         internal int Calls;
-        internal string SelectedEngine() => SpeechListeners.Parakeet;
+        internal Func<string> SelectedEngine { get; init; } = () => SpeechListeners.Parakeet;
+        internal Whisper(string? root = null) { }
+        internal bool SmallFailed => false;
+        internal bool BaseDamaged { get; set; }
+        internal bool LiveModelReady => true;
+        internal bool BaseOnly { get; init; }
+        internal string? SmallDirectory { get; init; }
+        internal string? ParakeetDirectory { get; init; }
+        internal static bool FailLoad;
+        internal bool Disposed;
+        internal Task LoadChoice(CancellationToken token) => FailLoad ? Task.FromException(new IOException()) : Task.CompletedTask;
+        internal void Abort() { }
+        internal ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; }
         internal Task<string> Transcribe(string audio, string language, IEnumerable<string> terms, CancellationToken cancel) {
-            Calls++; return Task.FromResult("Candle wicks. WIX login. Senten.");
+            Calls++; Audio = audio; Language = language; if (Final != null) return Final(cancel); return Task.FromResult("Candle wicks. WIX login. Senten.");
         }
     }
     internal sealed class LocalTextModel {
         internal bool Supported { get; init; } = true;
         internal bool Ready { get; init; } = true;
         internal bool FilesPresent => Supported && Ready;
-        internal TextModelAvailability Availability(Preferences preferences) => new(Supported, FilesPresent, preferences.UseLocalAI);
+        internal bool FailAvailability;
+        internal TextModelAvailability Availability(Preferences preferences) => FailAvailability ? throw new IOException() : new(Supported, FilesPresent, preferences.UseLocalAI);
         internal int ReportCalls;
         internal bool FailReport { get; set; }
         internal int Calls;

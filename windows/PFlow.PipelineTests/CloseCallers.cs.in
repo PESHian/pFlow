@@ -1,0 +1,117 @@
+#nullable enable
+using static PFlow.Windows.ClosePolicy;
+using F = PFlow.Windows.CloseRunning;
+
+namespace PFlow.Windows;
+
+static class ThisCopy
+{
+    public static AppIdentity Identity => AppIdentity.Release;
+}
+
+static class CloseRunning
+{
+    static readonly string installerName = "setup-" + Guid.NewGuid();
+    static Process old = null!;
+    static Version? version;
+    static long elapsed;
+    static int starts;
+    static bool setup, exitsOnStop;
+    static Action<string>? input;
+
+    // Only the child fixture can receive a request. No production event or installer lock is opened.
+    static class AppIdentity
+    {
+        internal static class Release
+        {
+            public static readonly string UninstallingLock = "quit-" + Guid.NewGuid();
+            public const string ProcessName = "fixture";
+        }
+    }
+    static class InstallLock
+    {
+        public static string Installer => installerName;
+        public static Core.InstallLock? Enter(string name) => Core.InstallLock.Enter(name);
+    }
+    internal static class Application { public static void EnableVisualStyles() { } }
+    static class Environment { public static long TickCount64 => elapsed; }
+    sealed class Signal : IDisposable
+    {
+        public bool Set() { input?.Invoke("request"); return true; }
+        public void Dispose() { }
+    }
+    static Signal QuitSignal() => new();
+    sealed class CloseWindow(bool caller) : IDisposable
+    {
+        public Choice Poll(Stage stage) {
+            if (caller != setup) throw new Exception("wrong caller");
+            if (exitsOnStop) elapsed = 3000;
+            input?.Invoke("stop");
+            return Choice.Stop;
+        }
+        public void Dispose() { }
+    }
+
+    internal static Process[] Copies(string _) => [old];
+    internal static string PathOf(Process _) => "old.exe";
+    internal static Version? VersionOf(string? path) => path == "old.exe" ? version : new Version(2026, 1, 57);
+    internal static bool Failed(bool _, Action<string, string>? show = null) => throw new Exception("close failed");
+    // Mutexes are recursive, so check ownership from a different thread.
+    static bool InstallerFree()
+    {
+        bool free = false;
+        var rival = new Thread(() => {
+            using var lease = InstallLock.Enter(installerName);
+            free = lease != null;
+        });
+        rival.Start(); rival.Join();
+        return free;
+    }
+
+    static bool Exited(Process process, int ms)
+    {
+        elapsed += ms;
+        if (ms == 95000 && setup && !InstallerFree()) throw new Exception("Setup kept the installer lock during watch");
+        if (input == null) return elapsed >= 3000;
+        return ms == 95000 ? process.WaitForExit(6000) : process.HasExited;
+    }
+
+    // Include End
+
+    static void Reopen(string _)
+    {
+        if (InstallerFree()) throw new Exception("Setup reopened without the installer lock");
+        starts++;
+    }
+
+    static int RunSetup()
+    {
+        using var installer = InstallLock.Enter(installerName)!;
+        bool quiet = false, replacing = true;
+        string app = "installed.exe";
+        string? previous;
+        // Include Setup
+        throw new Exception("install continued after Stop");
+    }
+
+    internal static bool CheckStop(Version? other, bool isSetup, bool expectStart, Process? child = null, bool exitOnStop = false)
+    {
+        setup = isSetup; exitsOnStop = exitOnStop; version = other; starts = 0; elapsed = 0;
+        using var standIn = child == null ? new Process() : null;
+        old = child ?? standIn!;
+        input = child == null ? null : child.StandardInput.WriteLine;
+        bool settings = false;
+        if (setup) { if (RunSetup() != 1) throw new Exception("Setup did not stop"); }
+        else {
+            using var single = new Mutex();
+            if (StaleCopies.TakeOverFromOlderCopy(single, () => settings = true)) {
+                try { single.ReleaseMutex(); }
+                catch (ApplicationException) { throw new Exception("takeover started without the single-instance lock"); }
+                starts++;
+            }
+        }
+        if (settings != (!setup && other == null)) throw new Exception("unknown copy should open Settings");
+        if ((elapsed >= 95000) != (expectStart && !exitOnStop)) throw new Exception($"wrong watch after Stop for {other}");
+        return starts == (expectStart ? 1 : 0);
+    }
+}

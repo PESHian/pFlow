@@ -8,6 +8,9 @@ namespace PFlow.Core;
 public sealed record UpdateOffer(string Version, string Url, long Bytes, string Sha256);
 public static class ReleaseUpdates
 {
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UpdateOffer, string> pages = new();
+    public static string? ReleasePage(UpdateOffer offer) => pages.TryGetValue(offer, out var page) ? page : null;
+
     public const string FeedUrl = "https://raw.githubusercontent.com/PESHian/pFlow/main/updates/feed.json";
     public const string PublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDVaJOvypkrygYKjZvGPzgLbHLa/eB3jkV34eeROTV076LiQrRX7T8YD7JH0P15YXeZPaC998aq/1Vw7RV/aK1g==";
     public static Version VersionOf(string value) => Regex.IsMatch(value, @"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$") && Version.TryParse(value, out var version) ? version : throw new InvalidDataException("Invalid update version.");
@@ -24,7 +27,11 @@ public static class ReleaseUpdates
         if (!Uri.TryCreate(offer.Url, UriKind.Absolute, out var url) || url.Scheme != "https" || url.Host != "github.com" || !url.IsDefaultPort || !string.IsNullOrEmpty(url.UserInfo) || url.Query.Length != 0 || url.Fragment.Length != 0 || !Regex.IsMatch(url.AbsolutePath, @"^/PESHian/pFlow/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$") || !Regex.IsMatch(offer.Sha256, "^[0-9a-f]{64}$") || offer.Bytes <= 0 || offer.Bytes > 536870912) throw new InvalidDataException("The update download is invalid.");
         string expected = platform == "mac-arm64" ? $"pFlow-Mac-{offer.Version}-testing.dmg" : $"pFlow-Windows-{platform[8..]}-{offer.Version}-update.zip";
         if (!url.AbsolutePath.EndsWith("/" + expected, StringComparison.Ordinal)) throw new InvalidDataException("The update does not match this device.");
-        return version > VersionOf(currentVersion) ? offer : null;
+        if (version <= VersionOf(currentVersion)) return null;
+        var tag = Regex.Match(offer.Url, @"\Ahttps://github\.com/PESHian/pFlow/releases/download/([A-Za-z0-9._-]+)/[A-Za-z0-9._-]+\z");
+        if (tag.Success && tag.Groups[1].Value is not ("." or ".."))
+            pages.Add(offer, "https://github.com/PESHian/pFlow/releases/tag/" + tag.Groups[1].Value);
+        return offer;
     }
     public static bool DownloadHost(Uri url) => url.Scheme == "https" && url.IsDefaultPort && url.UserInfo.Length == 0 && new[] { "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "raw.githubusercontent.com" }.Contains(url.Host);
     public static void Extract(string archive, string destination)

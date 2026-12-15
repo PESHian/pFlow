@@ -3,8 +3,15 @@ using PFlow.Windows;
 
 internal static class LiveCursorPipelineChecks
 {
-    sealed class FakeLiveChannel : ILiveTextChannel
+    sealed class FakeLiveChannel : ICursorChannel
     {
+        public FakeLiveChannel() => FocusState = new(this);
+        public DeliveryFocus FocusState { get; }
+        internal long[] Peers = [10];
+        internal uint[] Threads = [7];
+        public IEnumerable<long> Connections(uint pid) => Peers;
+        public IEnumerable<uint> ServiceThreads(uint pid) => Threads;
+        public uint ControlThread(IntPtr control) => 7;
         public bool IsRegistered { get; set; } = true;
         public bool AutoAckMark { get; set; } = true;
         public bool FailMarkAck { get; set; }
@@ -21,7 +28,9 @@ internal static class LiveCursorPipelineChecks
         public event Action<long, TextServiceTerminated>? TerminatedReceived;
         public event Action<long>? ClientDisconnected;
 
-        public TextServiceFocusHit? QueryFocus(uint pid, long hwnd, int waitMs = 60) => null;
+        internal Func<TextServiceFocusReport?>? Focus;
+        public TextServiceFocusHit? QueryFocus(uint pid, long hwnd, int waitMs = 60) =>
+            Focus?.Invoke() is { } report ? new TextServiceFocusHit(10, report) : null;
 
         public bool SendMark(long connId, ulong token, uint sequence, string text)
         {
@@ -67,7 +76,7 @@ internal static class LiveCursorPipelineChecks
         ProcessName: _ => "chrome",
         FocusedClassName: _ => null,
         TargetAboveUs: _ => false,
-        IsComposing: _ => false,
+        IsComposing: _ => false, IsNonTextEditComposing: _ => false,
         MenuOpen: _ => false,
         ReadEditable: (_, _) => true);
 
@@ -81,6 +90,221 @@ internal static class LiveCursorPipelineChecks
     {
         int passed = 0;
         void Check(string name, bool condition) { if (!condition) throw new Exception("FAIL: " + name); passed++; }
+
+        {
+            var channel = new FakeLiveChannel();
+            var old = channel.FocusState.Ask(10);
+            channel.EmitFocus(10, new(500, 100, TextServiceFocusFlags.HasFocus, 5, 1));
+            var current = channel.FocusState.Ask(10);
+            channel.FocusState.Finish(old);
+            Check("no cached report on next query", old.Task.IsCompletedSuccessfully && !current.Task.IsCompleted);
+            channel.EmitFocus(10, new(500, 100, TextServiceFocusFlags.HasFocus, 5, 2));
+            Check("same tick new reply", current.Task.IsCompletedSuccessfully && current.Task.Result.ContextId == 2);
+            channel.FocusState.Finish(current);
+
+            var first = channel.FocusState.Ask(10);
+            var second = channel.FocusState.Ask(10);
+            var unrelated = channel.FocusState.Ask(11);
+            channel.EmitFocus(10, new(500, 100, TextServiceFocusFlags.HasFocus, 6, 3));
+            Check("overlapping queries both receive the reply", first.Task.IsCompletedSuccessfully &&
+                second.Task.IsCompletedSuccessfully && first.Task.Result == second.Task.Result &&
+                first.Task.Result.ContextId == 3 && !unrelated.Task.IsCompleted);
+            channel.FocusState.Finish(first);
+            channel.FocusState.Finish(second);
+            channel.FocusState.Finish(unrelated);
+        }
+
+        string longDraft = new string('r', 4096);
+        string tail = LiveCursorState.Shown(longDraft, 0).Text;
+        // The accessibility tree can still contain the last acknowledged mark after the add-on cleared it.
+        foreach (var (name, prior, read, expected, replace) in new[] {
+            ("empty", "", "River", "Trail", true),
+            ("long", "", tail, "Trail", true),
+            ("caret moved", "a b", "aRiver b", " Trail", true),
+            ("start selection", "a", "Rivera", " Trail", false),
+            ("slow", "", "River", " Trail", false),
+            ("late password", "", "River", " Trail", false),
+            ("large", longDraft + "a", longDraft + "aRiver", " Trail", false),
+            ("limit", longDraft, longDraft + "River", " Trail", true),
+            ("changed pid", "", "River", " Trail", false),
+            ("seed", "a", "aRiver", " Trail", true),
+            ("repeat", "River", "RiverRiver", " Trail", true),
+            ("real ending", "River", "River", " Trail", false),
+            ("middle", "a b", "aRiver b", " Trail", true),
+            ("changed prefix", "a", "bRiver", " Trail", false),
+            ("wrong draft", "", "Other", " Trail", false),
+            ("other field", "", "River", " Trail", false),
+            ("no identity", "", "River", " Trail", false),
+            ("wrong position", "a", "Rivera", " Trail", false),
+            ("changed window", "", "River", " Trail", false),
+            ("selected", "", "River", "Trail", false),
+            ("placeholder", "\uFFFC", "River", "Trail", true),
+            ("leftover", "", "River", " Trail", false),
+            ("interrupted", "", "River", " Trail", false),
+            ("pending", "", "River", " Trail", false),
+            ("unconfirmed", "", "River", " Trail", false),
+            ("watched", "", "River", " Trail", true)
+        }) {
+            int at = name is "middle" or "caret moved" ? 1 : name == "start selection" ? 0 : prior.Length;
+            var ch = new FakeLiveChannel { AutoAckMark = name != "unconfirmed", ClearLeftover = name == "leftover" };
+            var id = name == "no identity" ? "" : "field";
+            var target = new InsertionTarget("") { Probes = CleanProbes(), ReadableState = new(500, 100, id, prior, at, name == "start selection" ? 1 : 0), DelaySnapshot = name == "slow" };
+            if (name == "placeholder") target.EmptyEditor = new(prior);
+            bool detected = false;
+            target.LogHook = line => detected |= line == "spacing: ignored cleared draft";
+            using var cursor = new LiveCursorSession(ch, () => {}, _ => {}, () => {});
+            cursor.BeginTake(CleanFacts(), 10, 1, target);
+            if (name == "pending") { cursor.ApplyUpdate("Riv"); ch.AutoAckMark = false; }
+            if (name == "late password") target.PasswordSeen = true;
+            cursor.ApplyUpdate(name == "long" ? longDraft : "River");
+            if (name == "late password") target.PasswordSeen = false;
+            if (name == "interrupted") cursor.OnPersonInputInHook();
+            target.EmptyEditor = null;
+            target.ReadableState = new(name == "changed window" ? 501 : 500, name == "changed pid" ? 101u : 100u, name == "other field" ? "different" : id,
+                read, name == "caret moved" ? 0 : name == "middle" ? 6 : name == "selected" ? 4 : read.Length, name == "selected" ? 1 : 0);
+            target.ClipboardPrepared = true;
+            var lease = target.PreparedClipboard = new ClipboardLease();
+            var spacing = new CaretSpacing();
+            if (name == "watched") spacing.OnPasted("unfinished", 500);
+            await target.DeliverTake("Trail", IntPtr.Zero, false, spacing, () => false, default, liveClear: cursor.ClearBeforePasteAsync);
+            Check("cleared draft " + name, lease.Dispatches == 1 && lease.LastPutText == expected && detected == replace);
+        }
+
+        {
+            var secure = new InsertionTarget("") { PasswordSeen = true };
+            using var cursor = new LiveCursorSession(new FakeLiveChannel(), () => {}, _ => {}, () => {});
+            cursor.BeginTake(CleanFacts(), 10, 1, secure);
+            Check("no snapshot of a known password", !secure.SnapshotStarted);
+        }
+        foreach (bool live in new[] { true, false })
+        foreach (string name in new[] { "empty", "text left", "other composition", "candidate", "missing",
+            "stale", "foreign", "wrong window", "unfocused", "no context", "unavailable", "normal", "moved", "two peers", "wrong thread", "unknown thread", "two threads" }) {
+            bool fallback = live && name is not ("other composition" or "candidate");
+            bool allow = name is "empty" or "text left" or "normal" || fallback;
+            var ch = new FakeLiveChannel();
+            if (name == "two peers") ch.Peers = [10, 11];
+            if (name == "wrong thread") ch.Threads = [8];
+            if (name == "unknown thread") ch.Threads = [];
+            if (name == "two threads") ch.Threads = [7, 8];
+            var flags = TextServiceFocusFlags.HasFocus | TextServiceFocusFlags.CanCompose;
+            if (name == "unfocused") flags &= ~TextServiceFocusFlags.HasFocus;
+            if (name == "unavailable") flags &= ~TextServiceFocusFlags.CanCompose;
+            if (name == "other composition") flags |= TextServiceFocusFlags.OtherComposing;
+            ch.Focus = () => name is "missing" or "normal" ? null : new TextServiceFocusReport(
+                name == "wrong window" ? 501 : 500, name == "foreign" ? 101u : 100u, flags,
+                Environment.TickCount64 - (name == "stale" ? 500 : 0), name == "no context" ? 0u : 1u);
+            int reads = 0, windows = 0;
+            var probes = CleanProbes() with {
+                GetForegroundWindow = () => name == "moved" && ++windows > 1 ? 501 : 500,
+                IsComposing = _ => { reads++; return name is not ("normal" or "other composition"); },
+                IsNonTextEditComposing = _ => name == "candidate"
+            };
+            string content = name == "text left" ? "River" : "";
+            var target = new InsertionTarget("") { Probes = probes, ReadableState = new(500, 100, "f", content, content.Length, 0) };
+            using var cursor = new LiveCursorSession(ch, () => {}, _ => {}, () => {});
+            cursor.BeginTake(CleanFacts() with { LiveEnabled = live }, 10, 1, target);
+            if (live) cursor.ApplyUpdate("Draft");
+            target.ClipboardPrepared = true;
+            var lease = target.PreparedClipboard = new ClipboardLease();
+            var result = await target.DeliverTake("Trail", IntPtr.Zero, false, new CaretSpacing(), () => false, default, liveClear: cursor.ClearBeforePasteAsync);
+            Check("composition " + name, allow ? lease.Dispatches == 1 && lease.LastPutText == (content.Length == 0 ? "Trail" : " Trail")
+                : lease.Dispatches == 0 && result.Status == Delivery.ComposingStatus);
+            Check("accessibility fallback " + name, reads == (fallback || name is "empty" or "text left" or "other composition" or "candidate" ? 0 : 1));
+        }
+
+        foreach (string scenario in new[] { "unconfirmed", "leftover", "clean later", "new context", "other token", "ordinary" }) {
+            var ch = new FakeLiveChannel();
+            uint context = 1;
+            ch.Focus = () => new TextServiceFocusReport(500, 100, TextServiceFocusFlags.HasFocus |
+                TextServiceFocusFlags.CanCompose, Environment.TickCount64, context);
+            for (int i = 0; i < 6; i++) {
+                bool live = i < 3;
+                bool held = scenario != "ordinary" && i >= 2;
+                var lease = new ClipboardLease();
+                if (i == 3 && scenario == "new context") context++;
+                var target = new InsertionTarget("") {
+                    Probes = CleanProbes() with { IsComposing = _ => true },
+                    ReadableState = new(500, 100, "f", "seed", 4, 0), ClipboardPrepared = true,
+                    PreparedClipboard = lease
+                };
+                using var cursor = new LiveCursorSession(ch, () => {}, _ => {}, () => {});
+                cursor.BeginTake(CleanFacts() with { LiveEnabled = live }, 10, context, target);
+                if (live) cursor.ApplyUpdate("River");
+                ch.ClearLeftover = held && scenario == "leftover";
+                ch.AutoAckClear = !(held && i == 2 && scenario != "leftover");
+                if (!ch.AutoAckClear) {
+                    cursor.OnPersonInputInHook(0);
+                    if (scenario is "clean later" or "other token") ch.EmitAck(10, new(scenario == "other token" ? ch.LastToken + 1 : ch.LastToken, ch.LastClearSeq,
+                        TextServiceAckFlags.Ok | TextServiceAckFlags.Cleared, 0));
+                    continue;
+                }
+                var result = await target.DeliverTake("Trail", 0, false, new CaretSpacing(), () => false,
+                    default, liveClear: cursor.ClearBeforePasteAsync);
+                bool refuse = !live && held && scenario is ("unconfirmed" or "leftover" or "other token");
+                Check($"composition {scenario} {i}", refuse ? result.Status == Delivery.ComposingStatus :
+                    result.Sent && lease.Dispatches == 1);
+            }
+        }
+
+        int foreignReads = 0;
+        var moved = new InsertionTarget("") { ApplicationId = "Code", Probes = CleanProbes() with {
+            GetForegroundWindow = () => (IntPtr)501,
+            FocusedElement = () => { foreignReads++; return new object(); },
+            IsEditor = _ => true
+        }};
+        Check("no re-read in another window", !moved.CanMarkFirstDraft() && foreignReads == 0);
+
+        using var table = System.Text.Json.JsonDocument.Parse(File.ReadAllText(SharedData.PathOf("live-cursor/state-table.json")));
+        foreach (var row in table.RootElement.GetProperty("editorTerminalFocus").GetProperty("cases").EnumerateArray())
+        foreach (var app in new[] { "Code", "Cursor", "Windsurf", "VSCodium" }) {
+            var kind = row.GetProperty("beforeMark").GetString();
+            var expected = row.GetProperty("draft").GetString();
+            int reads = 0;
+            var channel = new FakeLiveChannel();
+            var probes = CleanProbes() with {
+                FocusedElement = () => { reads++; return kind == "unreadable" ? null : new object(); },
+                IsUiaPassword = _ => kind == "password",
+                FocusedClassName = _ => kind == "terminal" ? "xterm-helper-textarea" : "",
+                IsEditor = _ => kind is "terminal" or "editor" or "password"
+            };
+            var target = new InsertionTarget("") { ApplicationId = app, Probes = probes };
+            bool preview = false;
+            using var cursor = new LiveCursorSession(channel, () => preview = true, _ => preview = true, () => preview = false);
+            Check("start before reread", cursor.BeginTake(CleanFacts(),10,1,target) && reads == 0);
+            cursor.ApplyUpdate("");
+            Check("empty update must not use the first read", reads == 0);
+            cursor.ApplyUpdate("First"); cursor.ApplyUpdate("Second");
+            Check(app+" first mark "+kind, reads == 1 && preview == (expected=="preview")
+                && (channel.LastMark.Length > 0) == (expected=="cursor") && target.PasswordSeen == (expected=="off"));
+        }
+        foreach (string host in new[] { "WindowsTerminal", "mintty", "Code", "Cursor", "VSCodium", "Windsurf", "conhost" }) {
+            var route = TerminalPaste.Identify("", "", host, host == "conhost" ? null : "xterm-helper-textarea");
+            var channel = new FakeLiveChannel();
+            bool preview = false;
+            using var cursor = new LiveCursorSession(channel, () => preview = true, _ => { }, () => { });
+            Check(host + " waits for qualification", route.Key != PasteKey.None && !route.Qualified && !cursor.BeginTake(CleanFacts(),10,1,new InsertionTarget("") { StartedAt = route }) && preview);
+        }
+
+        foreach (string mode in new[] { "probe", "unqualified", "guard", "off", "secure", "remote", "manual" }) {
+            var channel = new FakeLiveChannel();
+            var target = new InsertionTarget("") {
+                StartedAt = mode == "remote" ? default : new("fixture", mode == "manual" ? PasteKey.Manual : PasteKey.CtrlShiftV, mode != "unqualified"),
+                Remote = mode == "remote"
+            };
+            bool preview = false;
+            using var session = new LiveCursorSession(channel, () => preview = true, _ => preview = true, () => preview = false);
+            var facts = CleanFacts() with { LiveEnabled = mode != "off", StartChecksPassed = mode != "guard", IsPassword = mode == "secure" };
+            bool showing = session.BeginTake(facts, 10, 1, target);
+            session.ApplyUpdate(new string('a', 200) + "\r\nNew line");
+            Check("guarded terminal draft " + mode, showing == (mode == "probe")
+                && preview == (mode is "unqualified" or "guard" or "manual" or "remote")
+                && (showing ? channel.LastMark == "… New line" : channel.Events.Count == 0));
+            channel.EmitFocus(10, new TextServiceFocusReport(500, 100,
+                TextServiceFocusFlags.HasFocus | TextServiceFocusFlags.IsPassword | TextServiceFocusFlags.CanCompose, 2, ContextId: 1));
+            session.ApplyUpdate("Later");
+            Check("reported password stops draft " + mode, target.PasswordSeen && !preview &&
+                (!showing || channel.LastClearSeq != 0 && session.UpdatesSent == 1));
+        }
 
         // 1. Clear-then-paste ordering: clear confirms BEFORE clipboard put/paste, preview never shown
         {

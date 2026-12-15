@@ -62,17 +62,42 @@ internal static partial class Program
             if (File.Exists(report)) File.Delete(report);
         }
     }
+    static async Task DamagedRestart()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try {
+            await using var listener = new Whisper(root.FullName, root.FullName) { SelectedEngine = () => SpeechListeners.Base };
+            Directory.CreateDirectory(Path.GetDirectoryName(listener.Executable)!);
+            File.WriteAllBytes(listener.Executable, []);
+            Directory.CreateDirectory(Path.GetDirectoryName(listener.ModelPath)!);
+            using (var file = File.Create(listener.ModelPath)) file.SetLength(LiveSpeechModel.Bytes);
+            var pipeline = new DictationPipeline(new StateStore(root.FullName), listener, new LocalTextModel(root.FullName));
+            try { await pipeline.Prepare("unused.wav", 1, root.FullName, (_, _) => {}, default); }
+            catch (RecognitionFailure failure) when (failure.InnerException is InvalidDataException) {
+                Check("damaged listener before first request", failure.Retryable && listener.WorkerId == null && listener.BaseDamaged);
+                return;
+            }
+            throw new Exception("same-size damaged listener should fail its checksum");
+        } finally { root.Delete(true); }
+    }
+
     [STAThread] static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--close-windows") return CloseWindows(args[1]);
         if (args.Length == 5 && args[0] == "--w043-engine") return Windows043(args[1], args[2], args[3], args[4]).GetAwaiter().GetResult();
         if (args.Length == 2 && args[0] == "--update-helper") return RunUpdateHelper(args[1]);
         if (args.Length > 0 && args[0] == "--architecture-speech") return ArchitectureSpeech(args[1], args[2]).GetAwaiter().GetResult();
         if (args.Length > 0 && args[0] == "--model") return ModelChecks(args[1]);
-        if (args.Length == 0 || args[0] is "--updates-only" or "--controls-only" or "--w044-delivery-only" or "--templates-only" or "--learn-keys-only" or "--insertion-only" or "--scroll-only" or "--tray-only" or "--speech-models-only" or "--s3-only" or "--s4-only" or "--clipboard-only") { try { return LaunchPrivate(args.Length > 0 ? args[0] : ""); } catch (Exception error) { Console.Error.WriteLine(error); return 1; } }
+        if (args.Length == 0 || args[0] is "--notice-only" or "--updates-only" or "--controls-only" or "--w044-delivery-only" or "--templates-only" or "--learn-keys-only" or "--insertion-only" or "--scroll-only" or "--tray-only" or "--speech-models-only" or "--s3-only" or "--s4-only" or "--clipboard-only") { try { return LaunchPrivate(args.Length > 0 ? args[0] : ""); } catch (Exception error) { Console.Error.WriteLine(error); return 1; } }
         using var reportWriter = new StreamWriter(args[1]) { AutoFlush = true }; Console.SetOut(reportWriter); Console.SetError(reportWriter);
         try {
             Check("isolated window station", ObjectName(GetProcessWindowStation()) == args[2]);
             Check("isolated desktop", ObjectName(GetThreadDesktop(GetCurrentThreadId())) == "fixture");
+            if (args.Length == 3 || args.Contains("--speech-models-only")) DamagedRestart().GetAwaiter().GetResult();
+            if (args.Contains("--notice-only")) {
+                NativeListenerOffer();
+                return 0;
+            }
             if (args.Contains("--insertion-only")) { NativeInsertion(); NativeLiveTyping(); NativeReplaceEnd(); NativeRoundTwo(); Console.WriteLine($"{passed} native insertion/caret checks passed."); return 0; }
             if (args.Contains("--learn-keys-only")) { _ = Application.Current ?? new PFlow.Windows.Program { ShutdownMode = ShutdownMode.OnExplicitShutdown }; NativeHotkeys(); NativeKeyCapture(); NativeKeyRule(); Console.WriteLine($"{passed} native learned-key checks passed."); return 0; }
             if (args.Contains("--clipboard-only")) { using var owner = new HwndSource(new HwndSourceParameters("pFlow private clipboard fixture") { Width = 10, Height = 10 }); NativeClipboardPrivacy(owner.Handle); NativeDeferredClipboard(owner.Handle); NativeClipboardLatency(); Console.WriteLine($"{passed} native clipboard return checks passed."); return 0; }
@@ -198,7 +223,7 @@ internal static partial class Program
         try {
             await using var whisper = new Whisper(directory, assets);
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
-            await whisper.Prewarm();
+            await whisper.LoadChoice(deadline.Token);
             int? worker = whisper.WorkerId;
             var bytes = File.ReadAllBytes(audio); int data = bytes.AsSpan().IndexOf("data"u8) + 8;
             var all = MemoryMarshal.Cast<byte, short>(bytes.AsSpan(data, (bytes.Length - data) & ~1)).ToArray();

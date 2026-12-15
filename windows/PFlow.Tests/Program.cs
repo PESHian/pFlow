@@ -2,22 +2,6 @@ using PFlow.Core;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-KeepMoveChecks.Run();
-DeliverySpacingChecks.Run();
-LiveCursorChecks.Run();
-SettingsChecks.Run();
-await ParakeetPiecesChecks.Run();
-ListenerDefaultChecks.Run();
-if (args.Contains("--w043-only")) { Windows043Checks.Run(); await ParakeetDownloadChecks.Run(); return; }
-if (args.Contains("--listener-default-only")) return;
-if (args.Contains("--parakeet-only")) { SpeechChecks.Run(); await LiveTextChecks.Run(); return; }
-await DictionarySpellingChecks.Run();
-if (args.Contains("--dictionary-only")) return;
-
-if (args.Contains("--spoken-template-only")) { SpokenTemplateChecks.Run(); return; }
-SpokenTemplateChecks.Run();
-
-if (args.Contains("--updates-network-only")) { await UpdateChecks.Network(); return; }
 if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
     var planner = new FinishedPiecePlanner(); var cuts = new List<long>(); var plan = new List<object>(); byte[] pcm = File.ReadAllBytes(args[1]);
     for (int at = 0; at < pcm.Length; at += 3200) {
@@ -28,6 +12,23 @@ if (args.Length == 2 && args[0] is "--cut-pcm" or "--plan-pcm") {
     }
     Console.WriteLine(args[0] == "--cut-pcm" ? JsonSerializer.Serialize(cuts) : JsonSerializer.Serialize(plan)); return;
 }
+
+KeepMoveChecks.Run();
+DeliverySpacingChecks.Run();
+LiveCursorChecks.Run();
+SettingsChecks.Run();
+await ParakeetPiecesChecks.Run();
+ListenerDefaultChecks.Run();
+if (args.Contains("--w043-only")) { Windows043Checks.Run(); await ListenerChecks.Run(); return; }
+if (args.Contains("--listener-default-only")) return;
+if (args.Contains("--parakeet-only")) { SpeechChecks.Run(); await LiveTextChecks.Run(); return; }
+await DictionarySpellingChecks.Run();
+if (args.Contains("--dictionary-only")) return;
+
+if (args.Contains("--spoken-template-only")) { SpokenTemplateChecks.Run(); return; }
+SpokenTemplateChecks.Run();
+
+if (args.Contains("--updates-network-only")) { await UpdateChecks.Network(); return; }
 if (args.Contains("--w044-only")) { SpokenTemplateChecks.Run(); return; }
 if (args.Contains("--w031-only")) { QuietMicChecks.Run(); return; }
 if (args.Contains("--capture-only")) { KeyCaptureChecks.Run(); ActivationKeyRuleChecks.Run(); return; }
@@ -42,7 +43,7 @@ if (args.Contains("--diagnostics-only")) { DiagnosticChecks.Run(); ScrollGlideCh
 if (args.Contains("--s3-only")) { WaveformChecks.Run(); IdentityChecks.Run(); return; }
 if (args.Contains("--s4-only")) { await TroubleshootingLogChecks.Run(); await EditorPlaceholderChecks.Run(); DiagnosticChecks.Run(); await WordsShownChecks.Run(); return; }
 Windows043Checks.Run();
-await ParakeetDownloadChecks.Run();
+await ListenerChecks.Run();
 QuietMicChecks.Run();
 UpdateChecks.Run();
 if (!args.Contains("--hotkeys-only")) await UpdateChecks.Network();
@@ -458,26 +459,15 @@ static class ListenerDefaultChecks
         string root = Path.Combine(Path.GetTempPath(), "pflow-listener-" + Guid.NewGuid());
         try {
             var fresh = new StateStore(Path.Combine(root, "fresh"));
-            Check(fresh.Preferences.SpeechListener == SpeechListeners.Parakeet && !fresh.TakeListenerNotice(), "fresh default/no notice");
-            fresh.SavePreferences(); Check(!new StateStore(fresh.DirectoryPath).TakeListenerNotice(), "fresh restart");
+            Check(fresh.Preferences.SpeechListener == SpeechListeners.Parakeet, "fresh default");
+            fresh.SavePreferences(); Check(new StateStore(fresh.DirectoryPath).Preferences.SpeechListener == SpeechListeners.Parakeet, "fresh restart");
             foreach (string saved in new[] { "{}", "{\"speechListener\":\"whisper\"}", "{\"speechListener\":\"parakeet\"}" }) {
                 string path = Path.Combine(root, Guid.NewGuid().ToString()); Directory.CreateDirectory(path); File.WriteAllText(Path.Combine(path, "settings.json"), saved);
                 var update = new StateStore(path); string expected = saved.Contains("parakeet") ? SpeechListeners.Parakeet : SpeechListeners.Whisper;
-                Check(update.Preferences.SpeechListener == expected && update.TakeListenerNotice() == (expected != SpeechListeners.Parakeet), "update preserves choice/notice");
-                Check(!new StateStore(path).TakeListenerNotice(), "notice once after keep/close");
-                update.SwitchToParakeet();
-                var switched = new StateStore(path); Check(switched.Preferences.SpeechListener == SpeechListeners.Parakeet && !switched.TakeListenerNotice(), "switch sticks/no repeat");
+                update.SavePreferences();
+                Check(new StateStore(path).Preferences.SpeechListener == expected, "update preserves choice");
             }
-            string blockedPath = Path.Combine(root, "blocked"); Directory.CreateDirectory(blockedPath);
-            File.WriteAllText(Path.Combine(blockedPath, "settings.json"), "{\"speechListener\":\"whisper\",\"templateCatalogVersion\":2}");
-            var blocked = new StateStore(blockedPath); Directory.CreateDirectory(Path.Combine(blockedPath, "settings.json.new"));
-            try { blocked.TakeListenerNotice(); throw new Exception("Notice save should fail"); } catch (UnauthorizedAccessException) { }
-            Check(!blocked.Preferences.ListenerNoticeSeen, "failed notice write retries");
-            try { blocked.SwitchToParakeet(); throw new Exception("Switch save should fail"); } catch (UnauthorizedAccessException) { }
-            Check(blocked.Preferences.SpeechListener == SpeechListeners.Whisper, "failed switch keeps current listener");
-            Directory.Delete(Path.Combine(blockedPath, "settings.json.new"));
-            Check(blocked.TakeListenerNotice(), "notice succeeds after write restored");
-            Console.WriteLine("Listener default/update/notice-once PASS");
+            Console.WriteLine("Listener default/update PASS");
         } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
     static void Check(bool value, string name) { if (!value) throw new Exception(name); }

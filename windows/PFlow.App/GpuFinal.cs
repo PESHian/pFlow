@@ -28,6 +28,7 @@ internal sealed class GpuFinal : IAsyncDisposable
     readonly object state = new();
     int failureSessions;
     bool emptyResult;
+    internal bool AnsweredEmpty => emptyResult;
     double cpuMs;
     volatile bool stopped, takeStarted;
     string? key;

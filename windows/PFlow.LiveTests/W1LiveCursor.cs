@@ -20,6 +20,7 @@ using TriggerAction = PFlow.Core.TriggerAction;
 internal static partial class Program
 {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out W1Rect rect);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int nCmdShow);
     [DllImport("user32.dll", EntryPoint = "GetGUIThreadInfo")] static extern bool W1GetGUIThreadInfo(uint threadId, ref W1GuiThreadInfo info);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref W1Point pt);
@@ -537,6 +538,14 @@ internal static partial class Program
             }
 
             RequirePrivateClipboard();
+            // On a real desktop, restoring the preview must leave the editor in front.
+            bool minimize = label == "hook-13";
+            if (minimize) {
+                Check("W10 Notepad in front before minimize", preview.IsVisible && Native.GetForegroundWindow() == win);
+                ShowWindow(preview.Handle, 7);
+                await Task.Delay(100);
+                Check("W10 preview minimized with Notepad still in front", IsIconic(preview.Handle) && Native.GetForegroundWindow() == win);
+            }
             // Release trigger key (or second tap for continuous) to trigger Program.DelayedFinish -> Program.Finish.
             if (continuous) {
                 Native.Send(Person(0xA5, false, true)); await Task.Delay(45);
@@ -561,11 +570,13 @@ internal static partial class Program
             var waitEnd = Stopwatch.StartNew();
             while (waitEnd.ElapsedMilliseconds < (longScript == null ? 45000 : 3600000) && (AppBusy() || AppPhase() is Phase.Recording or Phase.Continuous or Phase.Processing or Phase.Inserting)) {
                 if (AppPreviewActive() || preview.IsVisible) previewSeen = true;
+                if (minimize && Native.GetForegroundWindow() != win) throw new Exception("W10 focus left Notepad");
                 if (AppPhase() == Phase.Inserting) ObserveLanding();
                 await Task.Delay(50);
             }
             ObserveLanding();
             await Task.Delay(300);
+            if (minimize) Check("W10 editor retained focus through delivery", Native.GetForegroundWindow() == win && !IsIconic(preview.Handle));
             WaveRecorder.TestAudioPcm = null;
             if (control && samples.Count > 0) {
                 controlArea = area;

@@ -14,6 +14,48 @@ static class ParakeetPiecesChecks
         Array.Clear(input, 31 * rate, rate / 2);
         Array.Clear(input, 86 * rate + rate / 20, rate / 10);
         Array.Clear(input, 118 * rate, rate / 2);
+        string wav = Path.GetTempFileName();
+        try {
+            using (var output = File.Create(wav)) {
+                output.Position = 44;
+                output.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(input.AsSpan()));
+            }
+            int offset = 0;
+            var replay = new ParakeetPieces((samples, _, _) => {
+                foreach (float sample in samples)
+                    if (sample != input[offset++] / 32768f) throw new Exception("replay skipped or repeated samples");
+                return Task.FromResult<string?>("ok");
+            }, default);
+            await replay.ReadRecording(wav, default);
+            Check(await replay.Finish(input.Length, default) != null && offset == input.Length, "replay reads exact recording in pieces");
+        } finally { File.Delete(wav); }
+        // MemoryStream reads synchronously. The only reason to stop reading is the pending piece.
+        using (var audio = new MemoryStream(new byte[44 + 64 * rate * 2])) {
+            var held = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var limited = new ParakeetPieces((_, _, _) => held.Task, default);
+            var reading = limited.ReadRecording(audio, default);
+            Check(!reading.IsCompleted && audio.Position < audio.Length && limited.Cuts == 1, "wait for each piece before reading more");
+            held.SetResult("ok");
+            await reading;
+            Check(limited.Cuts == 2, "resume after worker answers");
+        }
+        var gate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int consumed = 0;
+        var memory = new ParakeetPieces((samples, _, _) => {
+            foreach (var sample in samples)
+                if (sample != input[consumed++] / 32768f) throw new Exception("PCM mismatch");
+            return gate.Task;
+        }, default);
+        var feeding = memory.FeedAsync(input, default);
+        Check(!feeding.IsCompleted && memory.Cuts == 1, "PCM waits for the listener");
+        gate.SetResult("ok");
+        await feeding;
+        Check(await memory.Finish(input.Length, default) != null && consumed == input.Length, "PCM and WAV partition equally");
+        try { await memory.FeedAsync(input, new CancellationToken(true)); throw new Exception("ignored replay cancel"); }
+        catch (OperationCanceledException) { }
+        var quiet = new ParakeetPieces((_, _, _) => Task.FromResult<string?>(""), default);
+        quiet.Append(new short[32 * rate]);
+        Check(await quiet.Finish(32 * rate, default) == "", "completed quiet recording is empty, not a worker failure");
         var coverage = new FinishedPiecePlanner(parakeet: true);
         coverage.Append(input);
         var piecesOut = new List<FinishedPiece>();

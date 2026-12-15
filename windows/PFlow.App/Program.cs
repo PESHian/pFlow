@@ -8,6 +8,7 @@ internal sealed partial class Program : Application
 {
     StateStore store = null!;
     Whisper whisper = null!;
+    ListenerSession listeners = null!;
     LocalTextModel textModel = null!;
     Capsule capsule = null!;
     LivePreview preview = null!;
@@ -35,8 +36,8 @@ internal sealed partial class Program : Application
     InsertionTarget? target;
     CancellationTokenSource? session, stopDelay;
     string? sessionDirectory;
+    FailedTake? currentTake;
     Phase phase = Phase.Idle;
-    bool quitting;
     readonly OperationGate operations = new();
     long sessionId;
     // The Live text mode the current take read when it began.
@@ -47,12 +48,14 @@ internal sealed partial class Program : Application
     {
         // Children inherit this mode: a missing optional GPU DLL must never open a Windows error box.
         NativeErrorDialogs.Suppress();
+        if (args is ["--keep-listeners", "setup" or "update"])
+            return KeepListeners(ThisCopy.Identity, Environment.GetEnvironmentVariable("LOCALAPPDATA"), AppContext.BaseDirectory, args[1] == "update");
         if (InstalledCopies.RunsFromPackage(Environment.ProcessPath ?? "")) { MessageBox.Show("Install pFlow first: double-click pFlow Setup.", "pFlow by Pesh"); return 0; }
         if (args.Contains(UninstallEntry.UninstallSwitch)) return Uninstaller.Run(args.Contains("--quiet"));
         var app = new Program();
         // An older copy left by an install elsewhere gives way; a copy of this version or newer stays,
         // and opening pFlow again (desktop or Start shortcut) opens that copy's Settings.
-        if (!app.single.WaitOne(0) && !StaleCopies.TakeOverFromOlderCopy(app.single)) { StaleCopies.AskRunningCopyToOpenSettings(); return 0; }
+        if (!StaleCopies.Acquire(app.single, 0) && !StaleCopies.TakeOverFromOlderCopy(app.single, StaleCopies.AskRunningCopyToOpenSettings)) return 0;
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         app.DispatcherUnhandledException += (_, e) => { e.Handled = true; app.Failure(e.Exception); };
         app.Startup += (_, _) => app.Start(args);
@@ -65,6 +68,13 @@ internal sealed partial class Program : Application
             isActivationKey,
             () => Volatile.Read(ref liveCursor)?.OnPersonInputInHook(LiveCursorState.L5ClearHoldMs));
 
+    async Task StartListeners()
+    {
+        await listeners.Scan();
+        if (ThisCopy.Identity.IsRelease && !quitting && listeners.Active != null)
+            PreviousInstalls.AfterStart(() => quitting || recorder != null || operations.Busy, InsertionLog.Record);
+    }
+
     void Start(string[] args)
     {
         try {
@@ -73,22 +83,22 @@ internal sealed partial class Program : Application
             StaleCopies.ListenForOpenSettings(() => Dispatcher.InvokeAsync(OpenSettings)); StaleCopies.ListenForUninstall(() => Dispatcher.InvokeAsync(QuitForUninstall));
             _ = Task.Run(Uninstaller.Register);
             textModel = new LocalTextModel(directory);
+            bool first = !Directory.Exists(directory);
             store = LoadStartupStore(directory, textModel);
             // W5: Settings > Troubleshooting log, off unless the person turned it on: the old always-on files go, and
             // while it is off nothing is written anywhere (no file, no take kept in memory).
             InsertionLog.Log = TroubleshootingLog.Start(directory, store.Preferences.TroubleshootingLog, Diagnostics.Recorder);
             // The diagnostic recorder's compact lines (what typing did, why it stopped) go to the log too.
             Diagnostics.Recorder.Compact = InsertionLog.Append;
-            whisper = new Whisper(directory) { SelectedEngine = () => SpeechListeners.Resolve(store.Preferences.SpeechListener) };
+            whisper = Whisper.Installed(directory, SpeechListeners.Resolve(store.Preferences.SpeechListener));
+            listeners = new ListenerSession(store, whisper, () => starting.Starting || recorder != null || operations.Busy || failures?.Busy == true || updateApplying,
+                next => { whisper = next; next.PrepareGpu(); }) { Offer = first && store.Preferences.SpeechListener == SpeechListeners.Base };
             if (whisper.OwnCopyNote is { } ownCopy) InsertionLog.Record(ownCopy);
             try { whisper.SweepPartials(); textModel.SweepPartials(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             // The speech models 0.1.25 could download are gone since 0.1.26: their files, checked by size and checksum, are
             // deleted in the background (the worker never reads them).
             _ = Task.Run(() => { try { whisper.RemoveRetiredModels(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { } });
-            _ = Task.Run(async () => { try { await whisper.Prewarm(); } catch { /* Recording retries and reports a load error when needed. */ } });
-            _ = Task.Run(async () => { try { await textModel.Prewarm(); } catch { /* The next take verifies the file and reports it. */ } });
-            // Only our abandoned private recording folders are removed. History/settings remain.
-            foreach (var stale in Directory.EnumerateDirectories(directory, "recording-*")) Directory.Delete(stale, true);
+            if (store.Preferences.UseLocalAI) _ = Task.Run(async () => { try { await textModel.Prewarm(); } catch { /* The next take verifies the file and reports it. */ } });
             capsule = new Capsule(store);
             capsule.AudioLevel = () => recorder?.Level ?? 0;
             preview = new LivePreview(store) { KeepOpen = true };
@@ -116,45 +126,14 @@ internal sealed partial class Program : Application
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(RefreshTrayIcon);
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(RefreshTrayIcon);
             tray.DoubleClick += (_, _) => Dispatcher.Invoke(OpenSettings);
-            if (args.Contains("--settings")) OpenSettings();
-            if (TakeNotice(store.TakeListenerNotice)) {
-                OpenSettings();
-                var notice = new Window { Title = "A new listener is here", Width = 440, SizeToContent = SizeToContent.Height,
-                    Owner = settings, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
-                notice.Resources.MergedDictionaries.Add((ResourceDictionary)Application.LoadComponent(ThisCopy.Component("SettingsStyles.xaml")));
-                PeshTheme.Apply(notice, store.Preferences);
-                notice.SetResourceReference(Window.BackgroundProperty, "PeshBackground"); notice.SetResourceReference(Window.ForegroundProperty, "PeshText");
-                var panel = new System.Windows.Controls.StackPanel { Margin = new Thickness(20) };
-                panel.Children.Add(new System.Windows.Controls.TextBlock { Text = "It can pick words by their meaning. Switch to it, or keep your current listener. You can change this in Settings any time.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 16) });
-                foreach (var label in new[] { "Switch to the new listener", "Keep my current listener" }) {
-                    var button = new System.Windows.Controls.Button { Content = label, IsDefault = label == "Switch to the new listener", IsCancel = label == "Keep my current listener", Margin = new Thickness(0, 4, 0, 4), Padding = new Thickness(12, 8, 12, 8) };
-                    button.Click += async (_, _) => {
-                        if (label == "Switch to the new listener") {
-                            if (!whisper.ParakeetFilesPresent) {
-                                MessageBox.Show("In Settings, under Speech listener, download Parakeet. Whisper keeps working while it downloads. Then choose Parakeet to switch.", "Download Parakeet before switching");
-                                notice.Close(); return;
-                            }
-                            button.IsEnabled = false;
-                            try { await whisper.ParakeetModelDownload.Verify(CancellationToken.None); }
-                            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { button.IsEnabled = true; MessageBox.Show("The Parakeet model could not be checked. Your current listener is still selected.", "pFlow"); return; }
-                            try { store.SwitchToParakeet(); }
-                            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { button.IsEnabled = true; MessageBox.Show("Your listener choice could not be saved. Your current listener is still selected.", "pFlow"); return; }
-                            notice.Close(); settings?.Close(); OpenSettings(); return;
-                        }
-                        notice.Close();
-                    };
-                    panel.Children.Add(button);
-                }
-                notice.Content = panel; notice.ShowDialog();
-            }
+            listeners.Switched += Notify;
+            _ = StartListeners();
+            if (args.Contains("--settings") || listeners.Offer) OpenSettings();
             // Once per start: where pFlow is and how to dictate. Goes away on its own.
-            prompt.ShowNotice(StartNotice.Body(KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))), StartNotice.Settings, TimeSpan.FromSeconds(12));
+            prompt.ShowNotice(args.Contains("--update-failed")
+                ? "The update did not finish. pFlow is still working as before. You can try the update again."
+                : StartNotice.Body(KeyLabels.Name(ActivationKeys.Resolve(store.Preferences.ActivationKey))), StartNotice.Settings, TimeSpan.FromSeconds(12));
         } catch (Exception error) { MessageBox.Show(error.Message, "pFlow could not start"); Quit(); }
-    }
-    bool TakeNotice(Func<bool> take)
-    {
-        try { return take(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { InsertionLog.Record("notice not saved: " + error.GetType().Name); return false; }
     }
     internal Forms.ContextMenuStrip CreateTrayMenu()
     {
@@ -242,7 +221,7 @@ internal sealed partial class Program : Application
             if (preview) player.Play(); else player.PlaySync();
         } catch (Exception) { } // A sound failure must never interrupt a take.
     }
-    void OnTrigger(TriggerAction action)
+    async void OnTrigger(TriggerAction action)
     {
         if (quitting || updateApplying || keyboard.Capturing) return;
         long at = keyboard.ActionTime > 0 ? keyboard.ActionTime : Environment.TickCount64;
@@ -265,7 +244,7 @@ internal sealed partial class Program : Application
             try {
                 Diagnostics.Recorder.BeginTake(new DiagField("trigger", action == TriggerAction.Continuous ? "double tap (hands-free)" : "hold"),
                     new DiagField("key", store.Preferences.ActivationKey), new DiagField("liveText", LiveTextModes.Resolve(store.Preferences.LiveTextMode)));
-                if (!whisper.FilesPresent) throw new InvalidOperationException("Install the Whisper model in Settings first. The complete Windows package must include its engine.");
+                if (!whisper.FilesPresent) throw new InvalidOperationException("No listener is ready. Run pFlow Setup again.");
                 sessionId = operations.Start(); takePressed = at;
                 listening = new WaveRecorder(); microphoneOpenMs = Environment.TickCount64 - at;
                 session = new CancellationTokenSource(TimeSpan.FromHours(2));
@@ -274,15 +253,24 @@ internal sealed partial class Program : Application
                 caretSpacing.OnWindowChanged(Native.GetForegroundWindow().ToInt64());
                 // Captured first: hiding the card could activate another window, which must never become the target.
                 target = InsertionTarget.Capture(); captureMs = Environment.TickCount64 - at;
-                prompt.Dismiss();
+                if (failures == null) {
+                    failures = new FailedRecordings(store, (take, token) =>
+                        Task.Run(() => take.Replay(store, textModel, Whisper.Installed, token), token));
+                    prompt.Attach(failures);
+                }
+                currentTake = FailedTake.Capture(store, target, whisper.SelectedEngine());
+                // The microphone is already open. HeldAudio buffers the beginning until the listener is free.
+                prompt.HideForTake();
+                await failures.BeginCapture();
+                if (quitting) throw new OperationCanceledException();
                 InsertionLog.Record("take: app=" + target.LogName + " field=" + target.Kind + " live=" + LiveTextModes.Resolve(store.Preferences.LiveTextMode) + " copy=" + store.Preferences.CopyDictationToClipboard);
-                sessionDirectory = Path.Combine(store.DirectoryPath, "recording-" + Guid.NewGuid()); Directory.CreateDirectory(sessionDirectory);
+                sessionDirectory = currentTake.Folder; Directory.CreateDirectory(sessionDirectory);
                 string mode = takeMode = LiveTextModes.Resolve(store.Preferences.LiveTextMode);
                 firstLiveAt = 0;
                 LiveRecognizer recognizer = null!;
                 recognizer = new LiveRecognizer(unchecked((uint)sessionId), whisper, store.Preferences.Language,
                     update => Dispatcher.InvokeAsync(() => ShowLive(recognizer, update)), () => Dispatcher.InvokeAsync(() => LiveStopped(recognizer)),
-                    vocabulary: store.Preferences.RecognitionTerms, liveEnabled: LiveTextModes.ShowsPreview(mode), takeCancel: session.Token);
+                    vocabulary: store.Preferences.RecognitionTerms, liveEnabled: LiveTextModes.ShowsPreview(mode), takeCancel: session.Token, preferences: currentTake.Settings);
                 live = recognizer; transcript.Begin(recognizer.SessionName);
                 bool liveOn = LiveTextModes.ShowsPreview(mode);
                 var (startOk, imeComp) = target.CheckLiveCursorStart();
@@ -311,7 +299,7 @@ internal sealed partial class Program : Application
                 var cursorSession = textService == null ? null : new LiveCursorSession(
                     textService,
                     onShowPreview: () => Dispatcher.InvokeAsync(() => {
-                        if (!ReferenceEquals(live, recognizer)) return;
+                        if (!ReferenceEquals(live, recognizer) || takeTarget.PasswordSeen) return;
                         if (!previewBackupActive) {
                             previewBackupActive = true;
                             preview.Begin();
@@ -320,7 +308,7 @@ internal sealed partial class Program : Application
                         UpdatePreview();
                     }),
                     onUpdatePreview: words => Dispatcher.InvokeAsync(() => {
-                        if (ReferenceEquals(live, recognizer) && previewBackupActive) preview.ShowText(words);
+                        if (ReferenceEquals(live, recognizer) && previewBackupActive && !takeTarget.PasswordSeen) preview.ShowText(words);
                     }),
                     onHidePreview: () => Dispatcher.InvokeAsync(() => {
                         if (ReferenceEquals(live, recognizer)) { previewBackupActive = false; preview.Clear(); }
@@ -328,7 +316,7 @@ internal sealed partial class Program : Application
                     log: InsertionLog.Record);
                 var oldCursor = Interlocked.Exchange(ref liveCursor, cursorSession);
                 oldCursor?.Dispose();
-                bool atCursor = cursorSession != null && cursorSession.BeginTake(cursorFacts, focusHit?.ConnectionId ?? 0, focusReport?.ContextId ?? 0);
+                bool atCursor = cursorSession != null && cursorSession.BeginTake(cursorFacts, focusHit?.ConnectionId ?? 0, focusReport?.ContextId ?? 0, target);
                 if (liveOn) InsertionLog.Record("live: start=" + (atCursor ? "cursor" : "preview") + " reg=" + (serviceReg ? 1 : 0) + " focus=" + (focusReport != null ? 1 : 0));
                 var finalPieces = whisper.BeginPieces(store.Preferences.Language, session.Token);
                 listening.Keep(Path.Combine(sessionDirectory, "audio.wav"), block => {
@@ -347,13 +335,13 @@ internal sealed partial class Program : Application
                 try { listening?.Dispose(); } catch (IOException) { /* Still stopping; its audio was dropped first (WaveRecorder.Dispose). */ }
                 Cancel();
                 if (operations.Complete(sessionId)) {
-                    session?.Dispose(); session = null; sessionId = 0;
+                    session?.Dispose(); session = null; sessionId = 0; currentTake = null; failures?.EndCapture();
                     if (sessionDirectory != null && Directory.Exists(sessionDirectory)) Directory.Delete(sessionDirectory, true);
                     sessionDirectory = null;
                 }
                 whisper.TakeEnded();
                 Diagnostics.Recorder.EndTake(new DiagField("result", "could not start"), new DiagField("reason", PrivateLog.Reason(error)));
-                Failure(error);
+                if (!quitting) Failure(error);
                 return;
             }
             AfterStart();
@@ -396,6 +384,7 @@ internal sealed partial class Program : Application
         if (recorder == null || target == null || session == null) return;
         var active = recorder; recorder = null; var originalTarget = target; var cancellation = session; string folder = sessionDirectory!; long owner = sessionId;
         var takeLive = live; var takeCursor = Volatile.Read(ref liveCursor); string? liveWords = null;
+        bool retained = false;
         double seconds = 0; bool processing = false, tooShort = false; long pressed = takePressed;
         var timing = new Dictionary<string, double> { ["releaseDelayMs"] = elapsed.Elapsed.TotalMilliseconds,
             ["microphoneOpenMs"] = microphoneOpenMs, ["captureMs"] = captureMs, ["holdMs"] = stopped - pressed };
@@ -425,17 +414,24 @@ internal sealed partial class Program : Application
                 InsertionLog.Record("live: end=" + (takeCursor.UsingCursor ? "cursor" : "preview") + " shown=" + takeCursor.ConfirmedShownUpdates + " updates=" + takeCursor.UpdatesSent + " leftover=" + (takeCursor.LeftoverReported ? 1 : 0));
             InsertionLog.Record("take done: " + seconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, status=" + result.Status);
             outcome = result.Status;
-            if (result.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, capsule.Handle, offer.Card);
+            if (result.Prompt is { } offer) prompt.ShowWords(offer.Text, offer.Reason, capsule.Handle, offer.Card, offer.Terminal);
             else { prompt.Dismiss(); if (result.Notice != null) Notify(result.Notice); }
 
+        } catch (RecognitionFailure error) when (error.Retryable) {
+            if (!quitting && !cancellation.IsCancellationRequested && owner == sessionId && currentTake != null) {
+                currentTake.Seconds = seconds;
+                retained = failures!.Keep(currentTake, cancellation.Token);
+                outcome = "failed";
+            }
+            Set(Phase.Canceled);
         } catch (OperationCanceledException) { InsertionLog.Record("take canceled"); outcome = "canceled"; Set(Phase.Canceled); }
         catch (Exception error) { InsertionLog.Record("take failed: " + InsertionLog.Reason(error)); outcome = "failed"; Failure(error); }
         finally {
             takePower.End();
             if (ReferenceEquals(live, takeLive)) EndLive();
             active.Dispose(); cancellation.Dispose(); if (ReferenceEquals(session, cancellation)) session = null;
-            if (Directory.Exists(folder)) Directory.Delete(folder, true);
-            if (operations.Complete(owner)) { sessionDirectory = null; sessionId = 0; keyboard.Reset(); }
+            if (!retained && Directory.Exists(folder)) Directory.Delete(folder, true);
+            if (operations.Complete(owner)) { currentTake = null; sessionDirectory = null; sessionId = 0; keyboard.Reset(); failures?.EndCapture(); }
             whisper.TakeEnded();
             InsertionTarget.Landing = null;
             timing["firstLiveUpdateMs"] = firstLiveAt == 0 ? -1 : firstLiveAt - pressed;
@@ -471,31 +467,36 @@ internal sealed partial class Program : Application
             sessionDirectory = null; session?.Dispose(); session = null;
             operations.Complete(sessionId); sessionId = 0;
         }
-        EndLive(); if (!operations.Busy) whisper.TakeEnded(); keyboard?.Reset(); if (phase != Phase.Inserting) Set(Phase.Canceled);
+        EndLive(); if (!operations.Busy) { currentTake = null; whisper.TakeEnded(); failures?.EndCapture(); } keyboard?.Reset(); if (phase != Phase.Inserting) Set(Phase.Canceled);
     }
     void Failure(Exception error) { Set(Phase.Failed, error.Message); Notify(error.Message); }
     void Notify(string text) { if (tray != null) { tray.BalloonTipTitle = "pFlow by Pesh"; tray.BalloonTipText = text; tray.ShowBalloonTip(6000); } }
     void OpenSettings()
     {
         if (settings != null) { settings.Activate(); return; }
-        settings = new SettingsWindow(store, whisper, textModel, keyboard, () => { capsule.ApplyTheme(); preview.ApplyTheme(); prompt.ApplyTheme(); }, () => operations.Busy || updateApplying, OpenUpdates);
+        listeners.Inspect();
+        settings = new SettingsWindow(store, whisper, textModel, keyboard, () => { capsule.ApplyTheme(); preview.ApplyTheme(); prompt.ApplyTheme(); }, () => operations.Busy || updateApplying, OpenUpdates, listeners);
         settings.Closed += (_, _) => settings = null; settings.Show();
     }
     void OpenHistory() { OpenSettings(); settings?.OpenHistoryPage(); }
-    /// The uninstaller asked: quit as soon as no take (recording, recognizing, inserting) and no clipboard
-    /// restore is under way, so a take in progress still reaches the app and History (the uninstaller waits
-    /// up to 90 s and never ends pFlow by force).
+    // Setup, a newer copy and uninstall all ask through the same event.
+    // A timeout leaves the take alone. Quit's teardown deadline starts only once safe.
     async void QuitForUninstall()
     {
-        for (int i = 0; i < 170 && (recorder != null || operations.Busy || phase == Phase.Inserting || ClipboardLease.Waiting); i++) await Task.Delay(500);
-        Quit();
+        if (await ClosePolicy.Ready(() => starting.Starting || recorder != null || operations.Busy ||
+            phase == Phase.Inserting || ClipboardLease.Waiting || updateApplying, StaleCopies.UninstallerRunning, Task.Delay)) Quit();
     }
     async void Quit()
     {
         if (phase == Phase.Inserting || ClipboardLease.Waiting) { Notify("pFlow is restoring your clipboard. Quit when insertion ends."); return; }
-        quitting = true; Cancel();
-        while (operations.Busy) await Task.Delay(25);
-        await whisper.DisposeAsync(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close(); Shutdown();
+        await QuitOnce();
     }
-    protected override void OnExit(ExitEventArgs e) { takePower.End(); whisper?.Abort(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
+    async Task TearDown()
+    {
+        listeners?.End();
+        Cancel();
+        while (operations.Busy) await Task.Delay(25);
+        await whisper.DisposeAsync(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); prompt?.Close(); capsule?.Close();
+    }
+    protected override void OnExit(ExitEventArgs e) { EndSessions(); listeners?.End(); takePower.End(); whisper?.Abort(); textService?.Dispose(); spacingWatch?.Dispose(); keyboard?.Dispose(); tray?.Dispose(); trayIcon?.Dispose(); single.Dispose(); base.OnExit(e); }
 }

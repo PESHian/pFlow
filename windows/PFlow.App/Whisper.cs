@@ -20,11 +20,27 @@ internal sealed class Whisper : IAsyncDisposable
     internal double WorkerLoadMs => worker?.LoadMs ?? 0;
     /// Progress frames the current worker sent during finished-text passes.
     internal int WorkerHeartbeats => worker?.Heartbeats ?? 0;
-    /// Whisper small, the one speech model (SpeechModels.Small): a copy in pFlow's own folder when an
-    /// earlier version downloaded one there and it is whole, else the package's (always installed). Checked
-    /// by size here and by size and hash when the worker starts; an own copy that fails either is passed
-    /// over for the package's, and Settings and the log say so.
-    public string ModelPath => OwnCopy == OwnCopyState.Usable ? OwnCopyPath : PackagePath;
+    internal string? SmallDirectory { get; init; }
+    internal string? ParakeetDirectory { get; init; }
+    internal bool BaseOnly { get; init; }
+    internal static Whisper Installed(string root, string choice)
+    {
+        var store = new ListenerStore(root, Path.Combine(AppContext.BaseDirectory, "models"));
+        string? Existing(ListenerPack pack)
+        {
+            try { return store.Present(pack) ? store.Folder(pack) : null; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+        }
+        return new(root) { SelectedEngine = () => choice, SmallDirectory = Existing(ListenerPack.Small), ParakeetDirectory = Existing(ListenerPack.Parakeet) };
+    }
+    string SmallPath => SmallDirectory != null ? Path.Combine(SmallDirectory, SpeechModels.Small.FileName)
+        : OwnCopy == OwnCopyState.Usable ? OwnCopyPath : PackagePath;
+    internal bool SmallFailed { get; private set; }
+    internal bool BaseDamaged { get; private set; }
+    bool UseBase => SmallFailed || BaseOnly || SelectedEngine() == SpeechListeners.Base || (SmallDirectory == null && !File.Exists(SmallPath) && LiveModelPresent);
+    SpeechModel MainPin => UseBase ? ListenerPack.Base.Files[0] : SpeechModels.Small;
+    public string ModelPath => UseBase ? Path.Combine(assets, "models", LiveSpeechModel.FileName) : SmallPath;
+    string? SecondModel => UseBase ? null : LiveModelPath;
     string OwnCopyPath => System.IO.Path.Combine(root, SpeechModels.Small.FileName);
     string PackagePath => System.IO.Path.Combine(assets, "models", SpeechModels.Small.FileName);
     internal enum OwnCopyState { None, Usable, WrongSize, Damaged }
@@ -46,9 +62,9 @@ internal sealed class Whisper : IAsyncDisposable
         try { File.WriteAllText(VerdictPath, Stamp(new FileInfo(OwnCopyPath))); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
     /// For Settings and the diagnostic report: null while nothing is wrong.
-    internal string? OwnCopyNote => OwnCopy is OwnCopyState.WrongSize or OwnCopyState.Damaged
-        ? "pFlow's own copy of Whisper small is damaged, so the copy included with pFlow is used." : null;
-    internal string ModelSource => OwnCopy switch {
+    internal string? OwnCopyNote => SmallDirectory == null && !File.Exists(PackagePath) && OwnCopy is OwnCopyState.WrongSize or OwnCopyState.Damaged
+        ? "Whisper Small is damaged. Download it again." : null;
+    internal string ModelSource => UseBase ? "Whisper Base" : SmallDirectory != null ? "Whisper Small" : OwnCopy switch {
         OwnCopyState.Usable => "pFlow's own copy", OwnCopyState.WrongSize => "the package's (own copy has the wrong size)",
         OwnCopyState.Damaged => "the package's (own copy failed its checksum)", _ => "the package's" };
     /// The small live-words model next to the main model, or null when it is not installed (then live
@@ -56,7 +72,7 @@ internal sealed class Whisper : IAsyncDisposable
     public string? LiveModelPath { get { string path = System.IO.Path.Combine(assets, "models", LiveSpeechModel.FileName); return File.Exists(path) ? path : null; } }
     public bool LiveModelPresent => LiveModelPath != null;
     /// Live words really run on the live model: the file is there and the last worker start accepted it.
-    public bool LiveModelReady => worker is { Exited: false } w ? w.LiveModelLoaded : LiveModelPresent && !SpeechWorker.LiveModelRejected;
+    public bool LiveModelReady => UseBase ? LiveModelPresent : worker is { Exited: false } w ? w.LiveModelLoaded : LiveModelPresent && !SpeechWorker.LiveModelRejected;
     /// The AVX2 build on x64 processors that have it, else the baseline build (one rule: SpeechEngine.Choose).
     public string Executable => System.IO.Path.Combine(assets, "engine", SpeechEngine.Choose(
         RuntimeInformation.ProcessArchitecture == Architecture.X64, Native.Avx2Ready, Native.AvxReady, name => File.Exists(System.IO.Path.Combine(assets, "engine", name))));
@@ -91,46 +107,55 @@ internal sealed class Whisper : IAsyncDisposable
         if (file.Length != model.Bytes) return false;
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file)).Equals(model.Sha, StringComparison.OrdinalIgnoreCase);
     }
-    internal ParakeetDownload ParakeetModelDownload { get; }
-    internal bool ParakeetFilesPresent => ParakeetModelDownload.FilesPresent;
-    public bool FilesPresent => File.Exists(ModelPath) && new FileInfo(ModelPath).Length == SpeechModels.Small.Bytes && File.Exists(Executable);
+    public bool FilesPresent => File.Exists(ModelPath) && new FileInfo(ModelPath).Length == MainPin.Bytes && File.Exists(Executable);
     /// For Settings: "x64, fast speech engine (AVX2)" and the like (one rule: SpeechEngine.Describe).
     public string EngineDescription => SpeechEngine.Describe(RuntimeInformation.ProcessArchitecture.ToString(), System.IO.Path.GetFileName(Executable), LiveModelReady) + $", threads {SpeechThreads.Final(SpeechWorker.LogicalProcessors)} final / {SpeechThreads.Live(SpeechWorker.LogicalProcessors)} live";
-    public Whisper(string root, string? assetsRoot = null) { this.root = root; assets = assetsRoot ?? AppContext.BaseDirectory; ParakeetModelDownload = new(root, System.IO.Path.Combine(assets, "models", ParakeetModel.Folder)); }
-    void ResetWorker() { worker?.Dispose(); worker = null; }
+    public Whisper(string root, string? assetsRoot = null) { this.root = root; assets = assetsRoot ?? AppContext.BaseDirectory; }
+    internal void ResetWorker() { worker?.Dispose(); worker = null; }
     /// A live worker is kept for every take; one that was lost is replaced (as 0.1.23 did, one model).
-    async Task EnsureWorker(CancellationToken cancel)
+    async Task EnsureWorker(CancellationToken cancel, bool selecting = false)
     {
         if (worker != null && !worker.Exited) return;
         ResetWorker();
         string model = ModelPath; var clock = Stopwatch.StartNew();
         try {
-            try { worker = await SpeechWorker.Start(Executable, model, LiveModelPath, cancel); }
-            catch (InvalidDataException) when (model == OwnCopyPath) {
+            try { worker = await SpeechWorker.Start(Executable, model, SecondModel, cancel, MainPin); }
+            catch (Exception error) when (!selecting && !UseBase && LiveModelPresent &&
+                error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException &&
+                (SmallDirectory != null || model != OwnCopyPath)) {
+                // A failed restart must still finish this take. Never save a fallback as the person's choice.
+                SmallFailed = true;
+                worker = await SpeechWorker.Start(Executable, ModelPath, null, cancel, MainPin);
+            }
+            catch (InvalidDataException) when (SmallDirectory == null && model == OwnCopyPath) {
                 // pFlow's own copy failed its size or checksum: the package's copy is used from now on.
                 MarkOwnCopyDamaged(); InsertionLog.Record("own copy of Whisper small failed its check; using the package's copy");
-                worker = await SpeechWorker.Start(Executable, ModelPath, LiveModelPath, cancel);
+                worker = await SpeechWorker.Start(Executable, ModelPath, SecondModel, cancel, MainPin);
             }
+            BaseDamaged = false;
             Diagnostics.Recorder.Event("worker.start", new DiagField("result", "ready"), new DiagField("ms", clock.ElapsedMilliseconds), new DiagField("loadMs", worker.LoadMs),
                 new DiagField("progressFrames", worker.StartHeartbeats), new DiagField("engine", System.IO.Path.GetFileName(Executable)), new DiagField("model", ModelSource),
-                new DiagField("liveModel", LiveModelPath == null ? "missing" : worker.LiveModelLoaded ? "loaded" : "rejected (size or checksum)"),
+                new DiagField("liveModel", UseBase ? "main" : LiveModelPath == null ? "missing" : worker.LiveModelLoaded ? "loaded" : "rejected (size or checksum)"),
                 new DiagField("threads", SpeechThreads.Final(SpeechWorker.LogicalProcessors) + " final / " + SpeechThreads.Live(SpeechWorker.LogicalProcessors) + " live"));
         } catch (Exception error) {
+            if (UseBase && error is InvalidDataException) BaseDamaged = true;
             Diagnostics.Recorder.Event("worker.start", new DiagField("result", "failed"), new DiagField("ms", clock.ElapsedMilliseconds), new DiagField("reason", PrivateLog.Reason(error)));
             throw;
         }
     }
     readonly object gpuLifecycle = new();
     bool takeActive;
-    internal void TakeStarted() { lock (gpuLifecycle) { takeActive = true; gpu?.TakeStarted(); } }
+    internal FinalAttempts Finals { get; private set; } = new();
+    internal void TakeStarted() { Finals = new(); lock (gpuLifecycle) { takeActive = true; gpu?.TakeStarted(); } }
     internal ParakeetPieces? BeginPieces(string language, CancellationToken token)
     {
         if (SelectedEngine() != SpeechListeners.Parakeet ||
             !ParakeetModel.Supports(language, RuntimeInformation.ProcessArchitecture.ToString())) return null;
-        return Pieces = new ParakeetPieces((samples, restart, cancel) => TryParakeet(samples, cancel, piece: true, restart: restart), token);
+        var attempts = Finals;
+        return Pieces = new ParakeetPieces((samples, restart, cancel) => TryParakeet(samples, cancel, attempts, piece: true, restart: restart), token);
     }
     internal void TakeEnded() { Pieces = null; lock (gpuLifecycle) { takeActive = false; gpu?.TakeEnded(); } }
-    void PrepareGpu() { lock (gpuLifecycle) PrepareGpuLocked(); }
+    internal void PrepareGpu() { lock (gpuLifecycle) PrepareGpuLocked(); }
     void PrepareGpuLocked()
     {
         string executable = System.IO.Path.Combine(assets, "engine", "pflow-whisper-vulkan.exe");
@@ -140,7 +165,7 @@ internal sealed class Whisper : IAsyncDisposable
         using var data = new MemoryStream(); resource.CopyTo(data); byte[] pcm = data.ToArray();
         var samples = new float[pcm.Length / 2];
         for (int i = 0; i < samples.Length; i++) samples[i] = BitConverter.ToInt16(pcm, i * 2) / 32768f;
-        gpu = new GpuFinal(async (accelerated, token) => await SpeechWorker.Start(accelerated ? executable : Executable, ModelPath, null, token),
+        gpu = new GpuFinal(async (accelerated, token) => await SpeechWorker.Start(accelerated ? executable : Executable, ModelPath, null, token, MainPin),
             async token => {
                 GpuLoader.RequireAvailable();
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(10));
@@ -151,17 +176,15 @@ internal sealed class Whisper : IAsyncDisposable
                 string identity = await process.StandardOutput.ReadToEndAsync(timeout.Token); await process.WaitForExitAsync(timeout.Token); await errors;
                 if (process.ExitCode != 0 || string.IsNullOrWhiteSpace(identity)) throw new IOException("No Vulkan device.");
                 return identity.Trim().Replace('\n', ';').Replace('\r', ' ');
-            }, samples, System.IO.Path.Combine(root, "gpu-choice.json"), typeof(Whisper).Assembly.GetName().Version!.ToString(), InsertionLog.Record);
+            }, samples, System.IO.Path.Combine(root, UseBase ? "gpu-choice-base.json" : "gpu-choice.json"), typeof(Whisper).Assembly.GetName().Version!.ToString(), InsertionLog.Record);
         if (takeActive) gpu.TakeStarted();
         else gpu.Prepare();
     }
-    internal async Task Prewarm(CancellationToken cancel = default)
+    internal async Task LoadChoice(CancellationToken cancel)
     {
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token);
-        await modelLock.WaitAsync(linked.Token);
-        try { if (FilesPresent) await EnsureWorker(linked.Token); }
-        finally { modelLock.Release(); }
-        PrepareGpu();
+        await EnsureWorker(cancel, selecting: true);
+        if (SelectedEngine() == SpeechListeners.Parakeet)
+            parakeet = await ParakeetWorker.Start(assets, cancel, ParakeetDirectory);
     }
     public async Task<string> Transcribe(string audio, string language, IEnumerable<string> vocabulary, CancellationToken cancel)
     {
@@ -178,8 +201,8 @@ internal sealed class Whisper : IAsyncDisposable
                     return await SpeechListeners.Finish(attempt == 1 && SelectedEngine() == SpeechListeners.Parakeet,
                         ParakeetModel.Supports(language, RuntimeInformation.ProcessArchitecture.ToString()),
                         () => FinishParakeet(audio, cancel),
-                        async () => { FinishedEngine = "Whisper small"; return await TranscribeOnce(audio, language, vocabulary, cancel); },
-                        reason => { InsertionLog.Record("Parakeet fallback to Whisper: " + reason); Diagnostics.Recorder.Event("parakeet.fallback", new DiagField("reason", reason), new DiagField("engine", "Whisper small")); }, cancel);
+                        async () => { var text = await TranscribeOnce(audio, language, vocabulary, cancel); FinishedEngine = MainPin.Title; return text; },
+                        reason => { InsertionLog.Record("Parakeet fallback to Whisper: " + reason); Diagnostics.Recorder.Event("parakeet.fallback", new DiagField("reason", reason), new DiagField("engine", MainPin.Title)); }, cancel);
                 }
                 catch (SpeechWorkerLost) when (attempt == 1 && !cancel.IsCancellationRequested) { Retries++; ResetWorker(); }
             }
@@ -195,13 +218,16 @@ internal sealed class Whisper : IAsyncDisposable
         LastMetrics = default; await EnsureWorker(cancel); double initialization = watch.Elapsed.TotalMilliseconds;
         string prompt = TextProcessing.RecognitionPrompt(vocabulary);
         double seconds = Math.Max(0, (new FileInfo(audio).Length - 44) / 32000.0);
-        var accelerated = await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null));
-        var result = accelerated ?? await worker!.Transcribe(audio, language, prompt, cancel);
-        if (accelerated == null) gpu?.CpuCompleted(result.Text);
+        var result = await Finals.Whisper<SpeechMetrics>(async () => {
+            var accelerated = SmallFailed ? null : await (gpu?.TryRun(audio, language, prompt, seconds, cancel) ?? Task.FromResult<(string Text, SpeechMetrics Metrics)?>(null));
+            if (!SmallFailed && gpu?.AnsweredEmpty == true) Finals.GpuEmpty();
+            if (accelerated is { } answer) return answer;
+            var cpu = await worker!.Transcribe(audio, language, prompt, cancel);
+            gpu?.CpuCompleted(cpu.Text);
+            return cpu;
+        });
         LastMetrics = result.Metrics with { Reused = reused, InitializationMs = initialization };
-        string text = result.Text.Trim();
-        if (string.IsNullOrWhiteSpace(text)) throw new IOException("No speech was found. Check the microphone and try again.");
-        return TextProcessing.JoinRecognitionLines(text);
+        return TextProcessing.JoinRecognitionLines(result.Text.Trim());
     }
     internal async Task<string> TranscribePiece(float[] samples, string language, IEnumerable<string> vocabulary, CancellationToken cancel)
     {
@@ -222,7 +248,7 @@ internal sealed class Whisper : IAsyncDisposable
         if (parakeet is { Exited: false }) return;
         try {
             var previous = parakeet; parakeet = null; previous?.Dispose();
-            parakeet = await ParakeetWorker.Start(assets, cancel, ParakeetModelDownload.DirectoryPath);
+            parakeet = await ParakeetWorker.Start(assets, cancel, ParakeetDirectory);
             Diagnostics.Recorder.Event("parakeet.start", new DiagField("result", "ready"), new DiagField("loadMs", parakeet.LoadMs), new DiagField("provider", "cpu"));
         } catch (OperationCanceledException) when (cancel.IsCancellationRequested) { throw; }
         catch (Exception error) { FailParakeet(error); }
@@ -235,10 +261,10 @@ internal sealed class Whisper : IAsyncDisposable
 
     Task<string?> FinishParakeet(string audio, CancellationToken cancel) =>
         // WaveRecorder writes a 44-byte header followed by mono 16-bit PCM.
-        ParakeetPieces.FinishRecording(Pieces, (new FileInfo(audio).Length - 44) / 2,
-            () => TryParakeet(ParakeetWorker.ReadWave(audio), cancel), InsertionLog.Record, cancel);
+        Finals.Parakeet(Pieces, (new FileInfo(audio).Length - 44) / 2,
+            () => TryParakeet(ParakeetWorker.ReadWave(audio), cancel, Finals), InsertionLog.Record, cancel);
 
-    async Task<string?> TryParakeet(float[] samples, CancellationToken cancel, bool piece = false, bool restart = false)
+    async Task<string?> TryParakeet(float[] samples, CancellationToken cancel, FinalAttempts attempts, bool piece = false, bool restart = false)
     {
         // Separate from modelLock so background work never holds up live Whisper.
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, lifetime.Token);
@@ -248,12 +274,12 @@ internal sealed class Whisper : IAsyncDisposable
                 InsertionLog.Record("Parakeet: restarting worker and retrying piece");
                 parakeet?.Dispose(); parakeet = null;
             }
-            return await ParakeetRequest(samples, linked.Token, piece);
+            return await ParakeetRequest(samples, linked.Token, attempts, piece);
         }
         finally { parakeetLock.Release(); }
     }
 
-    async Task<string?> ParakeetRequest(float[] samples, CancellationToken cancel, bool piece)
+    async Task<string?> ParakeetRequest(float[] samples, CancellationToken cancel, FinalAttempts attempts, bool piece)
     {
         // EnsureParakeet starts a worker if none exists or it exited between requests.
         var watch = Stopwatch.StartNew(); bool reused = parakeet is { Exited: false };
@@ -261,7 +287,7 @@ internal sealed class Whisper : IAsyncDisposable
         if (parakeet == null) return null;
         try {
             parakeet.Background(piece);
-            var result = await parakeet.Transcribe(samples, cancel);
+            var result = await attempts.ParakeetRequest(() => parakeet.Transcribe(samples, cancel));
             LastMetrics = new(reused, initialization, result.Ms, 0, 0, 0);
             FinishedEngine = "Parakeet v3 int8 (CPU)";
             Diagnostics.Recorder.Event("parakeet.finish", new DiagField("recognitionMs", result.Ms), new DiagField("provider", "cpu"));

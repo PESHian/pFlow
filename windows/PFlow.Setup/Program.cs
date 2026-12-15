@@ -5,6 +5,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using Microsoft.Win32;
 using PFlow.Core;
+using PFlow.Windows;
 
 namespace PFlow.Setup;
 
@@ -26,17 +27,36 @@ internal static class Program
         bool launch = !args.Contains("--no-launch"), askDesktop = !args.Contains("--no-desktop"), quiet = args.Contains("--quiet");
         string local = Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string temp = Path.Combine(local, "pFlow.setup-" + Guid.NewGuid().ToString("N"));
+        using var installer = InstallLock.Enter(InstallLock.Installer);
+        if (installer == null) {
+            if (!quiet) MessageBox.Show(InstallLock.Busy, Title, MessageBoxButtons.OK);
+            return 1;
+        }
+        string app = Path.Combine(AppIdentity.Release.InstallRoot(local)!, AppIdentity.Release.Executable);
+        bool replacing = File.Exists(app);
         using var window = new Progress();
         string? previous = null;
         try {
             string me = Environment.ProcessPath ?? throw new InvalidOperationException("Setup could not find its own file.");
             long zipStart = ZipStart(me) ?? throw new InvalidOperationException("This copy of pFlow Setup carries no package. Download it again.");
-            if (!EndRunningCopy(quiet, out previous)) return 1;
+            var running = CloseRunning.Copies(AppIdentity.Release.ProcessName);
+            if (running.Length > 0) {
+                if (quiet) throw new InvalidOperationException("Quit pFlow before installing. Your settings and History will be kept.");
+                var path = replacing ? app : CloseRunning.PathOf(running[0]);
+                if (!CloseRunning.End(running, setup: true, out var watch)) {
+                    installer.Dispose();
+                    ClosePolicy.Restore(watch, running.Any(p => CloseRunning.Exited(p, 0)),
+                        () => { if (path != null) Reopen(path); },
+                        () => InstallLock.Enter(InstallLock.Installer));
+                    return 1;
+                }
+                previous = path;
+            }
             bool desktop = askDesktop && !quiet && MessageBox.Show("Add a pFlow shortcut on the desktop too?", Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
             window.Show(); window.Say("Unpacking pFlow…");
             Extract(me, zipStart, temp, window);
             window.Say("Installing pFlow for your account…");
-            RunInstall(temp, desktop);
+            bool loginFailed = RunInstall(temp, desktop);
             string installed = Path.Combine(AppIdentity.Release.InstallRoot(local)!, AppIdentity.Release.Executable);
             if (!File.Exists(installed)) throw new InvalidOperationException("The install finished without pFlow.exe in place.");
             window.Say("Setting up live words at the cursor…");
@@ -44,13 +64,18 @@ internal static class Program
             // The first start after Setup opens Settings, so the person sees pFlow is there and how it works.
             if (launch) Process.Start(new ProcessStartInfo(installed, "--settings") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(installed) });
             window.Hide();
-            if (!quiet) MessageBox.Show(launch ? "pFlow is installed and open. Look for its icon in the tray, near the clock." : "pFlow is installed.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            string done = launch ? "pFlow is installed and open. Look for its icon in the tray, near the clock." : "pFlow is installed.";
+            if (loginFailed) done = LoginFailure;
+            if (!quiet) MessageBox.Show(done, Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else if (loginFailed) Console.Error.WriteLine(done);
             return 0;
         } catch (Exception error) {
             window.Hide();
             // The copy that was closed for the install is opened again, so nothing is lost by trying.
             bool reopened = previous != null && File.Exists(previous) && Reopen(previous);
             string message = error.Message + (reopened ? " Your previous pFlow was opened again." : previous != null ? " Open your previous pFlow from the Start menu." : "");
+            if (replacing && !File.Exists(app))
+                message = "pFlow Setup did not finish. Run pFlow Setup again. Your settings and History are still on this PC.";
             if (!quiet) MessageBox.Show(message, "pFlow was not installed", MessageBoxButtons.OK, MessageBoxIcon.Error);
             else Console.Error.WriteLine(message);
             return 1;
@@ -68,28 +93,10 @@ internal static class Program
         return SetupPackage.ZipStart(tail, file.Length);
     }
 
-    /// A running pFlow holds files the install replaces. Copies from 0.1.18 on
-    /// listen for the quit signal; older ones are closed after the person says so.
     static bool Reopen(string path)
     {
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) }); return true; }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException) { return false; }
-    }
-    static bool EndRunningCopy(bool quiet, out string? previous)
-    {
-        previous = null;
-        var running = Process.GetProcessesByName(AppIdentity.Release.ProcessName);
-        if (running.Length == 0) return true;
-        try { previous = running[0].MainModule?.FileName; } catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
-        // Quiet (test) runs never end a copy someone is using: they stop here instead, and that copy
-        // never closed, so there is nothing to open again and nothing to say about it.
-        if (quiet) { previous = null; throw new InvalidOperationException("Quit pFlow before installing. Your settings and History will be kept."); }
-        if (MessageBox.Show("pFlow is running. Close it now and continue?", Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return false;
-        try { using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, AppIdentity.Release.QuitSignal); foreach (var _ in running) quit.Set(); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        foreach (var process in running) {
-            try { if (!process.WaitForExit(4000)) { process.Kill(); process.WaitForExit(5000); } } catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-        }
-        return true;
     }
 
     static void Extract(string me, long zipStart, string temp, Progress window)
@@ -215,7 +222,8 @@ internal static class Program
         }
     }
 
-    static void RunInstall(string root, bool desktop)
+    const string LoginFailure = "pFlow is installed. It could not set itself to open when you log in. You can turn that on in pFlow's Settings.";
+    static bool RunInstall(string root, bool desktop)
     {
         string shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
         if (!File.Exists(shell)) throw new InvalidOperationException("Windows PowerShell is missing, so pFlow could not be installed.");
@@ -233,6 +241,7 @@ internal static class Program
             string reason = lines.FirstOrDefault(l => l.EndsWith('.') && !l.StartsWith('+') && !l.StartsWith("At ")) ?? string.Join("\n", lines.TakeLast(5));
             throw new InvalidOperationException(reason.Length > 0 ? reason : "The install script failed.");
         }
+        return output.Split('\n').Any(line => line.Trim() == LoginFailure);
     }
 
     /// A read-only view of one part of a file, so ZipArchive sees the package as a whole ZIP.

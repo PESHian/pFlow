@@ -1,0 +1,28 @@
+<Project>
+  <!-- Compile the Windows callers verbatim with local substitutes for the UI and process discovery. -->
+  <UsingTask TaskName="IncludeCloseCallers" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <OutputFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string Section(string path, string start, string stop) {
+            var text = File.ReadAllText(path).Replace("\r\n", "\n");
+            int from = text.IndexOf(start, StringComparison.Ordinal);
+            int to = text.IndexOf(stop, from, StringComparison.Ordinal);
+            return text.Substring(from, to - from);
+        }
+        File.WriteAllText(OutputFile, File.ReadAllText("CloseCallers.cs.in")
+            .Replace("// Include End", Section("../PFlow.App/CloseRunning.cs", "internal static bool End(", "\n}"))
+            .Replace("// Include Setup", Section("../PFlow.Setup/Program.cs", "var running = CloseRunning.Copies(", "bool desktop =")));
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="CompileCloseCallers" BeforeTargets="CoreCompile">
+    <IncludeCloseCallers OutputFile="$(IntermediateOutputPath)CloseCallers.g.cs" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)CloseCallers.g.cs" />
+      <Compile Include="../PFlow.App/StaleCopies.cs" />
+    </ItemGroup>
+  </Target>
+</Project>

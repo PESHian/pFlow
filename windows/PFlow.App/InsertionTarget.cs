@@ -34,19 +34,12 @@ internal sealed partial class InsertionTarget : IInsertionTarget
     internal string Kind { get; }
     internal string LogName => PrivateLog.AppLabel(ApplicationName);
 
-    /// Key-down eligibility check for live words at the cursor (rule L2):
-    /// refuses terminals/remote, elevated windows, and active IME compositions.
     internal (bool StartChecksPassed, bool ImeComposing) CheckLiveCursorStart()
     {
         IntPtr ctrl = SafeRead(() => WindowCheck.FocusedControl(foreground), IntPtr.Zero);
-        string? noType = SafeRead(() => NoTypePlaces.Refusal(
-            WindowCheck.ClassName(foreground),
-            WindowCheck.ClassName(ctrl),
-            ApplicationName,
-            null), null);
         bool elevated = SafeRead(() => WindowCheck.TargetAboveUs(processId), false);
         bool imeComposing = SafeRead(() => InputComposition.InProgress(ctrl, includeTextEdit: false) != null, false);
-        return (string.IsNullOrEmpty(noType) && !elevated, imeComposing);
+        return (!Remote && !elevated, imeComposing);
     }
 
     InsertionTarget(IntPtr front, uint pid, AutomationElement? focused)
@@ -57,6 +50,11 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         ApplicationName = appName;
         ApplicationId = appName;
         TypingNote = TypingNoteFor(pid, appName);
+        string window = SafeRead(() => WindowCheck.ClassName(front), "");
+        string control = SafeRead(() => WindowCheck.ClassName(WindowCheck.FocusedControl(front)), "");
+        string? element = SafeRead(() => focused?.Current.ClassName, null);
+        StartedAt = TerminalPaste.Identify(window, control, appName, element);
+        Remote = NoTypePlaces.Refusal(window, control, appName, element) == NoTypePlaces.Remote;
         Kind = focused != null ? Describe(focused) : "unreadable";
     }
 
@@ -160,6 +158,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         IsComposing: ctrl => InputComposition.InProgress(ctrl) != null,
         MenuOpen: WindowCheck.MenuOpen,
         ReadEditable: (ctrl, focused) => ReadEditable(ctrl, focused as AutomationElement),
+        IsEditor: field => field is AutomationElement e && e.Current.ControlType == ControlType.Edit,
         IsNonTextEditComposing: ctrl => InputComposition.InProgress(ctrl, includeTextEdit: false) != null);
 
     PasteProbes Probes => LiveProbes;
@@ -186,7 +185,12 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         return null;
     }
 
-    (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing()
+    Task<Snapshot?> ReadSnapshot() => Task.Run(() => {
+        var (field, placeholder) = ReadCaretForSpacing(snapshot: true);
+        return SnapshotOf(field, placeholder);
+    });
+
+    (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing(bool snapshot = false)
     {
         var deadline = new CallDeadline(Delivery.CaretReadLimitMs).Start();
         try {
@@ -194,20 +198,26 @@ internal sealed partial class InsertionTarget : IInsertionTarget
             Native.GetWindowThreadProcessId(front, out uint frontPid);
             var focused = AutomationElement.FocusedElement;
             if (focused == null || deadline.Over) return (null, null);
+            if (snapshot && (PasswordSeen || front != foreground || frontPid != processId || WindowCheck.IsPassword(front, focused))) return (null, null);
             if (!focused.TryGetCurrentPattern(TextPattern.Pattern, out var pattern) || deadline.Over) return (null, null);
             var tp = (TextPattern)pattern;
             var selections = tp.GetSelection();
             if (selections.Length != 1 || deadline.Over) return (null, null);
             var document = tp.DocumentRange;
-            string text = DocumentText(focused, document);
-            if (deadline.Over) return (null, null);
+            var caret = selections[0];
+            bool selected = snapshot && caret.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End) != 0;
+            if (DocumentText(focused, document, snapshot, selected) is not { } text || deadline.Over) return (null, null);
             var prefix = document.Clone();
-            prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, selections[0], TextPatternRangeEndpoint.Start);
-            int caretStart = DocumentText(focused, prefix).Length;
-            int caretLength = selections[0].GetText(-1).Length;
+            prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
+            if (DocumentText(focused, prefix, snapshot) is not { } before) return (null, null);
+            int caretStart = before.Length;
+            int caretLength = snapshot ? 0 : caret.GetText(-1).Length;
             if (deadline.Over || caretStart < 0 || caretLength < 0 || caretStart + caretLength > text.Length) return (null, null);
             var emptyEditor = EmptyEditorAt(focused, text);
-            return (new FieldState(front.ToInt64(), frontPid, "", text, caretStart, caretLength), emptyEditor);
+            string id = snapshot || ClearedDraft != null ? SafeRead(() => string.Join(".", focused.GetRuntimeId()), "") : "";
+            if (snapshot && text == "\uFFFC" && focused.TryGetCurrentPattern(ValuePattern.Pattern, out var value)
+                && ((ValuePattern)value).Current.Value.Length == 0) emptyEditor = new(text);
+            return (new FieldState(front.ToInt64(), frontPid, id, text, caretStart, caretLength), emptyEditor);
         } catch (Exception error) when (error is not OperationCanceledException) {
             return (null, null);
         }
@@ -238,9 +248,10 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         return false;
     }
 
-    static string DocumentText(AutomationElement e, TextPatternRange range)
+    static string? DocumentText(AutomationElement e, TextPatternRange range, bool snapshot, bool selected = false)
     {
-        string text = range.GetText(-1);
+        string? text = snapshot ? SnapshotText(selected, range.GetText) : range.GetText(-1);
+        if (text == null) return null;
         return text.Length > 0 && ShowsLabelOnly(e, () => text) ? "" : text;
     }
 
