@@ -84,7 +84,7 @@ Known in 0.3.21: saying a template's name to switch to it may not work. Choose t
 
 ## Windows
 
-[Download pFlow for Windows 0.1.42](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.12.01/pFlow-Setup-0.1.42.exe), for x64, ARM64 or x86. New installs start with Parakeet; Whisper stays as an option and fallback. Updates keep the listener you use and offer a one-time choice to switch. Install by hand for now: the in-app update feed has not moved to this version. The app is not code-signed yet. See the [installation steps](windows/INSTALLATION.txt) and [Windows details](windows/README.md).
+[Download pFlow for Windows 2026.1.63](https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.12.15/pFlow-Setup-2026.1.63.exe), for x64, ARM64 or x86. Windows starts with Whisper Base on a new PC. It works offline. Choose another listener in Settings to download it. Updates keep your listener when it is available. Run the full installer to add live words at the cursor. Windows will ask for permission. This download is unsigned. See the [installation steps](windows/INSTALLATION.txt) and [Windows details](windows/README.md).
 
 Known issues, being fixed:
 

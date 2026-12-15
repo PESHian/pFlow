@@ -3,8 +3,8 @@ pFlow by Pesh: Windows and Mac installation
 WINDOWS: x64 (Intel/AMD), ARM64, or x86 (32-bit)
 
 Use the Windows Setup file. One file installs the right build (x64,
-ARM64 or x86) for your Windows user account. No administrator password, no
-.NET installation and no architecture choice is needed.
+ARM64 or x86) for your Windows user account. The optional live words add-on needs administrator approval.
+Setup chooses the architecture and includes .NET.
 Windows 11 and Windows 10 version 1607 or later are required. Older Windows
 cannot run the included .NET 10 runtime. Microsoft's supported Windows 10
 editions are LTSC/Enterprise; Windows 10/older hardware is not fully tested here.
@@ -43,6 +43,8 @@ cleanup, dictionary, and full-narrative templates remain available. You can choo
 Whisper Small or, on 64-bit Windows, Parakeet in Settings. pFlow keeps
 downloaded listeners on this PC when you update.
 
+If speech recognition fails, use Try again or Delete recording.
+Quit pFlow to clear waiting recordings. A crash can leave them until next start.
 The app is unsigned. Updates preserve settings and History outside the app.
 The installer retains a previous application folder. Never run a single EXE
 copied out of the package without its accompanying files.
