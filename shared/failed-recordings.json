@@ -1,5 +1,5 @@
 {
-  "rule": "The retry card opens only if the recording is complete, at least one listener tried and all failed to finish the whole recording (an empty answer counts as finishing), and it stays closed if you cancelled, quit or pFlow kept the words it showed while you talked.",
+  "rule": "The retry card opens only if the recording is complete, at least one listener tried and all failed to finish the whole recording (an empty answer counts as finishing), and it stays closed if you cancelled, quit or pFlow kept the words it showed while you talked. With liveWordsKept, save those words once in History and show Copy without pasting.",
   "cases": [
     {"name": "Whisper cannot start", "listeners": [{"listener": "whisper", "result": "cannotStart"}], "card": true},
     {"name": "Parakeet cannot start, Whisper words", "listeners": [{"listener": "parakeet", "result": "cannotStart"}, {"listener": "whisper", "result": "words"}], "card": false},
@@ -11,6 +11,8 @@
     {"name": "quiet take", "listeners": [{"listener": "whisper", "result": "empty"}], "card": false},
     {"name": "Whisper error without live words", "listeners": [{"listener": "whisper", "result": "error"}], "card": true},
     {"name": "Whisper error with live words kept", "listeners": [{"listener": "whisper", "result": "error"}], "liveWordsKept": true, "card": false},
+    {"name": "Whisper empty with live words kept", "listeners": [{"listener": "whisper", "result": "empty"}], "liveWordsKept": true, "card": false},
+    {"name": "Whisper note only with live words kept", "listeners": [{"listener": "whisper", "result": "noteOnly"}], "liveWordsKept": true, "card": false},
     {"name": "lost worker retry answers", "listeners": [{"listener": "whisper", "result": "error"}, {"listener": "whisper", "result": "words"}], "card": false},
     {"name": "lost worker retry empty", "listeners": [{"listener": "whisper", "result": "error"}, {"listener": "whisper", "result": "empty"}], "card": false},
     {"name": "GPU empty then CPU error", "listeners": [{"listener": "whisperGpu", "result": "empty"}, {"listener": "whisper", "result": "error"}], "card": false},

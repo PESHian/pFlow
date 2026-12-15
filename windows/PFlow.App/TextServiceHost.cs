@@ -227,6 +227,8 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
             for (int i = 0; i < candidates.Length; i++) {
                 var w = new ManualResetEventSlim(false);
                 waiters[i] = (candidates[i], w);
+                // An earlier focus event can have the same clock tick as this request.
+                focusByConn.TryRemove(candidates[i].ConnectionId, out _);
                 focusWaiters[candidates[i].ConnectionId] = w;
                 WriteFrame(candidates[i], query);
             }

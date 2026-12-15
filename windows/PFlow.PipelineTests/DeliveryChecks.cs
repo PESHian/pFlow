@@ -568,7 +568,7 @@ namespace PFlow.Windows {
         internal static Action<string, uint>? ClipboardStep { get; set; }
 
         Task<bool> WaitForKeysUp(Func<bool> triggerKeyDown, CancellationToken cancel) => Task.FromResult(KeysStillHeld);
-        (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing() => (ReadableState, EmptyEditor);
+        (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing(bool beforeMark = false) => (ReadableState, EmptyEditor);
         IntPtr PasteTargetWindow() => IntPtr.Zero;
         Task WaitAfterPaste(IntPtr app, Action<bool> setBusy) { setBusy(BusyApp); return Task.CompletedTask; }
         static bool Answers(IntPtr app, uint ms) => true;

@@ -45,14 +45,14 @@ static class RecoveryChecks
         Require(!test.CaptureIncomplete || replies.Count == 0);
         foreach (var r in replies) {
             Require(r.Listener is "whisper" or "parakeet" or "whisperGpu");
-            Require(r.Result is "words" or "empty" or "error" or "timedOut" or "cannotStart");
+            Require(r.Result is "words" or "empty" or "error" or "timedOut" or "cannotStart" || (r.Listener == "whisper" && r.Result == "noteOnly"));
             if (r.Listener == "whisperGpu") Require(r.Result == "empty");
             if (r.Pieces != null) Require(r.Listener == "parakeet" && r.Pieces.Length == 2 &&
                 r.Pieces.All(p => p is "words" or "emptyWithoutSpeech" or "error"));
         }
         Require(replies.Count > 0);
         static string Answer(string result) => result switch {
-            "words" => "Useful words", "empty" or "emptyWithoutSpeech" => "",
+            "words" => "Useful words", "noteOnly" => "[noise]", "empty" or "emptyWithoutSpeech" => "",
             "timedOut" => throw new OperationCanceledException(), _ => throw new IOException()
         };
 
@@ -107,9 +107,11 @@ static class RecoveryChecks
             if (test.LiveWordsKept) {
                 int before = store.History.Count;
                 const string draft = "Partial words";
-                var live = await pipeline.Run("audio.wav", 32, new InsertionTarget(""), root,
+                var target = new InsertionTarget("");
+                var live = await pipeline.Run("audio.wav", 32, target, root,
                     IntPtr.Zero, (_,_) => {}, cancel.Token, draft);
-                Require(finals.AllFailed && live.Prompt is { Text: draft, Card: DeliveryCard.CopyOnly, Reason: LiveTake.KeptStatus });
+                Require(finals.AllFailed == test.Listeners.All(r => r.Result is "error" or "cannotStart" or "timedOut"));
+                Require(!target.ClipboardPrepared && live.Prompt is { Text: draft, Card: DeliveryCard.CopyOnly, Reason: LiveTake.KeptStatus });
                 Require(store.History.Count == before + 1 &&
                     store.History[0] is { Text: draft, InsertionStatus: LiveTake.KeptStatus });
             } else {

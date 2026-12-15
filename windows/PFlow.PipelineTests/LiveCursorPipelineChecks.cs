@@ -21,7 +21,9 @@ internal static class LiveCursorPipelineChecks
         public event Action<long, TextServiceTerminated>? TerminatedReceived;
         public event Action<long>? ClientDisconnected;
 
-        public TextServiceFocusHit? QueryFocus(uint pid, long hwnd, int waitMs = 60) => null;
+        internal Func<TextServiceFocusReport?>? Focus;
+        public TextServiceFocusHit? QueryFocus(uint pid, long hwnd, int waitMs = 60) =>
+            Focus?.Invoke() is { } report ? new TextServiceFocusHit(10, report) : null;
 
         public bool SendMark(long connId, ulong token, uint sequence, string text)
         {
@@ -81,6 +83,80 @@ internal static class LiveCursorPipelineChecks
     {
         int passed = 0;
         void Check(string name, bool condition) { if (!condition) throw new Exception("FAIL: " + name); passed++; }
+
+        // The accessibility tree can still contain the last acknowledged mark after the add-on cleared it.
+        foreach (var (name, prior, read, expected, replace) in new[] {
+            ("empty", "", "River", "Trail", true),
+            ("seed", "a", "aRiver", " Trail", true),
+            ("repeat", "River", "RiverRiver", " Trail", true),
+            ("real ending", "River", "River", " Trail", false),
+            ("middle", "a b", "aRiver b", " Trail", true),
+            ("changed prefix", "a", "bRiver", " Trail", false),
+            ("wrong draft", "", "Other", " Trail", false),
+            ("other field", "", "River", " Trail", false),
+            ("no identity", "", "River", " Trail", false),
+            ("wrong position", "a", "Rivera", " Trail", false),
+            ("changed window", "", "River", " Trail", false),
+            ("selected", "", "River", "Trail", false),
+            ("placeholder", "\uFFFC", "River", "Trail", true),
+            ("leftover", "", "River", " Trail", false),
+            ("interrupted", "", "River", " Trail", false),
+            ("pending", "", "River", " Trail", false),
+            ("unconfirmed", "", "River", " Trail", false),
+            ("watched", "", "River", " Trail", true)
+        }) {
+            int at = name == "middle" ? 1 : prior.Length;
+            var ch = new FakeLiveChannel { AutoAckMark = name != "unconfirmed", ClearLeftover = name == "leftover" };
+            var id = name == "no identity" ? "" : "field";
+            var target = new InsertionTarget("") { Probes = CleanProbes(), ReadableState = new(500, 100, id, prior, at, 0) };
+            if (name == "placeholder") target.EmptyEditor = new(prior);
+            bool detected = false;
+            target.LogHook = line => detected |= line == "spacing: ignored cleared draft";
+            using var cursor = new LiveCursorSession(ch, () => {}, _ => {}, () => {});
+            cursor.BeginTake(CleanFacts(), 10, 1, target);
+            if (name == "pending") { cursor.ApplyUpdate("Riv"); ch.AutoAckMark = false; }
+            cursor.ApplyUpdate("River");
+            if (name == "interrupted") cursor.OnPersonInputInHook();
+            target.EmptyEditor = null;
+            target.ReadableState = new(name == "changed window" ? 501 : 500, 100, name == "other field" ? "different" : id,
+                read, name == "middle" ? 6 : name == "selected" ? 4 : read.Length, name == "selected" ? 1 : 0);
+            target.ClipboardPrepared = true;
+            var lease = target.PreparedClipboard = new ClipboardLease();
+            var spacing = new CaretSpacing();
+            if (name == "watched") spacing.OnPasted("unfinished", 500);
+            await target.DeliverTake("Trail", IntPtr.Zero, false, spacing, () => false, default, liveClear: cursor.ClearBeforePasteAsync);
+            Check("cleared draft " + name, lease.Dispatches == 1 && lease.LastPutText == expected && detected == replace);
+        }
+
+        foreach (bool live in new[] { true, false })
+        foreach (string name in new[] { "empty", "text left", "other composition", "candidate", "missing",
+            "stale", "foreign", "wrong window", "unfocused", "no context", "unavailable", "normal" }) {
+            bool allow = name is "empty" or "text left" or "normal";
+            var ch = new FakeLiveChannel();
+            var flags = TextServiceFocusFlags.HasFocus | TextServiceFocusFlags.CanCompose;
+            if (name == "unfocused") flags &= ~TextServiceFocusFlags.HasFocus;
+            if (name == "unavailable") flags &= ~TextServiceFocusFlags.CanCompose;
+            if (name == "other composition") flags |= TextServiceFocusFlags.OtherComposing;
+            ch.Focus = () => name is "missing" or "normal" ? null : new TextServiceFocusReport(
+                name == "wrong window" ? 501 : 500, name == "foreign" ? 101u : 100u, flags,
+                Environment.TickCount64 - (name == "stale" ? 500 : 0), name == "no context" ? 0u : 1u);
+            int reads = 0;
+            var probes = CleanProbes() with {
+                IsComposing = _ => { reads++; return name is not ("normal" or "other composition"); },
+                IsNonTextEditComposing = _ => name == "candidate"
+            };
+            string content = name == "text left" ? "River" : "";
+            var target = new InsertionTarget("") { Probes = probes, ReadableState = new(500, 100, "f", content, content.Length, 0) };
+            using var cursor = new LiveCursorSession(ch, () => {}, _ => {}, () => {});
+            cursor.BeginTake(CleanFacts() with { LiveEnabled = live }, 10, 1, target);
+            if (live) cursor.ApplyUpdate("Draft");
+            target.ClipboardPrepared = true;
+            var lease = target.PreparedClipboard = new ClipboardLease();
+            var result = await target.DeliverTake("Trail", IntPtr.Zero, false, new CaretSpacing(), () => false, default, liveClear: cursor.ClearBeforePasteAsync);
+            Check("composition " + name, allow ? lease.Dispatches == 1 && lease.LastPutText == (content.Length == 0 ? "Trail" : " Trail")
+                : lease.Dispatches == 0 && result.Status == Delivery.ComposingStatus);
+            Check("accessibility fallback " + name, reads == (name is "empty" or "text left" or "other composition" or "candidate" ? 0 : 1));
+        }
 
         int foreignReads = 0;
         var moved = new InsertionTarget("") { ApplicationId = "Code", Probes = CleanProbes() with {

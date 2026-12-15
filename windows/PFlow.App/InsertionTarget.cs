@@ -185,7 +185,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         return null;
     }
 
-    (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing()
+    (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing(bool beforeMark = false)
     {
         var deadline = new CallDeadline(Delivery.CaretReadLimitMs).Start();
         try {
@@ -193,6 +193,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
             Native.GetWindowThreadProcessId(front, out uint frontPid);
             var focused = AutomationElement.FocusedElement;
             if (focused == null || deadline.Over) return (null, null);
+            if (beforeMark && (front != foreground || frontPid != processId || WindowCheck.IsPassword(front, focused))) return (null, null);
             if (!focused.TryGetCurrentPattern(TextPattern.Pattern, out var pattern) || deadline.Over) return (null, null);
             var tp = (TextPattern)pattern;
             var selections = tp.GetSelection();
@@ -206,7 +207,10 @@ internal sealed partial class InsertionTarget : IInsertionTarget
             int caretLength = selections[0].GetText(-1).Length;
             if (deadline.Over || caretStart < 0 || caretLength < 0 || caretStart + caretLength > text.Length) return (null, null);
             var emptyEditor = EmptyEditorAt(focused, text);
-            return (new FieldState(front.ToInt64(), frontPid, "", text, caretStart, caretLength), emptyEditor);
+            string id = beforeMark || ClearedDraft != null ? SafeRead(() => string.Join(".", focused.GetRuntimeId()), "") : "";
+            if (beforeMark && text == "\uFFFC" && focused.TryGetCurrentPattern(ValuePattern.Pattern, out var value)
+                && ((ValuePattern)value).Current.Value.Length == 0) emptyEditor = new(text);
+            return (new FieldState(front.ToInt64(), frontPid, id, text, caretStart, caretLength), emptyEditor);
         } catch (Exception error) when (error is not OperationCanceledException) {
             return (null, null);
         }

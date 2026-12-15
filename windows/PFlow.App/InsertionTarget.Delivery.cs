@@ -69,6 +69,46 @@ internal sealed partial class InsertionTarget
     internal volatile bool PasswordSeen;
     internal bool Remote { get; init; }
 
+    internal ILiveTextChannel? FocusChannel;
+    internal string? ClearedDraft;
+    (long Window, uint Process, string Field, int At, int Size, int Hash)? beforeMark;
+
+    internal void RememberCaret()
+    {
+        if (PasswordSeen || Remote) return;
+        var (field, placeholder) = ReadCaretForSpacing(beforeMark: true);
+        if (field is not { Length: 0, Secure: false, Element.Length: > 0 }) return;
+        var seen = EditorPlaceholder.Seen(field, placeholder);
+        beforeMark = (seen.Window, seen.Process, seen.Element, seen.Start, seen.Text.Length, seen.Text.GetHashCode());
+    }
+
+    // A matching suffix alone might be the same sentence dictated twice.
+    FieldState WithoutClearedDraft(FieldState field)
+    {
+        if (beforeMark is not { } prior || ClearedDraft is not { Length: > 0 } draft ||
+            field.Window != prior.Window || field.Process != prior.Process || field.Element != prior.Field ||
+            field.Length != 0 || field.Text.Length != prior.Size + draft.Length ||
+            !field.Text.AsSpan(prior.At, draft.Length).SequenceEqual(draft)) return field;
+        string original = field.Text.Remove(prior.At, draft.Length);
+        if (original.GetHashCode() != prior.Hash) return field;
+        Log("spacing: ignored cleared draft");
+        return field with { Text = original, Start = prior.At };
+    }
+
+    // Browser accessibility ranges can outlive the composition, even across takes.
+    bool Composing(PasteProbes p, IntPtr ctrl, IntPtr front, uint pid)
+    {
+        long start = Environment.TickCount64;
+        var hit = SafeRead(() => FocusChannel?.QueryFocus(pid, front.ToInt64()), null);
+        if (hit?.Report is { HasFocus: true, ContextId: > 0 } report &&
+            report.ReceivedAtMs >= start && report.ProcessId == pid && report.WindowHandle == front.ToInt64() &&
+            p.GetForegroundWindow() == front) {
+            if (report.OtherComposing) return true;
+            if (report.CanCompose && p.IsNonTextEditComposing != null) return p.IsNonTextEditComposing(ctrl);
+        }
+        return p.IsComposing(ctrl);
+    }
+
     // A cold Code window may expose only a pane until the accessibility tree wakes up.
     internal bool CanMarkFirstDraft()
     {
@@ -89,7 +129,7 @@ internal sealed partial class InsertionTarget
         }, false);
     }
 
-    DeliveryFacts ReadPasteFacts(out TerminalHost host, bool keysStillHeld, bool clipboardUnavailable, bool forceComposing = false, bool ownCompositionCleared = false)
+    DeliveryFacts ReadPasteFacts(out TerminalHost host, bool keysStillHeld, bool clipboardUnavailable, bool forceComposing = false)
     {
         var p = Probes;
         IntPtr front = p.GetForegroundWindow();
@@ -108,10 +148,7 @@ internal sealed partial class InsertionTarget
             ? NoTypePlaces.Remote : null;
 
         bool elevated = p.TargetAboveUs(frontPid);
-        bool composing = forceComposing || SafeRead(() =>
-            ownCompositionCleared && p.IsNonTextEditComposing != null
-                ? p.IsNonTextEditComposing(ctrl)
-                : p.IsComposing(ctrl), false);
+        bool composing = forceComposing || SafeRead(() => Composing(p, ctrl, front, frontPid), false);
         bool menuOpen = SafeRead(() => p.MenuOpen(front), false);
         // In a terminal UIA's read-only document is scrollback. Still check the window is enabled.
         var field = host.Key is PasteKey.CtrlShiftV or PasteKey.ShiftInsert ? null : focused;
@@ -143,15 +180,13 @@ internal sealed partial class InsertionTarget
         cancel.ThrowIfCancellationRequested();
         bool keysStillHeld = await WaitForKeysUp(triggerKeyDown, cancel);
         bool forceComposing = false;
-        bool ownCompositionCleared = false;
         LiveReleaseClear cleared = default;
         if (liveClear != null) {
             cleared = await liveClear(cancel);
             forceComposing = cleared.RefuseComposing;
-            ownCompositionCleared = cleared.Cleared && !forceComposing;
         }
         var lease = TryTakeLease(clipboardOwner, keepClipboard);
-        var facts = ReadPasteFacts(out var host, keysStillHeld, clipboardUnavailable: lease == null, forceComposing: forceComposing, ownCompositionCleared: ownCompositionCleared);
+        var facts = ReadPasteFacts(out var host, keysStillHeld, clipboardUnavailable: lease == null, forceComposing: forceComposing);
         var decision = Delivery.Decide(facts);
         // In one window (e.g. editor and terminal) the focused field at release decides.
         var origin = firstDraftTerminal.Key == PasteKey.None ? StartedAt : firstDraftTerminal;
@@ -198,6 +233,8 @@ internal sealed partial class InsertionTarget
         long frontWindow = facts.FrontWindow ?? 0;
         spacing.OnWindowChanged(frontWindow);
         var (readable, emptyEditor) = ReadCaretForSpacing();
+        if (readable != null)
+            readable = WithoutClearedDraft(readable);
         var prepared = InsertionSpacing.PrepareForDelivery(text, rtf, readable, emptyEditor, spacing.State, SpacingFactMode.Watched);
         Log(prepared.LogSummary());
         return await PasteOnce(lease!, text, prepared.Text, prepared.Rtf, keepClipboard, spacing, frontWindow, cancel);

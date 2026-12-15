@@ -28,7 +28,7 @@ internal sealed class LiveCursorSession : IDisposable
     long targetWindow;
     uint targetContextId;
     ulong takeToken;
-    string lastText = "";
+    string lastText = "", lastMark = "";
     int updatesSent;
     int confirmedShownUpdates;
     uint maxConfirmedChars;
@@ -84,6 +84,7 @@ internal sealed class LiveCursorSession : IDisposable
         lock (sync) {
             firstDraft = true;
             target = destination;
+            if (target != null) target.FocusChannel = channel;
             if (target != null && facts.IsPassword) target.PasswordSeen = true;
             terminal = target != null && target.StartedAt.Key != PasteKey.None;
             // Terminal composition requires a confirmed visible mark and a clean shell probe for this host.
@@ -94,7 +95,7 @@ internal sealed class LiveCursorSession : IDisposable
             targetPid = facts.FrontPid;
             targetWindow = facts.FrontWindow;
             targetContextId = contextId;
-            lastText = "";
+            lastText = lastMark = "";
             previousCut = 0;
             updatesSent = 0;
             confirmedShownUpdates = 0;
@@ -128,6 +129,7 @@ internal sealed class LiveCursorSession : IDisposable
         if (firstDraft && UsingCursor && text.Length > 0) {
             firstDraft = false;
             if (target?.CanMarkFirstDraft() == false) OnPersonInputInHook(0);
+            else target?.RememberCaret();
         }
         bool sendMark, updateBackup;
         long connId = 0;
@@ -145,6 +147,7 @@ internal sealed class LiveCursorSession : IDisposable
             updateBackup = actions.Contains(LiveCursorAction.UpdatePreview);
             connId = targetConnectionId; token = takeToken;
             if (sendMark) {
+                lastMark = shown.Text;
                 updatesSent++;
                 markEmptyBySeq[seq] = shown.Text.Length == 0;
                 ArmAckTimerLocked();
@@ -228,12 +231,14 @@ internal sealed class LiveCursorSession : IDisposable
         uint seq;
         ulong token;
         TaskCompletionSource<bool> tcs;
+        bool acknowledged;
         lock (sync) {
             var actions = state.Handle(LiveCursorEvent.ReleaseReady());
             StopAckTimerLocked();
             if (!actions.Contains(LiveCursorAction.ClearAndWait))
                 return new LiveReleaseClear(actions.Contains(LiveCursorAction.RefuseComposing), TakeReleaseLeftoverLocked(), anyClearConfirmed, updatesSent, confirmedShownUpdates);
 
+            acknowledged = confirmedShownUpdates > 0 && tracker.LastAckedSeq == tracker.LastSentSeq;
             connId = targetConnectionId;
             token = takeToken;
             seq = tracker.NextSequence();
@@ -256,6 +261,7 @@ internal sealed class LiveCursorSession : IDisposable
         lock (sync) {
             if (ReferenceEquals(releaseClearWait, tcs)) releaseClearWait = null;
             if (confirmed) {
+                if (acknowledged && target != null && !tracker.LeftoverReported) target.ClearedDraft = lastMark;
                 anyClearConfirmed = true;
                 if (tracker.LeftoverReported) state.Handle(LiveCursorEvent.ClearLeftover());
                 else state.Handle(LiveCursorEvent.ClearConfirmed());
