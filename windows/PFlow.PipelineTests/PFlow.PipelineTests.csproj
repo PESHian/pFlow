@@ -4,6 +4,7 @@
     <Compile Include="../PFlow.App/ClosePolicy.cs" />
     <Compile Include="../PFlow.App/LoginChoice.cs" />
     <Compile Include="../PFlow.App/ListenerSession.cs" />
+    <Compile Include="../PFlow.App/SettingsWindow.Listeners.cs" />
     <Compile Include="../PFlow.App/FailedRecordings.cs" />
     <Compile Include="../PFlow.App/Removal.cs" />
     <Compile Include="../PFlow.App/Previous*.cs" />

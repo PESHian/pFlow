@@ -86,6 +86,23 @@ public sealed class ParakeetPieces(Func<float[], bool, CancellationToken, Task<s
         }
     }
 
+    Task FeedBlock(ReadOnlySpan<short> samples)
+    {
+        Append(samples);
+        return pending;
+    }
+
+    /// Serial replay accepts headerless PCM16 in the same one-second blocks as a recording.
+    public async Task FeedAsync(ReadOnlyMemory<short> samples, CancellationToken cancel)
+    {
+        while (!samples.IsEmpty && !failed) {
+            cancel.ThrowIfCancellationRequested();
+            int count = Math.Min(samples.Length, FinishedPiecePlanner.Rate);
+            await FeedBlock(samples.Span[..count]);
+            samples = samples[count..];
+        }
+    }
+
     // Feed the same planner from the existing PCM16 WAV. Unlike the microphone, a file can wait
     // for each queued piece so replay never outruns the worker or buffers the entire recording.
     public async Task ReadRecording(string path, CancellationToken cancel)
@@ -101,8 +118,7 @@ public sealed class ParakeetPieces(Func<float[], bool, CancellationToken, Task<s
         while (!failed && input.Position < input.Length) {
             int size = (int)Math.Min(block.Length, input.Length - input.Position);
             await input.ReadExactlyAsync(block.AsMemory(0, size), cancel);
-            Append(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(block.AsSpan(0, size)));
-            await pending;
+            await FeedBlock(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(block.AsSpan(0, size)));
         }
     }
 

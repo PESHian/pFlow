@@ -62,6 +62,25 @@ internal static partial class Program
             if (File.Exists(report)) File.Delete(report);
         }
     }
+    static async Task DamagedRestart()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try {
+            await using var listener = new Whisper(root.FullName, root.FullName) { SelectedEngine = () => SpeechListeners.Base };
+            Directory.CreateDirectory(Path.GetDirectoryName(listener.Executable)!);
+            File.WriteAllBytes(listener.Executable, []);
+            Directory.CreateDirectory(Path.GetDirectoryName(listener.ModelPath)!);
+            using (var file = File.Create(listener.ModelPath)) file.SetLength(LiveSpeechModel.Bytes);
+            var pipeline = new DictationPipeline(new StateStore(root.FullName), listener, new LocalTextModel(root.FullName));
+            try { await pipeline.Prepare("unused.wav", 1, root.FullName, (_, _) => {}, default); }
+            catch (RecognitionFailure failure) when (failure.InnerException is InvalidDataException) {
+                Check("damaged listener before first request", failure.Retryable && listener.WorkerId == null && listener.BaseDamaged);
+                return;
+            }
+            throw new Exception("same-size damaged listener should fail its checksum");
+        } finally { root.Delete(true); }
+    }
+
     [STAThread] static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--close-windows") return CloseWindows(args[1]);
@@ -74,6 +93,7 @@ internal static partial class Program
         try {
             Check("isolated window station", ObjectName(GetProcessWindowStation()) == args[2]);
             Check("isolated desktop", ObjectName(GetThreadDesktop(GetCurrentThreadId())) == "fixture");
+            if (args.Length == 3 || args.Contains("--speech-models-only")) DamagedRestart().GetAwaiter().GetResult();
             if (args.Contains("--notice-only")) {
                 NativeListenerOffer();
                 return 0;

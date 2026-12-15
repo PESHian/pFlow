@@ -10,6 +10,8 @@ internal static class DeliveryChecks
         int checks = 0;
         void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL delivery: " + name); checks++; }
 
+        using var listenerData = System.Text.Json.JsonDocument.Parse(File.ReadAllText(SharedData.PathOf("listeners.json")));
+        var firstChoice = listenerData.RootElement.GetProperty("firstChoice");
         // Only the Windows startup path should switch a saved Off once.
         foreach (string mode in new[] { "off", "type", "fresh", "bad" }) {
             string dir = Path.Combine(root, "live-start-" + mode);
@@ -22,7 +24,7 @@ internal static class DeliveryChecks
                 Check(new StateStore(dir).Preferences.LiveTextMode == LiveTextModes.Off, "shared load preserves saved Off");
             StateStore Start() => PFlow.Windows.Program.LoadStartupStore(dir, new LocalTextModel());
             var first = Start();
-            Check(first.Preferences.SpeechListener == (mode == "fresh" ? SpeechListeners.Base : SpeechListeners.Whisper), "Windows fresh Base or legacy Small " + mode);
+            Check(first.Preferences.SpeechListener == firstChoice.GetProperty(mode == "fresh" ? "new" : "existingWithoutChoice").GetString(), "Windows fresh Base or legacy Small " + mode);
             string expected = mode == "bad" ? LiveTextModes.Off : LiveTextModes.Show;
             Check(first.Preferences.LiveTextMode == expected && new StateStore(dir).Preferences.LiveTextMode == expected,
                 "Windows first start saves the right live mode for " + mode);
@@ -198,11 +200,11 @@ internal static class DeliveryChecks
             var store = new StateStore(Path.Combine(root,host));
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
             const string paragraphs = "First.\r\n\r\nNext.\nDone.";
-            foreach (string scenario in new[] { "send","keep","failed","timeout","leftover","secret","remote","blocked","held","menu","focus" }) {
+            foreach (string scenario in new[] { "send","keep","failed","timeout","leftover","secret","remote","secret-off","remote-off","blocked","held","menu","focus" }) {
                 var lines = new List<string>();
                 var target = new InsertionTarget("") { StartedAt = route, LogHook = lines.Add, Probes = scenario switch {
-                    "secret" => probes with { IsStylePassword = _ => true },
-                    "remote" => probes with { ClassName = hwnd => hwnd == (IntPtr)500 ? "TscShellContainerClass" : window },
+                    "secret" or "secret-off" => probes with { IsStylePassword = _ => true },
+                    "remote" or "remote-off" => probes with { ClassName = hwnd => hwnd == (IntPtr)500 ? "TscShellContainerClass" : window },
                     "blocked" => probes with { TargetAboveUs = _ => true },
                     "focus" => probes with { GetForegroundWindow = () => (IntPtr)810 },
                     "menu" => probes with { MenuOpen = _ => true },
@@ -211,7 +213,7 @@ internal static class DeliveryChecks
                 var lease = new ClipboardLease { FailDispatch = scenario == "failed" };
                 ClipboardLease.NextReady = lease;
                 ClipboardLease.KeptCopy = null;
-                store.Preferences.CopyDictationToClipboard = scenario is "keep" or "secret";
+                store.Preferences.CopyDictationToClipboard = scenario is "keep" or "secret" or "remote";
                 var result = await pipeline.Deliver(new(paragraphs,"rtf",3),3,target,IntPtr.Zero,(_,_)=>{},default,
                     liveClear: _ => Task.FromResult(new LiveReleaseClear(false,scenario=="leftover",scenario!="timeout",1)));
                 bool sent = scenario is "send" or "keep";
@@ -231,6 +233,8 @@ internal static class DeliveryChecks
                 if (sent) {
                     Check(lease.LastPutText=="First.  Next. Done." && lease.LastPutRtf==null && lease.LastKey==key, host+" terminal payload and key");
                     Check(lease.Restored == (scenario=="send") && lease.Kept == (scenario=="keep"), "terminal clipboard choice");
+                } else if (scenario is "secret" or "remote") {
+                    Check(lease.LastPutText == null && ClipboardLease.KeptCopy == "First.  Next. Done.", "explicit one-line copy " + scenario);
                 } else if (scenario!="failed") Check(lease.LastPutText==null && ClipboardLease.KeptCopy==null, "refused before put "+scenario);
             }
         }
@@ -261,15 +265,16 @@ internal static class DeliveryChecks
             Check(item.ExpectClipboard ? ClipboardLease.KeptCopy == "Harbor lights." : ClipboardLease.KeptCopy == null, "refusal clipboard rule " + item.Name);
         }
 
-        // 4b. An explicit copy still uses one line and can never override password refusal; card stays CopyOnly.
+        // 4b. Copy is independent of the permission to paste; card stays CopyOnly.
         foreach (var (name, probes) in new (string, PasteProbes)[] {
+            ("remote-keep", ok with { ClassName = _ => "TscShellContainerClass" }),
             ("password-keep", ok with { IsUiaPassword = _ => true }),
             ("terminal-keep", ok with { ProcessName = _ => "conhost", ClassName = _ => "ConsoleWindowClass" })
         }) {
             var store = new StateStore(Path.Combine(root, "refusal-" + name));
             store.Preferences.CopyDictationToClipboard = true;
             var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
-            var payload = await pipeline.Shape("Harbor lights.", root, (_, _) => {}, default);
+            var payload = new DictationPipeline.Prepared("Harbor\nlights.",null,2);
             var target = new InsertionTarget("") { Probes = probes };
             var lease = new ClipboardLease();
             ClipboardLease.NextReady = lease; ClipboardLease.KeptCopy = null;
@@ -278,7 +283,26 @@ internal static class DeliveryChecks
             Check(lease.Dispatches == 0, name + " sends zero pastes");
             if (name == "terminal-keep") Check(TerminalPaste.Hint(outcome.Prompt!.Value.Terminal)
                 == "Use the terminal’s Paste menu when it is safe.", "manual terminal paste menu");
-            Check(ClipboardLease.KeptCopy == (name == "terminal-keep" ? "Harbor lights." : null), name + " protects passwords and respects explicit Copy");
+            Check(ClipboardLease.KeptCopy == (name == "terminal-keep" ? "Harbor lights." : "Harbor\nlights."), name + " protects passwords and respects explicit Copy");
+        }
+
+        foreach (bool unavailable in new[] { true, false }) {
+            bool draft = !unavailable;
+            var target = new InsertionTarget("") { ApplicationId = "Code", Probes = ok with {
+                FocusedClassName = _ => draft ? "xterm-helper-textarea" : "",
+                ClassName = _ => draft ? "Chrome_WidgetWin_1" : "TscShellContainerClass"
+            }};
+            if (draft) Check(!target.CanMarkFirstDraft(), "cold Code terminal preview");
+            draft = false;
+            var lease = new ClipboardLease();
+            ClipboardLease.NextReady = unavailable ? null : lease;
+            ClipboardLease.KeptCopy = null;
+            var store = new StateStore(Path.Combine(root, "cold-copy"));
+            store.Preferences.CopyDictationToClipboard = true;
+            var pipeline = new DictationPipeline(store, new Whisper(), new LocalTextModel());
+            await pipeline.Deliver(new("One.\nTwo.", null, 2), 3, target, IntPtr.Zero, (_, _) => {}, default);
+            Check(lease.Dispatches == 0 && ClipboardLease.KeptCopy == (unavailable ? null : "One. Two."),
+                unavailable ? "remote clipboard unavailable" : "cold terminal to remote retains one line");
         }
 
         // 5. SendInput returning 0 (DispatchPaste throws) produces Refusal 4 card once, never retries.
@@ -539,7 +563,7 @@ namespace PFlow.Windows {
         internal bool BusyApp;
         public bool CanInsert => true;
         public string ApplicationName => "Fictional browser";
-        public string ApplicationId => "fictional";
+        public string ApplicationId { get; init; } = "fictional";
         internal static Action<bool>? Landing { get; set; }
         internal static Action<string, uint>? ClipboardStep { get; set; }
 

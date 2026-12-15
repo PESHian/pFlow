@@ -14,6 +14,8 @@ await PFlow.Windows.Program.CheckQuit();
 var root = Path.Combine(Path.GetTempPath(), "pflow-pipeline-" + Guid.NewGuid());
 try {
     await RecoveryChecks.Run(root);
+    await NoteChecks.Run(root);
+    await ListenerSession.CheckContract(root);
     await ListenerSession.CheckChoices(root);
     string data = Path.Combine(root, "login");
     string marker = Path.Combine(data, "login-on");
@@ -114,6 +116,7 @@ namespace PFlow.Windows {
         internal Func<string> SelectedEngine { get; init; } = () => SpeechListeners.Parakeet;
         internal Whisper(string? root = null) { }
         internal bool SmallFailed => false;
+        internal bool BaseDamaged { get; set; }
         internal bool LiveModelReady => true;
         internal bool BaseOnly { get; init; }
         internal string? SmallDirectory { get; init; }

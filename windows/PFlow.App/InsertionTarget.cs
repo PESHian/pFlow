@@ -158,6 +158,7 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         IsComposing: ctrl => InputComposition.InProgress(ctrl) != null,
         MenuOpen: WindowCheck.MenuOpen,
         ReadEditable: (ctrl, focused) => ReadEditable(ctrl, focused as AutomationElement),
+        IsEditor: field => field is AutomationElement e && e.Current.ControlType == ControlType.Edit,
         IsNonTextEditComposing: ctrl => InputComposition.InProgress(ctrl, includeTextEdit: false) != null);
 
     PasteProbes Probes => LiveProbes;

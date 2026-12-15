@@ -26,7 +26,7 @@ static class DeliverySpacingChecks
         // Refusal 1: password
         var r1 = Delivery.Decide(ok with { Password = true });
         Check(!r1.ShouldSend && r1.Refusal == DeliveryRefusal.Password && r1.Card == DeliveryCard.CopyOnly && !r1.PutWordsOnClipboard, "refusal 1 password");
-        Check(!Delivery.ShouldKeepOnRefusal(r1, keepClipboard: true) && !Delivery.ShouldKeepOnRefusal(r1, keepClipboard: false), "password refusal never writes the clipboard");
+        Check(Delivery.ShouldKeepOnRefusal(r1, keepClipboard: true) && !Delivery.ShouldKeepOnRefusal(r1, keepClipboard: false), "password refusal respects Copy");
 
         // Refusal 2: terminal or remote
         var r2Term = Delivery.Decide(ok with { TerminalOrRemoteReason = NoTypePlaces.Terminal });

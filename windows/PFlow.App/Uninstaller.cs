@@ -96,10 +96,15 @@ internal static class Uninstaller
     /// force, so a clipboard item mid-restore is never lost. False when one is still running.
     static bool EndRunningCopies(string installRoot)
     {
-        var others = Process.GetProcessesByName(Identity.ProcessName).Where(p => p.Id != Environment.ProcessId).ToList();
-        // A pFlow this account cannot look into (one running as administrator) might be the installed copy: stop rather than pull its folder away.
-        if (others.Any(p => CloseRunning.PathOf(p) == null)) { Uninspectable = true; return false; }
-        var running = others.Where(p => UninstallEntry.RunsFrom(CloseRunning.PathOf(p), installRoot)).ToList();
+        var running = new List<Process>();
+        foreach (var process in Process.GetProcessesByName(Identity.ProcessName)) {
+            if (process.Id == Environment.ProcessId) continue;
+            switch (RunningCopy.Check(installRoot, process)) {
+                case FolderUse.CannotInspect: Uninspectable = true; return false;
+                case FolderUse.OtherSession: return false; // The quit event is session-local.
+                case FolderUse.Here: running.Add(process); break;
+            }
+        }
         if (running.Count == 0) return true;
         try { using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Identity.UninstallQuitSignal); foreach (var _ in running) quit.Set(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }

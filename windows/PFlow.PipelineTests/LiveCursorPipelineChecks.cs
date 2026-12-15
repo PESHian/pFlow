@@ -82,6 +82,27 @@ internal static class LiveCursorPipelineChecks
         int passed = 0;
         void Check(string name, bool condition) { if (!condition) throw new Exception("FAIL: " + name); passed++; }
 
+        using var table = System.Text.Json.JsonDocument.Parse(File.ReadAllText(SharedData.PathOf("live-cursor/state-table.json")));
+        foreach (var row in table.RootElement.GetProperty("editorTerminalFocus").GetProperty("cases").EnumerateArray())
+        foreach (var app in new[] { "Code", "Cursor", "Windsurf", "VSCodium" }) {
+            var kind = row.GetProperty("beforeMark").GetString();
+            var expected = row.GetProperty("draft").GetString();
+            int reads = 0;
+            var channel = new FakeLiveChannel();
+            var probes = CleanProbes() with {
+                FocusedElement = () => { reads++; return kind == "unreadable" ? null : new object(); },
+                IsUiaPassword = _ => kind == "password",
+                FocusedClassName = _ => kind == "terminal" ? "xterm-helper-textarea" : "",
+                IsEditor = _ => kind is "terminal" or "editor" or "password"
+            };
+            var target = new InsertionTarget("") { ApplicationId = app, Probes = probes };
+            bool preview = false;
+            using var cursor = new LiveCursorSession(channel, () => preview = true, _ => preview = true, () => preview = false);
+            Check("start before reread", cursor.BeginTake(CleanFacts(),10,1,target) && reads == 0);
+            cursor.ApplyUpdate("First"); cursor.ApplyUpdate("Second");
+            Check(app+" first mark "+kind, reads == 1 && preview == (expected=="preview")
+                && (channel.LastMark.Length > 0) == (expected=="cursor") && target.PasswordSeen == (expected=="off"));
+        }
         foreach (string host in new[] { "WindowsTerminal", "mintty", "Code", "Cursor", "VSCodium", "Windsurf", "conhost" }) {
             var route = TerminalPaste.Identify("", "", host, host == "conhost" ? null : "xterm-helper-textarea");
             var channel = new FakeLiveChannel();

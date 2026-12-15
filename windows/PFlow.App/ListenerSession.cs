@@ -57,6 +57,11 @@ internal sealed partial class ListenerSession(StateStore store, Whisper initial,
             Damaged.Add(ListenerPack.Small);
             if (Active == ListenerPack.Small) Active = ListenerPack.Base;
         }
+        if (Current.BaseDamaged) {
+            ready.Remove(ListenerPack.Base);
+            Damaged.Add(ListenerPack.Base);
+            if (Active == ListenerPack.Base) Active = null;
+        }
         if (Checking) { inspectWhenReady = true; return; }
         if (Pending == null) _ = Scan(true);
     }

@@ -7,13 +7,15 @@ internal sealed partial class Program
     Task TearDown() { teardowns++; return drain.Task; }
     void Shutdown() => shutdowns++;
 
-    internal static async Task ExitWithRecording(FailedRecordings queue, bool update)
+    internal enum Exit { Logoff, Shutdown, Update }
+    event Action<object, Exit>? SessionEnding;
+    internal static async Task ExitWithRecording(FailedRecordings queue, Exit reason)
     {
         var app = new Program { failures = queue };
-        if (update) {
+        if (reason == Exit.Update) {
             app.drain.SetResult();
             await app.QuitOnce();
-        } else app.EndSessions(); // sign-out reaches OnExit without the Quit handler
+        } else app.SessionEnding?.Invoke(app, reason); // Before OnExit or the startup sweep.
     }
 
     internal static async Task CheckQuit()

@@ -39,6 +39,20 @@ static class ParakeetPiecesChecks
             await reading;
             Check(limited.Cuts == 2, "resume after worker answers");
         }
+        var gate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int consumed = 0;
+        var memory = new ParakeetPieces((samples, _, _) => {
+            foreach (var sample in samples)
+                if (sample != input[consumed++] / 32768f) throw new Exception("PCM mismatch");
+            return gate.Task;
+        }, default);
+        var feeding = memory.FeedAsync(input, default);
+        Check(!feeding.IsCompleted && memory.Cuts == 1, "PCM waits for the listener");
+        gate.SetResult("ok");
+        await feeding;
+        Check(await memory.Finish(input.Length, default) != null && consumed == input.Length, "PCM and WAV partition equally");
+        try { await memory.FeedAsync(input, new CancellationToken(true)); throw new Exception("ignored replay cancel"); }
+        catch (OperationCanceledException) { }
         var quiet = new ParakeetPieces((_, _, _) => Task.FromResult<string?>(""), default);
         quiet.Append(new short[32 * rate]);
         Check(await quiet.Finish(32 * rate, default) == "", "completed quiet recording is empty, not a worker failure");

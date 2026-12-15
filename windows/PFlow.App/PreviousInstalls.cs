@@ -2,6 +2,27 @@ using System.Runtime.InteropServices;
 
 namespace PFlow.Windows;
 
+internal enum FolderUse { Elsewhere, Here, OtherSession, CannotInspect }
+
+internal static class RunningCopy
+{
+    internal static FolderUse Check(string folder, string? path, int session, int current)
+    {
+        if (path == null) return session == current ? FolderUse.CannotInspect : FolderUse.Elsewhere;
+        if (!UninstallEntry.RunsFrom(path, folder)) return FolderUse.Elsewhere;
+        return session == current ? FolderUse.Here : FolderUse.OtherSession;
+    }
+
+    internal static FolderUse Check(string folder, Process process)
+    {
+        using var self = Process.GetCurrentProcess();
+        int session;
+        try { session = process.SessionId; }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return FolderUse.CannotInspect; }
+        return Check(folder, CloseRunning.PathOf(process), session, self.SessionId);
+    }
+}
+
 internal static class PreviousInstalls
 {
     [DllImport("shell32.dll")]
@@ -23,8 +44,7 @@ internal static class PreviousInstalls
         foreach (var exe in files.Where(p => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))) {
             foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe))) {
                 using (process) {
-                    string? path = process.MainModule?.FileName;
-                    if (path == null || path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (RunningCopy.Check(folder, process) != FolderUse.Elsewhere) return true;
                 }
             }
         }
@@ -68,14 +88,15 @@ internal static class PreviousInstalls
             try {
                 string path = dir.FullName;
                 var first = Inspect(path, removing || staging, inventory);
-                if (running(path, first.Keys) || busy()) continue;
+                if (busy()) return;
+                if (running(path, first.Keys)) { log($"kept {dir.Name} possibly in use"); continue; }
                 if (!removing) {
                     string target = Path.Combine(parent.FullName, "pFlow.removing-" + Guid.NewGuid().ToString("N"));
                     Directory.Move(path, target);
                     path = target;
                 }
                 var final = Inspect(path, true, inventory);
-                if (!first.SequenceEqual(final) || running(path, final.Keys)) continue;
+                if (!first.SequenceEqual(final) || running(path, final.Keys)) { log($"kept {dir.Name} changed or in use"); continue; }
                 // Never recurse into anything discovered later. Delete the version witness last,
                 // so an interrupted removal can still be checked against its original catalogue.
                 foreach (string name in final.Keys.OrderBy(n => n == Marker ? 2 : n == "pFlow.exe" ? 1 : 0).ThenByDescending(n => n.Length)) {
@@ -92,7 +113,7 @@ internal static class PreviousInstalls
                 }
                 Directory.Delete(path);
                 log($"removed {dir.Name} entries={final.Count} bytes={final.Values.Sum(v => Math.Max(0, v.Size))}");
-            } catch { } // In use, changed, or not ours. Leave it alone.
+            } catch (Exception error) { log($"kept {dir.Name} check or removal failed {error.GetType().Name}"); }
         }
     }
 

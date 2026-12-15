@@ -147,6 +147,7 @@ static class ListenerChecks
                 Require(!Directory.Exists(Path.Combine(scratch,"Listeners")) && actual.Present(ListenerPack.Base), "remove keeps included Base");
                 Console.WriteLine("Real Base, Small, Parakeet migration, offline reuse and uninstall PASS");
             }
+            else Console.WriteLine("Skipped 14 real-listener checks (PFLOW_TEST_MODELS is not set).");
             string data = Path.Combine(root, "data"), models = Path.Combine(root, "models");
             Directory.CreateDirectory(data); Directory.CreateDirectory(models);
             var migration = new ListenerStore(data, models);

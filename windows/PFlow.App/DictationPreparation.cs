@@ -10,6 +10,7 @@ internal sealed class RecognitionFailure(string message, Exception? inner, bool 
 internal sealed class FinalAttempts
 {
     bool attempted, answered;
+    internal void Starting() => attempted = true;
     internal bool AllFailed => attempted && !answered;
 
     internal async Task<(string Text, T Metrics)> Whisper<T>(Func<Task<(string Text, T Metrics)>> request)
@@ -63,10 +64,16 @@ internal sealed partial class DictationPipeline
             // This outer limit only bounds the whole wait: ten times the recording plus two minutes.
             transcription.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(seconds * 10 + 120, 120, 3600)));
             try { raw = await Measure("recognitionMs", () => SpeechListeners.WholeTake(listener, pieces,
-                token => whisper.Transcribe(audio, preferences.Language, preferences.RecognitionTerms, token), transcription.Token)); }
+                token => {
+                    // Checking or loading a listener can fail before its first request.
+                    whisper.Finals.Starting();
+                    return whisper.Transcribe(audio, preferences.Language, preferences.RecognitionTerms, token);
+                }, transcription.Token)); }
             catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new RecognitionFailure("Transcription took too long. Try a shorter recording.", null, whisper.Finals.AllFailed); }
             catch (Exception error) when (error is not OperationCanceledException) { cancel.ThrowIfCancellationRequested(); throw new RecognitionFailure(error.Message, error, whisper.Finals.AllFailed); }
         }
+        raw = ListenerNotes.Filter(raw, preferences);
+        if (raw.Length == 0) throw new RecognitionFailure("No speech was found. Check the microphone and try again.", null, false);
         string engine = listener == SpeechListeners.Parakeet ? whisper.FinishedEngine : listener == SpeechListeners.Base ? "Whisper Base" : "Whisper small";
         InsertionLog.Record(engine.StartsWith("Parakeet", StringComparison.Ordinal) ? "take listener: parakeet" : "take listener: whisper");
         try { return await Shape(raw, folder, state, cancel, engine.StartsWith("Parakeet", StringComparison.Ordinal)); }

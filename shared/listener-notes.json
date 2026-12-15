@@ -1,0 +1,28 @@
+{
+  "rule": "An answer made only of sound labels is empty. In speech, keep round remarks and dictionary tokens. Remove other square labels before editing the words. Only ASCII brackets count.",
+  "cases": [
+    {"raw":"[BLANK_AUDIO]", "text":""},
+    {"raw":"[gunshots]", "text":""},
+    {"raw":"(guns firing)", "text":""},
+    {"raw":"(laughs)", "text":""},
+    {"raw":" (laughs) [BLANK_AUDIO] (noise) ", "text":""},
+    {"raw":"Take [noise] care.", "text":"Take care."},
+    {"raw":"Right here [BLANK_AUDIO]", "text":"Right here"},
+    {"raw":"[noise] Hello.", "text":"Hello."},
+    {"raw":"Hello [noise] [click] there.", "text":"Hello there."},
+    {"raw":"Yes [noise], now.", "text":"Yes, now."},
+    {"raw":"Go (when ready) home.", "text":"Go (when ready) home."},
+    {"raw":"Open bracket report close bracket", "text":"Open bracket report close bracket"},
+    {"raw":"[WIP]", "dictionary":["[WIP]"], "text":"[WIP]"},
+    {"raw":"[WIP] [noise]", "replacements":[{"heard":"status","replacement":"[WIP]"}], "text":"[WIP]"},
+    {"raw":"Use [WIP] now.", "replacements":[{"heard":"[wip]","replacement":"pending"}], "text":"Use [WIP] now."},
+    {"raw":"［noise］", "text":"［noise］"},
+    {"raw":"（noise）", "text":"（noise）"},
+    {"raw":"Music ♪", "text":"Music ♪"},
+    {"raw":"*click*", "text":"*click*"},
+    {"raw":"Thank you.", "text":"Thank you."},
+    {"raw":"Go[noise][click]home.", "text":"Go home."},
+    {"raw":"[unfinished", "text":"[unfinished"},
+    {"raw":"Two\n\n[noise] paragraphs", "text":"Two\n\nparagraphs"}
+  ]
+}

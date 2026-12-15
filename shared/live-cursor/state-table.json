@@ -13,6 +13,16 @@
       "maxAttachBounces": 3
     }
   },
+  "editorTerminalFocus": {
+    "rule": "In editors with an integrated terminal, identify the field again before the first mark. Only a known editor can mark here. A terminal uses its own draft policy. Decide paste separately at release.",
+    "cases": [
+      {"beforeMark":"editor","draft":"cursor"},
+      {"beforeMark":"terminal","draft":"preview"},
+      {"beforeMark":"generic","draft":"preview"},
+      {"beforeMark":"unreadable","draft":"preview"},
+      {"beforeMark":"password","draft":"off"}
+    ]
+  },
   "terminals": {
     "rule": "Terminal targets only. First matching veto wins. Password suppresses draft and paste. Remote shows preview when live is on and never pastes. Off suppresses draft only. Compose only when qualified and guarded; otherwise preview. Never commit drafts. After any mark, require confirmed empty. Only paste a nonblank payload once with the host Paste action; never Enter or retry. History keeps original text.",
     "tail": "Use tailVectors algorithm on the flattened draft with maxBytes including ellipsis and space.",

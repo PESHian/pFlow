@@ -36,6 +36,7 @@ internal sealed class Whisper : IAsyncDisposable
     string SmallPath => SmallDirectory != null ? Path.Combine(SmallDirectory, SpeechModels.Small.FileName)
         : OwnCopy == OwnCopyState.Usable ? OwnCopyPath : PackagePath;
     internal bool SmallFailed { get; private set; }
+    internal bool BaseDamaged { get; private set; }
     bool UseBase => SmallFailed || BaseOnly || SelectedEngine() == SpeechListeners.Base || (SmallDirectory == null && !File.Exists(SmallPath) && LiveModelPresent);
     SpeechModel MainPin => UseBase ? ListenerPack.Base.Files[0] : SpeechModels.Small;
     public string ModelPath => UseBase ? Path.Combine(assets, "models", LiveSpeechModel.FileName) : SmallPath;
@@ -131,11 +132,13 @@ internal sealed class Whisper : IAsyncDisposable
                 MarkOwnCopyDamaged(); InsertionLog.Record("own copy of Whisper small failed its check; using the package's copy");
                 worker = await SpeechWorker.Start(Executable, ModelPath, SecondModel, cancel, MainPin);
             }
+            BaseDamaged = false;
             Diagnostics.Recorder.Event("worker.start", new DiagField("result", "ready"), new DiagField("ms", clock.ElapsedMilliseconds), new DiagField("loadMs", worker.LoadMs),
                 new DiagField("progressFrames", worker.StartHeartbeats), new DiagField("engine", System.IO.Path.GetFileName(Executable)), new DiagField("model", ModelSource),
                 new DiagField("liveModel", UseBase ? "main" : LiveModelPath == null ? "missing" : worker.LiveModelLoaded ? "loaded" : "rejected (size or checksum)"),
                 new DiagField("threads", SpeechThreads.Final(SpeechWorker.LogicalProcessors) + " final / " + SpeechThreads.Live(SpeechWorker.LogicalProcessors) + " live"));
         } catch (Exception error) {
+            if (UseBase && error is InvalidDataException) BaseDamaged = true;
             Diagnostics.Recorder.Event("worker.start", new DiagField("result", "failed"), new DiagField("ms", clock.ElapsedMilliseconds), new DiagField("reason", PrivateLog.Reason(error)));
             throw;
         }
@@ -280,6 +283,7 @@ internal sealed class Whisper : IAsyncDisposable
     {
         // EnsureParakeet starts a worker if none exists or it exited between requests.
         var watch = Stopwatch.StartNew(); bool reused = parakeet is { Exited: false };
+        attempts.Starting();
         await EnsureParakeet(cancel); double initialization = watch.Elapsed.TotalMilliseconds;
         if (parakeet == null) return null;
         try {

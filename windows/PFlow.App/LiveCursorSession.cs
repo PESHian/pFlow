@@ -12,7 +12,7 @@ internal sealed class LiveCursorSession : IDisposable
     readonly LiveCursorState state = new();
     int previousCut;
     InsertionTarget? target;
-    bool terminal;
+    bool terminal, firstDraft;
     readonly LiveChannelTracker tracker = new();
     readonly Dictionary<uint, bool> markEmptyBySeq = new();
     readonly object sync = new();
@@ -82,6 +82,7 @@ internal sealed class LiveCursorSession : IDisposable
         bool live = facts.LiveEnabled && !facts.IsPassword;
         bool showBackup = false;
         lock (sync) {
+            firstDraft = true;
             target = destination;
             if (target != null && facts.IsPassword) target.PasswordSeen = true;
             terminal = target != null && target.StartedAt.Key != PasteKey.None;
@@ -123,6 +124,11 @@ internal sealed class LiveCursorSession : IDisposable
 
     internal void ApplyUpdate(string text)
     {
+        // UI Automation can wait on the editor. Never hold the hook lock during that call.
+        if (firstDraft && UsingCursor && text.Length > 0) {
+            firstDraft = false;
+            if (target?.CanMarkFirstDraft() == false) OnPersonInputInHook(0);
+        }
         bool sendMark, updateBackup;
         long connId = 0;
         uint seq = 0;

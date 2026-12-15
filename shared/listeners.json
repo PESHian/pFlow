@@ -1,0 +1,70 @@
+{
+  "rows": [
+    {"id":"base","name":"Whisper Base","bytes":59707625,"description":"Shows words while you talk and can finish your dictation offline."},
+    {"id":"whisper","name":"Whisper Small","bytes":487601967,"description":"Works in many languages, including Chinese, Japanese and Arabic."},
+    {"id":"parakeet","name":"Parakeet","bytes":670576784,"description":"A good choice for English and 24 other languages."}
+  ],
+  "order": [
+    {"language":"en","supported":true,"rows":["parakeet","base","whisper"]},
+    {"language":"zh","supported":false,"rows":["whisper","base","parakeet"]}
+  ],
+  "firstChoice": {"new":"base","existingWithoutChoice":"whisper"},
+  "startup": [
+    {"saved":"base","installed":["base","whisper","parakeet"],"supported":true,"active":"base"},
+    {"saved":"whisper","installed":["base","whisper","parakeet"],"supported":true,"active":"whisper"},
+    {"saved":"parakeet","installed":["base","whisper","parakeet"],"supported":true,"active":"parakeet"},
+    {"saved":"parakeet","installed":["base","parakeet"],"supported":true,"active":"parakeet"},
+    {"saved":"parakeet","installed":["base","whisper","parakeet"],"supported":false,"active":"whisper"},
+    {"saved":"parakeet","installed":["base","whisper"],"supported":true,"active":"whisper"},
+    {"saved":"whisper","installed":["base"],"supported":true,"active":"base"},
+    {"saved":"base","installed":["whisper"],"supported":true,"active":"whisper"}
+  ],
+  "fallback": [
+    {"selected":"parakeet","smallReady":true,"order":["parakeet","whisper"]},
+    {"selected":"parakeet","smallReady":false,"order":["parakeet","base"]},
+    {"selected":"whisper","smallReady":true,"order":["whisper"]},
+    {"selected":"base","smallReady":true,"order":["base"]}
+  ],
+  "labels": [
+    "Speech listeners",
+    "Listeners turn speech into words on this device. Your recording stays here.",
+    "You can start dictating now.",
+    "Whisper Base is included. For {language}, try {recommended}.",
+    "You can keep dictating while it downloads.",
+    "Your listeners still work. Free up space so pFlow can keep them for the next update.",
+    "{name} · {size} MB",
+    "Downloading… {received} MB of {size} MB",
+    "Stop download",
+    "Download paused.",
+    "Delete download",
+    "Parakeet doesn’t support {language}.",
+    "Parakeet isn’t available on this PC.",
+    "Checking {name}…",
+    "Run pFlow Setup to add Whisper Base.",
+    "Included",
+    "Whisper Base can miss words. If that happens in {language}, try {recommended}.",
+    "Long recordings can take longer to finish with Whisper Base.",
+    "{name} is damaged. Download it again.",
+    "In use",
+    "Ready",
+    "Using {name} for {language}.",
+    "Try again",
+    "Use {name}",
+    "Resume download",
+    "Download again",
+    "Download and use {name} ({size} MB)",
+    "Not now"
+  ],
+  "messages": [
+    "pFlow couldn’t save the download. Check that you can save files here and try again.",
+    "No listener is ready. Run pFlow Setup again.",
+    "The download was damaged. Download it again.",
+    "The download stopped. Check your connection and try again.",
+    "There isn’t enough space. Free up some space and try again.",
+    "{name} couldn’t start. You’re still using {active}.",
+    "Finishing your dictation. pFlow will use {name} next.",
+    "pFlow couldn’t save your choice. You’re still using {active}.",
+    "You’re now using {name}.",
+    "pFlow is getting a listener ready. Try the update again when it is done."
+  ]
+}

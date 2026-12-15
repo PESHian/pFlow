@@ -16,7 +16,8 @@ if ($Setup) {
     try {
         $env:LOCALAPPDATA=Join-Path $fixture 'Local';$env:APPDATA=Join-Path $fixture 'Roaming'
         New-Item -ItemType Directory -Force $env:LOCALAPPDATA,$env:APPDATA | Out-Null
-        $running=@(Get-Process pFlow -ErrorAction SilentlyContinue)
+        $session=(Get-Process -Id $PID).SessionId
+        $running=@(Get-Process pFlow -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
         $desktopFile=[Environment]::GetFolderPath('Desktop')+'\pFlow by Pesh.lnk'
         $desktopBefore=if(Test-Path $desktopFile){(Get-FileHash $desktopFile).Hash}
         $errors=Join-Path $fixture 'setup-errors.txt'

@@ -192,7 +192,7 @@ public sealed class WhisperLiveMerger
     {
         if (!(segment.NoSpeechProbability < NoSpeechLimit)) return false;
         string text = segment.Text.Trim();
-        if ((text.StartsWith('[') && text.EndsWith(']')) || (text.StartsWith('(') && text.EndsWith(')'))) return false;
+        if (ListenerNotes.Only(text)) return false;
         return text.EnumerateRunes().Any(LiveTextUnits.IsLetterOrNumber);
     }
 

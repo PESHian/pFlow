@@ -11,6 +11,12 @@ static class PreviousChecks
             if (!ok) throw new Exception("Retention: " + label);
             checks++;
         }
+        var fixtureExe = Path.Combine(scratch, "pFlow.exe");
+        Check(RunningCopy.Check(scratch, null, 1, 2) == FolderUse.Elsewhere, "unreadable other account");
+        Check(RunningCopy.Check(scratch, null, 2, 2) == FolderUse.CannotInspect, "unreadable same session");
+        Check(RunningCopy.Check(scratch, fixtureExe, 2, 2) == FolderUse.Here, "local quit");
+        Check(RunningCopy.Check(scratch, fixtureExe, 1, 2) == FolderUse.OtherSession, "another session cannot hear local quit");
+        Check(RunningCopy.Check(scratch, scratch + "-other/pFlow.exe", 2, 2) == FolderUse.Elsewhere, "unrelated path");
         foreach (var (machine, count) in new[] { ("arm64", 719), ("amd64", 737), ("i386", 496) }) {
             var old = PreviousFiles.For(new Version(0, 1, 42), machine)!;
             Check(old.Count == count + 2 && !old.Contains("sounds/sounds.json") && old.Contains("BUILD.txt"), machine);

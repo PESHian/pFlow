@@ -58,14 +58,36 @@ internal sealed record PasteProbes(
     Func<IntPtr, bool> IsComposing,
     Func<IntPtr, bool> MenuOpen,
     Func<IntPtr, object?, bool?> ReadEditable,
-    Func<IntPtr, bool>? IsNonTextEditComposing = null);
+    Func<IntPtr, bool>? IsNonTextEditComposing = null,
+    Func<object?, bool>? IsEditor = null);
 
 // Kept separate so portable fixtures run the production delivery decision and paste path.
 internal sealed partial class InsertionTarget
 {
     internal TerminalHost StartedAt { get; init; }
+    TerminalHost firstDraftTerminal;
     internal volatile bool PasswordSeen;
     internal bool Remote { get; init; }
+
+    // A cold Code window may expose only a pane until the accessibility tree wakes up.
+    internal bool CanMarkFirstDraft()
+    {
+        if (ApplicationId.ToLowerInvariant() is not ("code" or "cursor" or "vscodium" or "windsurf")) return true;
+        var p = Probes;
+        return SafeRead(() => {
+            if (p.GetForegroundWindow() != foreground) return false;
+            var field = p.FocusedElement();
+            if (field == null) return false;
+            if (p.IsUiaPassword(field)) { PasswordSeen = true; return false; }
+            var host = TerminalPaste.Identify("", "", ApplicationId, p.FocusedClassName(field));
+            if (host.Key != PasteKey.None) {
+                firstDraftTerminal = host;
+                Log("terminal=" + host.Kind + " before first mark");
+                return host.Qualified;
+            }
+            return p.IsEditor?.Invoke(field) == true;
+        }, false);
+    }
 
     DeliveryFacts ReadPasteFacts(out TerminalHost host, bool keysStillHeld, bool clipboardUnavailable, bool forceComposing = false, bool ownCompositionCleared = false)
     {
@@ -132,8 +154,9 @@ internal sealed partial class InsertionTarget
         var facts = ReadPasteFacts(out var host, keysStillHeld, clipboardUnavailable: lease == null, forceComposing: forceComposing, ownCompositionCleared: ownCompositionCleared);
         var decision = Delivery.Decide(facts);
         // In one window (e.g. editor and terminal) the focused field at release decides.
-        if (StartedAt.Key != PasteKey.None && (decision.Refusal == DeliveryRefusal.FocusChanged || facts.TerminalOrRemoteReason != null))
-            host = StartedAt;
+        var origin = firstDraftTerminal.Key == PasteKey.None ? StartedAt : firstDraftTerminal;
+        if (origin.Key != PasteKey.None && (decision.Refusal == DeliveryRefusal.FocusChanged || facts.TerminalOrRemoteReason != null))
+            host = origin;
         var key = host.Key;
         if (key != PasteKey.None) {
             Log("terminal=" + host.Kind);
@@ -143,7 +166,7 @@ internal sealed partial class InsertionTarget
                 return await PasteOnce(lease!, line, line, null, keepClipboard, spacing, facts.FrontWindow ?? 0, cancel, key);
 
             lease?.Dispose();
-            if (keepClipboard && !facts.Password && !facts.ClipboardUnavailable && facts.TerminalOrRemoteReason == null
+            if (keepClipboard && !facts.ClipboardUnavailable
                 && TerminalText.Payload(text) is { } copy) {
                 try { ClipboardLease.KeepCopy(clipboardOwner, copy); }
                 catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) { }
@@ -163,7 +186,7 @@ internal sealed partial class InsertionTarget
             lease?.Dispose();
             Log("refused: " + decision.Refusal + " (" + decision.Status + ")");
             DeliveryCard card = decision.Card ?? DeliveryCard.CopyOnly;
-            if (Delivery.ShouldKeepOnRefusal(decision, keepClipboard)) {
+            if (!facts.ClipboardUnavailable && Delivery.ShouldKeepOnRefusal(decision, keepClipboard)) {
                 try { ClipboardLease.KeepCopy(clipboardOwner, text); }
                 catch (Exception error) when (error is InvalidOperationException or OutOfMemoryException) {
                     card = DeliveryCard.CopyOnly;

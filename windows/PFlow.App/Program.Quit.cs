@@ -2,6 +2,8 @@ namespace PFlow.Windows;
 
 internal sealed partial class Program
 {
+    public Program() => SessionEnding += (_, _) => EndSessions();
+
     bool quitting;
     FailedRecordings? failures;
 

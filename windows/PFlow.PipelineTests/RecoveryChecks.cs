@@ -23,19 +23,15 @@ static class RecoveryChecks
 
     static Case[] SharedCases()
     {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent) {
-            string path = Path.Combine(dir.FullName, "shared", "failed-recordings.json");
-            if (!File.Exists(path)) continue;
-            var table = JsonSerializer.Deserialize<Table>(File.ReadAllText(path), new JsonSerializerOptions {
-                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
-                UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
-            });
-            if (table?.Cases is not { Length: > 0 } cases || cases.DistinctBy(c => c.Name).Count() != cases.Length)
-                throw new InvalidDataException("Missing or duplicate recovery cases");
-            return cases;
-        }
-        throw new FileNotFoundException("shared/failed-recordings.json");
+        string path = SharedData.PathOf("failed-recordings.json");
+        var table = JsonSerializer.Deserialize<Table>(File.ReadAllText(path), new JsonSerializerOptions {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
+            UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+        });
+        if (table?.Cases is not { Length: > 0 } cases || cases.DistinctBy(c => c.Name).Count() != cases.Length)
+            throw new InvalidDataException("Missing or duplicate recovery cases");
+        return cases;
     }
 
     static async Task<bool> RunCase(Case test, StateStore store, string root)
@@ -49,11 +45,13 @@ static class RecoveryChecks
         Require(!test.CaptureIncomplete || replies.Count == 0);
         foreach (var r in replies) {
             Require(r.Listener is "whisper" or "parakeet" or "whisperGpu");
-            Require(r.Result is "words" or "empty" or "error" or "timedOut");
+            Require(r.Result is "words" or "empty" or "error" or "timedOut" or "cannotStart");
             if (r.Listener == "whisperGpu") Require(r.Result == "empty");
             if (r.Pieces != null) Require(r.Listener == "parakeet" && r.Pieces.Length == 2 &&
                 r.Pieces.All(p => p is "words" or "emptyWithoutSpeech" or "error"));
         }
+        // No final pass runs at all when capture is incomplete or no listener was tried.
+        if (replies.Count == 0) return finals.AllFailed;
         static string Answer(string result) => result switch {
             "words" => "Useful words", "empty" or "emptyWithoutSpeech" => "",
             "timedOut" => throw new OperationCanceledException(), _ => throw new IOException()
@@ -64,6 +62,7 @@ static class RecoveryChecks
         async Task<string?> Primary()
         {
             var r = replies.Dequeue();
+            if (r.Result == "cannotStart") throw new InvalidDataException();
             int calls = 0;
             async Task<string?> Request(string result) {
                 calls++;
@@ -87,6 +86,7 @@ static class RecoveryChecks
             while (replies.TryPeek(out var r) && r.Listener == "whisper") {
                 replies.Dequeue();
                 try {
+                    if (r.Result == "cannotStart") throw new InvalidDataException();
                     var answer = await finals.Whisper<int>(() => Task.FromResult((Answer(r.Result), 0)));
                     return answer.Text;
                 } catch (IOException) when (r.Result == "error" && replies.Count > 0) { /* Lost-worker retry. */ }
@@ -162,6 +162,22 @@ static class RecoveryChecks
             File.WriteAllBytes(take.Audio, [(byte)n]);
             return take;
         }
+        var failedStarts = new FailedRecordings(store, (_, _) => throw new Exception());
+        for (int i = 1; i <= 4; i++) {
+            var take = New(i);
+            try {
+                await pipeline.Prepare(take.Audio, 2, take.Folder, (_, _) => {}, default);
+                throw new Exception("startup refusal returned words");
+            }
+            catch (RecognitionFailure error) when (error.Retryable) {
+                Check(failedStarts.Keep(take, default) == (i <= 3), "failed start retained or full");
+                Check(failedStarts.Card?.Hint == (i switch {
+                    1 => "", 2 => "2 recordings waiting. Oldest first.", 3 => "3 recordings waiting. Oldest first.",
+                    _ => "pFlow couldn't keep the last recording. 3 recordings are waiting. Try one again or delete it."
+                }), "an earlier card must not mask another failed start");
+            }
+        }
+        failedStarts.End();
         var release = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         int calls = 0;
         Whisper? active = null;
@@ -253,7 +269,7 @@ static class RecoveryChecks
         _ = PFlow.Windows.Program.LoadStartupStore(store.DirectoryPath, new LocalTextModel());
         Check(Directory.Exists(other.FullName), "leave other recording folders alone");
         Check(!File.Exists(stale.Audio) && File.Exists(Path.Combine(store.DirectoryPath, "history.json")), "crash sweep");
-        foreach (bool update in new[] { false, true }) {
+        foreach (var reason in Enum.GetValues<PFlow.Windows.Program.Exit>()) {
             var pending = New(8);
             var closed = new TaskCompletionSource<DictationPipeline.Prepared>(TaskCreationOptions.RunContinuationsAsynchronously);
             var exitClock = new Clock();
@@ -268,8 +284,8 @@ static class RecoveryChecks
                 Check(stopped && File.Exists(pending.Audio) && exitClock.Due == TimeSpan.FromSeconds(1), "stop before drain before delete");
                 closed.SetResult(new("Late result", null, 2));
             };
-            await PFlow.Windows.Program.ExitWithRecording(exits, update);
-            Check(closed.Task.IsCompleted && exits.Card == null && !File.Exists(pending.Audio), update ? "update quit" : "sign out");
+            await PFlow.Windows.Program.ExitWithRecording(exits, reason);
+            Check(closed.Task.IsCompleted && exits.Card == null && !File.Exists(pending.Audio), reason.ToString());
             await retry;
             Check(store.History.Count == count+1, "no publication after exit");
         }
