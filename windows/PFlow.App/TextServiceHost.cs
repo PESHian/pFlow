@@ -248,8 +248,8 @@ internal sealed class TextServiceHost : ICursorChannel, IDisposable
             }
             return TryPickBestFocus(waiters, hwnd, before, out var finalBest, requireAllOrExact: false) ? finalBest : null;
         } finally {
-            foreach (var (peer, reply) in waiters)
-                FocusState.Finish(peer.ConnectionId, reply);
+            foreach (var (_, reply) in waiters)
+                FocusState.Finish(reply);
         }
     }
 

@@ -96,11 +96,22 @@ internal static class LiveCursorPipelineChecks
             var old = channel.FocusState.Ask(10);
             channel.EmitFocus(10, new(500, 100, TextServiceFocusFlags.HasFocus, 5, 1));
             var current = channel.FocusState.Ask(10);
-            channel.FocusState.Finish(10, old);
+            channel.FocusState.Finish(old);
             Check("no cached report on next query", old.Task.IsCompletedSuccessfully && !current.Task.IsCompleted);
             channel.EmitFocus(10, new(500, 100, TextServiceFocusFlags.HasFocus, 5, 2));
             Check("same tick new reply", current.Task.IsCompletedSuccessfully && current.Task.Result.ContextId == 2);
-            channel.FocusState.Finish(10, current);
+            channel.FocusState.Finish(current);
+
+            var first = channel.FocusState.Ask(10);
+            var second = channel.FocusState.Ask(10);
+            var unrelated = channel.FocusState.Ask(11);
+            channel.EmitFocus(10, new(500, 100, TextServiceFocusFlags.HasFocus, 6, 3));
+            Check("overlapping queries both receive the reply", first.Task.IsCompletedSuccessfully &&
+                second.Task.IsCompletedSuccessfully && first.Task.Result == second.Task.Result &&
+                first.Task.Result.ContextId == 3 && !unrelated.Task.IsCompleted);
+            channel.FocusState.Finish(first);
+            channel.FocusState.Finish(second);
+            channel.FocusState.Finish(unrelated);
         }
 
         string longDraft = new string('r', 4096);
@@ -168,7 +179,7 @@ internal static class LiveCursorPipelineChecks
         foreach (bool live in new[] { true, false })
         foreach (string name in new[] { "empty", "text left", "other composition", "candidate", "missing",
             "stale", "foreign", "wrong window", "unfocused", "no context", "unavailable", "normal", "moved", "two peers", "wrong thread", "unknown thread", "two threads" }) {
-            bool fallback = live && name is ("missing" or "stale" or "unavailable" or "normal");
+            bool fallback = live && name is not ("other composition" or "candidate");
             bool allow = name is "empty" or "text left" or "normal" || fallback;
             var ch = new FakeLiveChannel();
             if (name == "two peers") ch.Peers = [10, 11];

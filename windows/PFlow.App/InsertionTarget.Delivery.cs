@@ -126,12 +126,12 @@ internal sealed partial class InsertionTarget
                 report.WindowHandle == front.ToInt64();
             bool fresh = matches && report.ReceivedAtMs >= start;
             if (fresh && report.OtherComposing) return true;
-            if ((fresh && report.CanCompose || ownClear && (hit == null || matches)) &&
-                SafeRead(() => channel.FocusState.Unambiguous(channel, pid, ctrl, hit?.ConnectionId,
-                    fresh ? report.ContextId : 0), false) && p.GetForegroundWindow() == front)
+            if (!ownClear && fresh && report.CanCompose &&
+                SafeRead(() => channel.FocusState.Unambiguous(channel, pid, ctrl, hit!.Value.ConnectionId,
+                    report.ContextId), false) && p.GetForegroundWindow() == front)
                 return p.IsNonTextEditComposing(ctrl);
         }
-        return p.IsComposing(ctrl);
+        return ownClear ? p.IsNonTextEditComposing(ctrl) : p.IsComposing(ctrl);
     }
 
     // A cold Code window may expose only a pane until the accessibility tree wakes up.
