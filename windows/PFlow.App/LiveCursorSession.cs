@@ -8,7 +8,7 @@ internal sealed class LiveCursorSession : IDisposable
 {
     enum HookClearOutcome { None, Cleared, Leftover }
 
-    readonly ILiveTextChannel channel;
+    readonly ICursorChannel channel;
     readonly LiveCursorState state = new();
     int previousCut;
     InsertionTarget? target;
@@ -53,7 +53,7 @@ internal sealed class LiveCursorSession : IDisposable
     internal bool LeftoverReported { get { lock (sync) return tracker.LeftoverReported; } }
 
     internal LiveCursorSession(
-        ILiveTextChannel channel,
+        ICursorChannel channel,
         Action onShowPreview,
         Action<string> onUpdatePreview,
         Action onHidePreview,
@@ -118,6 +118,7 @@ internal sealed class LiveCursorSession : IDisposable
                 showBackup = actions.Contains(LiveCursorAction.ShowPreview);
             }
         }
+        if (usingCursor) target?.StartCaretRead();
         if (showBackup) onShowPreview();
         else onHidePreview();
         return usingCursor;
@@ -157,6 +158,7 @@ internal sealed class LiveCursorSession : IDisposable
         if (sendMark) {
             if (tracker.TryTakePending(out uint latestSeq, out string latestText)) {
                 MaxMarkBytes = Math.Max(MaxMarkBytes, System.Text.Encoding.UTF8.GetByteCount(latestText));
+                channel.FocusState.Mark(connId, targetContextId, token, latestSeq);
                 if (!channel.SendMark(connId, token, latestSeq, latestText))
                     HandleTransportFailure();
             }
@@ -238,7 +240,7 @@ internal sealed class LiveCursorSession : IDisposable
             if (!actions.Contains(LiveCursorAction.ClearAndWait))
                 return new LiveReleaseClear(actions.Contains(LiveCursorAction.RefuseComposing), TakeReleaseLeftoverLocked(), anyClearConfirmed, updatesSent, confirmedShownUpdates);
 
-            acknowledged = confirmedShownUpdates > 0 && tracker.LastAckedSeq == tracker.LastSentSeq;
+            acknowledged = tracker.LastAckedSeq == tracker.LastSentSeq;
             connId = targetConnectionId;
             token = takeToken;
             seq = tracker.NextSequence();

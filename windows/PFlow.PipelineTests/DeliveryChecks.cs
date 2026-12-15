@@ -59,7 +59,7 @@ internal static class DeliveryChecks
             ProcessName: _ => "chrome",
             FocusedClassName: _ => null,
             TargetAboveUs: _ => false,
-            IsComposing: _ => false,
+            IsComposing: _ => false, IsNonTextEditComposing: _ => false,
             MenuOpen: _ => false,
             ReadEditable: (_, _) => true);
 
@@ -568,7 +568,24 @@ namespace PFlow.Windows {
         internal static Action<string, uint>? ClipboardStep { get; set; }
 
         Task<bool> WaitForKeysUp(Func<bool> triggerKeyDown, CancellationToken cancel) => Task.FromResult(KeysStillHeld);
-        (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing(bool beforeMark = false) => (ReadableState, EmptyEditor);
+        internal bool DelaySnapshot, SnapshotStarted;
+        Task<Snapshot?> ReadSnapshot()
+        {
+            SnapshotStarted = true;
+            if (DelaySnapshot) return Late();
+            if (ReadableState is not { } field || SnapshotText(field.Length != 0, count => {
+                if (count != 4097) throw new Exception("FAIL snapshot limit");
+                return field.Text[..Math.Min(count, field.Text.Length)];
+            }) == null) return Task.FromResult<Snapshot?>(null);
+            return Task.FromResult(SnapshotOf(field, EmptyEditor));
+
+            async Task<Snapshot?> Late()
+            {
+                await Task.Delay(2000);
+                return SnapshotOf(ReadableState, EmptyEditor);
+            }
+        }
+        (FieldState? State, EditorPlaceholder.Start? EmptyEditor) ReadCaretForSpacing() => (ReadableState, EmptyEditor);
         IntPtr PasteTargetWindow() => IntPtr.Zero;
         Task WaitAfterPaste(IntPtr app, Action<bool> setBusy) { setBusy(BusyApp); return Task.CompletedTask; }
         static bool Answers(IntPtr app, uint ms) => true;

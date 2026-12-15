@@ -119,7 +119,7 @@ static class RecoveryChecks
                 words = result.Text.Contains("Useful words");
             }
         } catch (OperationCanceledException) when (test.Cancelled) { }
-        catch (RecognitionFailure error) {
+        catch (RecognitionFailure error) when (!test.LiveWordsKept) {
             Require(!test.Cancelled);
             if (error.Retryable) cards.Keep(FailedTake.Capture(store, new InsertionTarget(""), SpeechListeners.Base), cancel.Token);
         }

@@ -8,7 +8,7 @@ namespace PFlow.Windows;
 
 /// Per-user session named-pipe server for pFlow's speech-category TSF DLL.
 /// Claims FirstPipeInstance, enforces exact user SID/session/integrity match, and tracks peers per connection.
-internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
+internal sealed class TextServiceHost : ICursorChannel, IDisposable
 {
     sealed class Peer(long connId, NamedPipeServerStream pipe, uint pid) : IDisposable
     {
@@ -28,8 +28,6 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
     readonly PipeSecurity pipeSecurity;
     readonly CancellationTokenSource stop = new();
     readonly ConcurrentDictionary<long, Peer> peers = new();
-    readonly ConcurrentDictionary<long, TextServiceFocusReport> focusByConn = new();
-    readonly ConcurrentDictionary<long, ManualResetEventSlim> focusWaiters = new();
     EventWaitHandle? wakeEvent;
     NamedPipeServerStream? listeningPipe;
     Task? acceptLoop;
@@ -45,8 +43,25 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
     public bool PipeAvailable => pipeAvailable;
     public bool IsRegistered => pipeAvailable && TextServiceRegistration.IsRegistered();
 
+    public DeliveryFocus FocusState { get; }
+    public IEnumerable<long> Connections(uint pid) => peers.Values.Where(p => p.Pid == pid).Select(p => p.ConnectionId);
+    public uint ControlThread(IntPtr control) => Native.GetWindowThreadProcessId(control, out _);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string? title);
+
+    public IEnumerable<uint> ServiceThreads(uint pid)
+    {
+        IntPtr window = 0;
+        while ((window = FindWindowEx(-3, window, "PFlowTextServiceMsgWnd", null)) != 0) {
+            uint thread = Native.GetWindowThreadProcessId(window, out uint owner);
+            if (owner == pid) yield return thread;
+        }
+    }
+
     internal TextServiceHost()
     {
+        FocusState = new(this);
         using var id = WindowsIdentity.GetCurrent();
         ownSid = id.User ?? throw new InvalidOperationException("Current user SID unavailable.");
         ProcessIdToSessionId((uint)Environment.ProcessId, out ownSessionId);
@@ -182,8 +197,6 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
                     case TextServiceMessageType.Focus when frame.Focus is { } f:
                         // Bind reported PID to verified pipe client PID so a client cannot spoof another PID.
                         var bound = f with { ProcessId = peer.Pid };
-                        focusByConn[peer.ConnectionId] = bound;
-                        if (focusWaiters.TryGetValue(peer.ConnectionId, out var waiter)) waiter.Set();
                         FocusReceived?.Invoke(peer.ConnectionId, bound);
                         break;
                     case TextServiceMessageType.Ack when frame.Ack is { } ack:
@@ -197,7 +210,6 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
         } catch (Exception) {
         } finally {
             peers.TryRemove(peer.ConnectionId, out _);
-            focusByConn.TryRemove(peer.ConnectionId, out _);
             peer.Dispose();
             ClientDisconnected?.Invoke(peer.ConnectionId);
         }
@@ -221,44 +233,36 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
         if (candidates.Length == 0) return null;
 
         long before = Environment.TickCount64;
-        var waiters = new (Peer Peer, ManualResetEventSlim Waiter)[candidates.Length];
+        var waiters = candidates.Select(p => (Peer: p, Reply: FocusState.Ask(p.ConnectionId))).ToArray();
         try {
             byte[] query = TextServiceProtocol.EncodeQueryFocus((ulong)before);
-            for (int i = 0; i < candidates.Length; i++) {
-                var w = new ManualResetEventSlim(false);
-                waiters[i] = (candidates[i], w);
-                // An earlier focus event can have the same clock tick as this request.
-                focusByConn.TryRemove(candidates[i].ConnectionId, out _);
-                focusWaiters[candidates[i].ConnectionId] = w;
-                WriteFrame(candidates[i], query);
-            }
-
+            foreach (var peer in candidates) WriteFrame(peer, query);
             long deadline = Environment.TickCount64 + Math.Max(1, waitMs);
             while (true) {
-                if (TryPickBestFocus(candidates, hwnd, before, out var best, requireAllOrExact: true))
+                var pending = waiters.Where(w => !w.Reply.Task.IsCompleted).Select(w => w.Reply.Task).ToArray();
+                if (TryPickBestFocus(waiters, hwnd, before, out var best, requireAllOrExact: true))
                     return best;
                 int remaining = (int)(deadline - Environment.TickCount64);
-                if (remaining <= 0) break;
-                var handles = waiters.Where(x => !x.Waiter.IsSet).Select(x => x.Waiter.WaitHandle).ToArray();
-                if (handles.Length == 0) break;
-                WaitHandle.WaitAny(handles, Math.Min(remaining, 25));
+                if (remaining <= 0 || pending.Length == 0) break;
+                Task.WaitAny(pending, remaining);
             }
-            return TryPickBestFocus(candidates, hwnd, before, out var finalBest, requireAllOrExact: false) ? finalBest : null;
+            return TryPickBestFocus(waiters, hwnd, before, out var finalBest, requireAllOrExact: false) ? finalBest : null;
         } finally {
-            foreach (var (peer, w) in waiters) {
-                focusWaiters.TryRemove(peer.ConnectionId, out _);
-                w.Dispose();
-            }
+            foreach (var (peer, reply) in waiters)
+                FocusState.Finish(peer.ConnectionId, reply);
         }
     }
 
-    bool TryPickBestFocus(Peer[] candidates, long hwnd, long before, out TextServiceFocusHit hit, bool requireAllOrExact)
+    static bool TryPickBestFocus((Peer Peer, TaskCompletionSource<TextServiceFocusReport> Reply)[] candidates,
+        long hwnd, long before, out TextServiceFocusHit hit, bool requireAllOrExact)
     {
         hit = default;
         TextServiceFocusHit? fallback = null;
         int freshCount = 0;
-        foreach (var peer in candidates) {
-            if (!focusByConn.TryGetValue(peer.ConnectionId, out var report) || report.ReceivedAtMs < before)
+        foreach (var (peer, reply) in candidates) {
+            if (!reply.Task.IsCompletedSuccessfully) continue;
+            var report = reply.Task.Result;
+            if (report.ReceivedAtMs < before)
                 continue;
             freshCount++;
             if (!report.HasFocus) continue;
@@ -346,7 +350,6 @@ internal sealed class TextServiceHost : ILiveTextChannel, IDisposable
         try { Interlocked.Exchange(ref listeningPipe, null)?.Dispose(); } catch { }
         foreach (var peer in peers.Values) peer.Dispose();
         peers.Clear();
-        focusByConn.Clear();
         try { acceptLoop?.Wait(1000); } catch { }
         stop.Dispose();
     }
