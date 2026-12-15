@@ -8,22 +8,22 @@
       "bytes": 10780711
     },
     "windows-arm64": {
-      "bytes": 92541245,
-      "sha256": "e2fd0d51e8687ce3b3ec48c6e859dccc00ecd749dadb818953fccd5ca2802434",
-      "url": "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.10.19.6/pFlow-Windows-arm64-0.1.15-update.zip",
-      "version": "0.1.15"
+      "version": "2026.1.63",
+      "url": "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.12.15/pFlow-Windows-arm64-2026.1.63-update.zip",
+      "bytes": 120146994,
+      "sha256": "6e72df1a6d1885353c55eaacef72bd50b6dab0b55b9a71063c7a1bd29501bdcf"
     },
     "windows-x64": {
-      "bytes": 105165205,
-      "sha256": "b1eba0b53339556404a1f456cfdbaa2686b00e80598ce3fc0fda2c403d8e25a7",
-      "url": "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.10.19.6/pFlow-Windows-x64-0.1.15-update.zip",
-      "version": "0.1.15"
+      "version": "2026.1.63",
+      "url": "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.12.15/pFlow-Windows-x64-2026.1.63-update.zip",
+      "bytes": 153290883,
+      "sha256": "8454426e8eef54f336b9edc9f56e04cc7284a2d314c8341cb33aa1a45c9d2a37"
     },
     "windows-x86": {
-      "bytes": 76422895,
-      "sha256": "cf1e63bcf2e627f6ce296e5557b1794674cef131db92a36b159a2e6a2c18dc05",
-      "url": "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.10.19.6/pFlow-Windows-x86-0.1.15-update.zip",
-      "version": "0.1.15"
+      "version": "2026.1.63",
+      "url": "https://github.com/PESHian/pFlow/releases/download/pflow-desktop-2026.12.15/pFlow-Windows-x86-2026.1.63-update.zip",
+      "bytes": 72480081,
+      "sha256": "f733bcb9b14646e8c19e4c54534434b909d67f7978bfb334db5cd97bac54c0df"
     }
   }
 }
