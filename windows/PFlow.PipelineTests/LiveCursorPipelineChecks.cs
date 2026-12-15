@@ -240,7 +240,7 @@ internal static class LiveCursorPipelineChecks
                 }
                 var result = await target.DeliverTake("Trail", 0, false, new CaretSpacing(), () => false,
                     default, liveClear: cursor.ClearBeforePasteAsync);
-                bool refuse = held && scenario is ("unconfirmed" or "leftover" or "other token");
+                bool refuse = !live && held && scenario is ("unconfirmed" or "leftover" or "other token");
                 Check($"composition {scenario} {i}", refuse ? result.Status == Delivery.ComposingStatus :
                     result.Sent && lease.Dispatches == 1);
             }

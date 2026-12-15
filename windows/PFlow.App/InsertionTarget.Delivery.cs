@@ -211,7 +211,7 @@ internal sealed partial class InsertionTarget
             forceComposing = cleared.RefuseComposing;
         }
         var lease = TryTakeLease(clipboardOwner, keepClipboard);
-        var facts = ReadPasteFacts(out var host, keysStillHeld, clipboardUnavailable: lease == null, forceComposing: forceComposing, ownClear: cleared.Cleared && !cleared.Leftover);
+        var facts = ReadPasteFacts(out var host, keysStillHeld, clipboardUnavailable: lease == null, forceComposing: forceComposing, ownClear: cleared.Cleared);
         var decision = Delivery.Decide(facts);
         // In one window (e.g. editor and terminal) the focused field at release decides.
         var origin = firstDraftTerminal.Key == PasteKey.None ? StartedAt : firstDraftTerminal;

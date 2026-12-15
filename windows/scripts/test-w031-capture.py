@@ -14,7 +14,7 @@ a = p.parse_args()
 r = Path(a.tree).resolve(); out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
 s = (r / 'PFlow.App' / 'InsertionTarget.cs').read_text()
 
-def method(signature):
+def method(signature, s=s):
     at = s.index(signature); start = s.index('{', at); depth = 1; end = start + 1
     while depth:
         if s[end] == '{': depth += 1
@@ -22,6 +22,7 @@ def method(signature):
         end += 1
     return s[at:end]
 
+delivery = (r / 'PFlow.App' / 'InsertionTarget.Delivery.cs').read_text()
 begin = s.index('var tp = (TextPattern)pattern;')
 block = s[begin:s.index('var emptyEditor =', begin)].replace('return (null, null);', 'return (null, 0, 0);')
 source = '''using PFlow.Core;
@@ -33,7 +34,8 @@ sealed class Page { public string Text = "", Name = "", Value = "x"; public int 
 sealed class TextPatternRange(Page page, int from, int to) {
     int from = from, to = page.CutAlways && page.CutTo >= 0 ? Math.Min(to, from + page.CutTo) : to;
     public object GetAttributeValue(object attribute) { if (page.CutTo >= 0) to = Math.Min(to, from + page.CutTo); return false; }
-    public string GetText(int most) => page.Text[from..to];
+    public string GetText(int most) => page.Text[from..(most < 0 ? to : Math.Min(to, from + most))];
+    public int CompareEndpoints(TextPatternRangeEndpoint _, TextPatternRange other, TextPatternRangeEndpoint __) => from.CompareTo(other.to);
     public TextPatternRange Clone() => new(page, from, to);
     public void MoveEndpointByRange(TextPatternRangeEndpoint endpoint, TextPatternRange other, TextPatternRangeEndpoint otherEndpoint) {
         int at = otherEndpoint == TextPatternRangeEndpoint.Start ? other.from : other.to;
@@ -53,13 +55,15 @@ sealed class AutomationElement(Page page) {
 }
 sealed class ElementNotAvailableException : Exception { }
 static class Field {
-    public static (string?, int, int) Capture(Page page) {
+    public static (string?, int, int) Capture(Page page, bool snapshot = false) {
         var focused = new AutomationElement(page);
         object pattern = new TextPattern(page);
         var deadline = new { Over = false };
         BLOCK
         return (text, caretStart, caretLength);
     }
+    SNAPLIMIT
+    SNAPTEXT
     DOCUMENTTEXT
     SHOWSLABELONLY
 }
@@ -67,6 +71,13 @@ static class Program {
     static int failed;
     static void Check(string name, bool ok) { if (!ok) failed++; Console.WriteLine((ok ? "PASS: " : "FAIL: ") + name); }
     static int Main() {
+        var labelled = new Page { Text = "Editor", Name = "Editor", Value = "", At = 6 };
+        Check("snapshot ignores the label like release", Field.Capture(labelled, true) == ("", 0, 0));
+        var emoji = new Page { Text = "A😀\\r\\nB next", At = 6 };
+        Check("snapshot uses the same UTF-16 prefix as release",
+            Field.Capture(emoji, true) == Field.Capture(emoji) && Field.Capture(emoji).Item2 == 6);
+        Check("skip oversized snapshot", Field.Capture(new Page { Text = new string('x', 4097) }, true).Item1 == null);
+        Check("skip selected snapshot", Field.Capture(new Page { Text = "abc", Selected = 1 }, true).Item1 == null);
         string gmail = new string('g', 314);
         foreach (var (at, selected) in new[] { (2, 205), (207, 0), (1, 0) }) {
             Check($"whole field with selection {at}+{selected}",
@@ -82,7 +93,7 @@ static class Program {
     }
 }
 '''
-for key, value in [('BLOCK', block), ('DOCUMENTTEXT', method('static string DocumentText(')), ('SHOWSLABELONLY', method('static bool ShowsLabelOnly('))]:
+for key, value in [('BLOCK', block), ('SNAPLIMIT', next(line for line in delivery.splitlines() if 'const int SnapshotLimit' in line)), ('SNAPTEXT', method('static string? SnapshotText(', delivery)), ('DOCUMENTTEXT', method('static string? DocumentText(')), ('SHOWSLABELONLY', method('static bool ShowsLabelOnly('))]:
     source = source.replace(key, value)
 (out / 'Program.cs').write_text(source)
 (out / 'CaptureChecks.csproj').write_text(f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NoWarn>CS0162;CS0649;CS8321;CS9113</NoWarn></PropertyGroup><ItemGroup><ProjectReference Include="{r}/PFlow.Core/PFlow.Core.csproj" /></ItemGroup></Project>')

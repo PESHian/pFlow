@@ -204,27 +204,17 @@ internal sealed partial class InsertionTarget : IInsertionTarget
             var selections = tp.GetSelection();
             if (selections.Length != 1 || deadline.Over) return (null, null);
             var document = tp.DocumentRange;
-            string text;
-            int caretStart, caretLength;
-            string id = snapshot || ClearedDraft != null ? SafeRead(() => string.Join(".", focused.GetRuntimeId()), "") : "";
-            if (snapshot) {
-                var caret = selections[0];
-                bool selected = caret.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End) != 0;
-                if (SnapshotText(selected, document.GetText) is not { } sample || deadline.Over) return (null, null);
-                text = sample;
-                caretLength = 0;
-                caretStart = caret.CompareEndpoints(TextPatternRangeEndpoint.Start, document, TextPatternRangeEndpoint.End) == 0
-                    ? text.Length : -caret.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -SnapshotLimit);
-            } else {
-                text = DocumentText(focused, document);
-                if (deadline.Over) return (null, null);
-                var prefix = document.Clone();
-                prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, selections[0], TextPatternRangeEndpoint.Start);
-                caretStart = DocumentText(focused, prefix).Length;
-                caretLength = selections[0].GetText(-1).Length;
-            }
+            var caret = selections[0];
+            bool selected = snapshot && caret.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End) != 0;
+            if (DocumentText(focused, document, snapshot, selected) is not { } text || deadline.Over) return (null, null);
+            var prefix = document.Clone();
+            prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
+            if (DocumentText(focused, prefix, snapshot) is not { } before) return (null, null);
+            int caretStart = before.Length;
+            int caretLength = snapshot ? 0 : caret.GetText(-1).Length;
             if (deadline.Over || caretStart < 0 || caretLength < 0 || caretStart + caretLength > text.Length) return (null, null);
             var emptyEditor = EmptyEditorAt(focused, text);
+            string id = snapshot || ClearedDraft != null ? SafeRead(() => string.Join(".", focused.GetRuntimeId()), "") : "";
             if (snapshot && text == "\uFFFC" && focused.TryGetCurrentPattern(ValuePattern.Pattern, out var value)
                 && ((ValuePattern)value).Current.Value.Length == 0) emptyEditor = new(text);
             return (new FieldState(front.ToInt64(), frontPid, id, text, caretStart, caretLength), emptyEditor);
@@ -258,9 +248,10 @@ internal sealed partial class InsertionTarget : IInsertionTarget
         return false;
     }
 
-    static string DocumentText(AutomationElement e, TextPatternRange range)
+    static string? DocumentText(AutomationElement e, TextPatternRange range, bool snapshot, bool selected = false)
     {
-        string text = range.GetText(-1);
+        string? text = snapshot ? SnapshotText(selected, range.GetText) : range.GetText(-1);
+        if (text == null) return null;
         return text.Length > 0 && ShowsLabelOnly(e, () => text) ? "" : text;
     }
 
